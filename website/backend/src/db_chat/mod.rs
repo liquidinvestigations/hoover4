@@ -115,6 +115,11 @@ pub struct ChatMessageRow {
     /// The JSON array of the references of a user row (`common::links::ChatReference`).
     #[serde(default)]
     pub references_json: String,
+    /// The user who sent the turn, for role user. Empty for other roles, for a turn that a
+    /// board explore wrote and for a turn from before the column existed. `username` stays
+    /// the creator of the chat.
+    #[serde(default)]
+    pub sender: String,
 }
 
 /// One version of an in-flight row in `chat_message_stream`.
@@ -146,7 +151,7 @@ const SESSION_SELECT: &str = "SELECT session_id, username, title, summary, colle
 const MESSAGE_SELECT: &str = "SELECT session_id, username, seq, role, content, tool_name, \
      tool_input, tool_output, doc_refs, created_at, updated_at, created_ms, agent_duration_ms, \
      retry_errors, model, reasoning, message_uuid, context_tokens, peak_context_tokens, \
-     context_window, usage_json, references_json FROM chat_messages FINAL";
+     context_window, usage_json, references_json, sender FROM chat_messages FINAL";
 
 fn fmt(dt: time::OffsetDateTime) -> String {
     dt.format(&Rfc3339).unwrap_or_else(|_| dt.to_string())
@@ -448,6 +453,7 @@ pub async fn list_messages(
             streaming: false,
             usage_json: r.usage_json,
             references: common::links::references_from_json(&r.references_json),
+            sender: r.sender,
         })
         .collect())
 }
@@ -491,6 +497,7 @@ pub async fn list_messages_after(
             streaming: false,
             usage_json: r.usage_json,
             references: common::links::references_from_json(&r.references_json),
+            sender: r.sender,
         })
         .collect())
 }
@@ -641,6 +648,8 @@ pub struct AppendMessageExtras {
     pub usage_json: String,
     /// The JSON array of the references of a user row, empty for other rows.
     pub references_json: String,
+    /// The sender of a user row. See `ChatMessageRow::sender`.
+    pub sender: String,
 }
 
 pub async fn append_message(
@@ -675,6 +684,7 @@ pub async fn append_message(
         context_window: extras.context_window,
         usage_json: extras.usage_json,
         references_json: extras.references_json,
+        sender: extras.sender,
     };
     insert_row("chat_messages", &row).await
 }

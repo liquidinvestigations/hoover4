@@ -521,6 +521,7 @@ chat-transcript-generic-tool = the tool
 
 group-picker-loading-groups-u = Loading groups…
 group-picker-group = Group
+item-creator = Started by
 group-picker-you-are-not-in-a-group = You are in no group that can hold AI chats and boards. Ask an administrator to add you to one.
 ai-chat-homepage-members-of-the-group-can-read = Every member of the group can read and continue this chat.
 chat-board-create-members-of-the-group-can-read = Every member of the group can read this board and act on it.

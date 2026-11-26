@@ -773,6 +773,7 @@ pub async fn list_boards_with(user: &CurrentUser, ids: Option<&[String]>) -> any
                 board_id: b.board_id,
                 title: b.title,
                 owner_group: b.owner_group,
+                owner: b.owner,
             }
         })
         .collect())

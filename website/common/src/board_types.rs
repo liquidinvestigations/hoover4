@@ -151,6 +151,9 @@ pub struct BoardListItem {
     /// The group of the board (`crate::item_groups`). Every member reads it and acts on it.
     #[serde(default)]
     pub owner_group: String,
+    /// The person who created the board (`boards.owner`).
+    #[serde(default)]
+    pub owner: String,
     /// The generated summary of the board, 10 to 15 words. Empty before its first label pass.
     #[serde(default)]
     pub summary: String,

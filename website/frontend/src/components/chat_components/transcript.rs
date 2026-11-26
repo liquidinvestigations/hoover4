@@ -1082,6 +1082,92 @@ fn answer_replaced(messages: &[ChatMessageItem], index: usize) -> bool {
             .any(|m| m.role == ChatRole::Assistant && !m.content.trim().is_empty())
 }
 
+/// The time of a turn as `YYYY-MM-DD HH:mm ±HH:mm`: `utc_ms` moved by `offset_minutes`, the
+/// offset of the browser time zone at that instant.
+pub fn format_turn_time(utc_ms: i64, offset_minutes: i32) -> String {
+    let local = utc_ms.div_euclid(60_000) + i64::from(offset_minutes);
+    let (days, minute_of_day) = (local.div_euclid(1440), local.rem_euclid(1440));
+    // Civil date from days since 1970-01-01, after H. Hinnant's `civil_from_days`.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let sign = if offset_minutes < 0 { '-' } else { '+' };
+    let offset = offset_minutes.unsigned_abs();
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} {sign}{:02}:{:02}",
+        minute_of_day / 60,
+        minute_of_day % 60,
+        offset / 60,
+        offset % 60
+    )
+}
+
+/// The time of a turn in the browser time zone, from `created_ms` (RFC 3339 with an offset),
+/// else from `created_at`. Empty when neither parses, and in a server render, so the time zone
+/// of the server never selects the shown time.
+fn turn_time(created_ms: &str, created_at: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use web_sys::js_sys::Date;
+        let instant = [created_ms, created_at]
+            .into_iter()
+            .map(|text| Date::parse(text))
+            .find(|ms| ms.is_finite());
+        match instant {
+            // `getTimezoneOffset` is UTC minus local time, in minutes, at that instant.
+            Some(ms) => format_turn_time(ms as i64, -(Date::new(&ms.into()).get_timezone_offset() as i32)),
+            None => String::new(),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (created_ms, created_at);
+        String::new()
+    }
+}
+
+/// A person's turn: a line with the sender and the time above the blue box, aligned to the
+/// right. A turn without a recorded sender shows the time only.
+#[component]
+fn UserTurn(
+    seq: u32,
+    content: String,
+    references: Vec<common::links::ChatReference>,
+    highlight: bool,
+    ring: String,
+    sender: String,
+    created_ms: String,
+    created_at: String,
+) -> Element {
+    let time = turn_time(&created_ms, &created_at);
+    rsx! {
+        div {
+            class: "x-chat-user-turn",
+            style: "align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 78%;",
+            if !sender.is_empty() || !time.is_empty() {
+                div {
+                    class: "x-chat-user-meta",
+                    style: "font-size: var(--x-text-detail); color: var(--x-ink-muted);",
+                    if !sender.is_empty() {
+                        span { class: "x-chat-user-sender", style: "font-weight: 600;", "{sender}" }
+                    }
+                    if !sender.is_empty() && !time.is_empty() { " · " }
+                    if !time.is_empty() {
+                        span { class: "x-chat-user-time", "{time}" }
+                    }
+                }
+            }
+            UserMessage { seq, content, references, highlight, ring }
+        }
+    }
+}
+
 /// A user message, with its references as chips that open the link (`ReferenceText`): at
 /// most 3 lines, cut with an ellipsis by CSS, and a "Show" toggle in its
 /// top-right corner that shows the whole message. The toggle says "Hide" while the message is
@@ -1121,7 +1207,7 @@ fn UserMessage(seq: u32, content: String, references: Vec<common::links::ChatRef
     rsx! {
         div {
             "data-chat-user": "{seq}",
-            style: "align-self: flex-end; position: relative; background: #4096FF; color: white; max-width: 78%; \
+            style: "position: relative; background: #4096FF; color: white; max-width: 100%; box-sizing: border-box; \
                     {padding} border-radius: 14px; white-space: pre-wrap; \
                     word-break: break-word; line-height: 1.55; {ring}",
             div {
@@ -1202,7 +1288,16 @@ fn MessageEntry(
 
     match message.role {
         ChatRole::User => rsx! {
-            UserMessage { seq: message.seq, content: message.content.clone(), references: message.references.clone(), highlight, ring: ring.to_string() }
+            UserTurn {
+                seq: message.seq,
+                content: message.content.clone(),
+                references: message.references.clone(),
+                highlight,
+                ring: ring.to_string(),
+                sender: message.sender.clone(),
+                created_ms: message.created_ms.clone(),
+                created_at: message.created_at.clone(),
+            }
         },
         ChatRole::Assistant => {
             let retries = message.parsed_retry_errors();
@@ -1621,6 +1716,16 @@ pub(super) fn DocumentCitationCards(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_turn_time_shows_the_local_minute_and_the_offset_of_its_instant() {
+        // 2026-11-25T14:07:09Z and 2026-07-25T14:07:09Z in Europe/Bucharest and in UTC.
+        assert_eq!(format_turn_time(1_795_615_629_000, 120), "2026-11-25 16:07 +02:00");
+        assert_eq!(format_turn_time(1_784_988_429_000, 180), "2026-07-25 17:07 +03:00");
+        assert_eq!(format_turn_time(1_795_615_629_000, 0), "2026-11-25 14:07 +00:00");
+        // A negative offset that moves the date back: 2026-01-01T02:30:00Z at -09:30.
+        assert_eq!(format_turn_time(1_767_234_600_000, -570), "2025-12-31 17:00 -09:30");
+    }
     use super::*;
     use crate::components::chat_components::markdown_text::{
         Block, Span, mark_handles, parse_blocks,
@@ -1777,6 +1882,7 @@ mod tests {
             streaming: false,
             usage_json: String::new(),
             references: Vec::new(),
+            sender: String::new(),
         }
     }
 

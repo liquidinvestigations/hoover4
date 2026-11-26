@@ -541,6 +541,7 @@ chat-transcript-generic-tool = verktøyet
 
 group-picker-loading-groups-u = Laster grupper …
 group-picker-group = Gruppe
+item-creator = Startet av
 group-picker-you-are-not-in-a-group = Du er ikke i noen gruppe som kan inneholde KI-samtaler og tavler. Be en administrator om å legge deg til i en slik gruppe.
 ai-chat-homepage-members-of-the-group-can-read = Alle medlemmer av gruppen kan lese og fortsette denne chatten.
 chat-board-create-members-of-the-group-can-read = Alle medlemmer av gruppen kan lese denne tavlen og handle på den.

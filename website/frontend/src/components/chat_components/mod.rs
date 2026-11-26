@@ -26,7 +26,7 @@ pub use activity::ChatActivity;
 pub use composer::ChatComposer;
 pub use conversation_find::ConversationFindBar;
 pub use gate_overlay::ChatGateOverlay;
-pub use group_picker::{GroupName, GroupPicker};
+pub use group_picker::{CreatorName, GroupName, GroupPicker};
 pub use item_card::{BoardCard, ItemCitationCard};
 pub use item_list_controls::{Highlighted, ItemListBar, ItemPager, RunningChip};
 pub use reference_input::{ReferenceInput, ReferenceText};

@@ -561,6 +561,7 @@ chat-transcript-generic-tool = alat
 
 group-picker-loading-groups-u = Učitavanje grupa…
 group-picker-group = Grupa
+item-creator = Pokrenuo
 group-picker-you-are-not-in-a-group = Niste ni u jednoj grupi koja može sadržavati AI razgovore i ploče. Zamolite administratora da vas doda u takvu grupu.
 ai-chat-homepage-members-of-the-group-can-read = Svaki član grupe može čitati i nastaviti ovaj razgovor.
 chat-board-create-members-of-the-group-can-read = Svaki član grupe može čitati ovu ploču i djelovati na njoj.

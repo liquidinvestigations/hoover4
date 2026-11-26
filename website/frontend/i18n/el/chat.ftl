@@ -538,6 +538,7 @@ chat-transcript-generic-tool = το εργαλείο
 
 group-picker-loading-groups-u = Φόρτωση ομάδων…
 group-picker-group = Ομάδα
+item-creator = Ξεκίνησε από
 group-picker-you-are-not-in-a-group = Δεν ανήκετε σε καμία ομάδα που μπορεί να περιέχει συνομιλίες AI και ερευνητικούς πίνακες. Ζητήστε από έναν διαχειριστή να σας προσθέσει σε μια τέτοια ομάδα.
 ai-chat-homepage-members-of-the-group-can-read = Κάθε μέλος της ομάδας μπορεί να διαβάσει και να συνεχίσει αυτή τη συνομιλία.
 chat-board-create-members-of-the-group-can-read = Κάθε μέλος της ομάδας μπορεί να διαβάσει αυτόν τον ερευνητικό πίνακα και να ενεργήσει σε αυτόν.

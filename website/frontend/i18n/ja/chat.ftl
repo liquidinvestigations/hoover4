@@ -475,6 +475,7 @@ chat-transcript-generic-tool = ツール
 
 group-picker-loading-groups-u = グループを読み込み中…
 group-picker-group = グループ
+item-creator = 作成者
 group-picker-you-are-not-in-a-group = AI チャットとボードを含めることができるグループに属していません。管理者にそのようなグループへの追加を依頼してください。
 ai-chat-homepage-members-of-the-group-can-read = グループのすべてのメンバーがこのチャットを読み、続けることができます。
 chat-board-create-members-of-the-group-can-read = グループのすべてのメンバーがこのボードを読み、操作できます。

@@ -569,6 +569,7 @@ chat-transcript-generic-tool = narzędzie
 
 group-picker-loading-groups-u = Wczytywanie grup…
 group-picker-group = Grupa
+item-creator = Rozpoczęte przez
 group-picker-you-are-not-in-a-group = Nie należysz do żadnej grupy, która może zawierać czaty AI i tablice. Poproś administratora o dodanie Cię do takiej grupy.
 ai-chat-homepage-members-of-the-group-can-read = Każdy członek grupy może czytać i kontynuować ten czat.
 chat-board-create-members-of-the-group-can-read = Każdy członek grupy może czytać tę tablicę i wykonywać na niej działania.

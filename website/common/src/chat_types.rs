@@ -398,6 +398,9 @@ pub struct ChatMessageItem {
     /// `[Rn]` marker of `content` (`crate::links`).
     #[serde(default)]
     pub references: Vec<crate::links::ChatReference>,
+    /// The user who sent the turn, for role user. Empty when the turn has no recorded sender.
+    #[serde(default)]
+    pub sender: String,
 }
 
 /// A token count at a glance: `857`, `1.2k`, `23k`, `1.3M`.
@@ -1590,6 +1593,7 @@ mod tests {
             streaming: false,
             usage_json: String::new(),
             references: Vec::new(),
+            sender: String::new(),
         }
     }
 

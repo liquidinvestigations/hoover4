@@ -538,6 +538,7 @@ chat-transcript-generic-tool = a ferramenta
 
 group-picker-loading-groups-u = A carregar grupos…
 group-picker-group = Grupo
+item-creator = Iniciado por
 group-picker-you-are-not-in-a-group = Não está em nenhum grupo que possa conter conversas de IA e quadros. Peça a um administrador que o adicione a um desses grupos.
 ai-chat-homepage-members-of-the-group-can-read = Todos os membros do grupo podem ler e continuar este chat.
 chat-board-create-members-of-the-group-can-read = Todos os membros do grupo podem ler este quadro e agir nele.

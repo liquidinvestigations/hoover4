@@ -529,6 +529,7 @@ chat-transcript-generic-tool = टूल
 
 group-picker-loading-groups-u = समूह लोड हो रहे हैं…
 group-picker-group = समूह
+item-creator = शुरू करने वाले
 group-picker-you-are-not-in-a-group = आप ऐसे किसी समूह में नहीं हैं जिसमें AI चैट और बोर्ड रह सकें। किसी व्यवस्थापक से आपको ऐसे समूह में जोड़ने को कहें।
 ai-chat-homepage-members-of-the-group-can-read = समूह का हर सदस्य यह चैट पढ़ और जारी रख सकता है।
 chat-board-create-members-of-the-group-can-read = समूह का हर सदस्य यह बोर्ड पढ़ सकता है और उस पर कार्रवाई कर सकता है।

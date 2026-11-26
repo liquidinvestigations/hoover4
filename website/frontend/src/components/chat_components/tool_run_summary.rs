@@ -225,6 +225,7 @@ mod tests {
             streaming: false,
             usage_json: String::new(),
             references: Vec::new(),
+            sender: String::new(),
         }
     }
 

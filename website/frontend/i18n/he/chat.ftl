@@ -561,6 +561,7 @@ chat-transcript-generic-tool = הכלי
 
 group-picker-loading-groups-u = טוען קבוצות…
 group-picker-group = קבוצה
+item-creator = נפתח על ידי
 group-picker-you-are-not-in-a-group = אינכם חברים באף קבוצה שיכולה להכיל צ'אטים של AI ולוחות. בקשו ממנהל להוסיף אתכם לקבוצה כזו.
 ai-chat-homepage-members-of-the-group-can-read = כל חבר בקבוצה יכול לקרוא את הצ׳אט הזה ולהמשיך אותו.
 chat-board-create-members-of-the-group-can-read = כל חבר בקבוצה יכול לקרוא את הלוח הזה ולפעול בו.

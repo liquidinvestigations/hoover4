@@ -691,7 +691,8 @@ fn BoardHeader(snap: BoardSnapshot, on_settings: EventHandler<()>) -> Element {
     }
 }
 
-/// The settings popup: internet tools, the collections (fixed at creation), pause and drop.
+/// The settings popup: internet tools, the group, the creator, the collections (fixed at
+/// creation), pause and drop.
 #[component]
 fn BoardSettings(
     snap: BoardSnapshot,
@@ -750,6 +751,8 @@ fn BoardSettings(
                 }
                 div { style: SUBHEADING, {tr!("group-picker-group")} }
                 p { class: "x-board-group", style: "margin: 4px 0;", "{snap.board.owner_group}" }
+                div { style: SUBHEADING, {tr!("item-creator")} }
+                p { class: "x-board-creator", style: "margin: 4px 0;", "{snap.board.owner}" }
                 div { style: SUBHEADING, {tr!("ai-chat-board-collections")} }
                 p { style: "margin: 4px 0;", "{collections}" }
                 p { style: HELP_TEXT, {tr!("ai-chat-board-the-collections-are-fixed-when")} }

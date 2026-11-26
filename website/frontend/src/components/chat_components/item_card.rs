@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 
 use crate::api::chat_api::chat_cited_item_cards;
 use crate::components::board_graph::BoardThumbnail;
-use crate::components::chat_components::{ChatSessionCard, GroupName, Highlighted};
+use crate::components::chat_components::{ChatSessionCard, CreatorName, GroupName, Highlighted};
 use crate::pages::admin::llm_reports::format_utc_ms;
 use crate::routes::Route;
 use crate::tr;
@@ -65,7 +65,7 @@ pub fn ItemCitationCard(item: ChatItemRef) -> Element {
 }
 
 /// The overview card of one board: title, status, the graph thumbnail, the summary, the time of
-/// the newest event and the group. The board list on `/ai_chat` and a board citation in a chat
+/// the newest event, the group and the creator. The board list on `/ai_chat` and a board citation in a chat
 /// answer show it.
 #[component]
 pub fn BoardCard(
@@ -112,7 +112,10 @@ pub fn BoardCard(
             }
             div { style: "display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 2px;",
                 span { style: "font-size: var(--x-text-detail); color: var(--x-ink-faint);", {tr!("ai-chat-homepage-updated", format_utc_ms_board_updated_ms: (format_utc_ms(board.updated_ms)).to_string())} }
-                GroupName { name: board.owner_group.clone() }
+                span { style: "display: flex; gap: 10px; align-items: center; min-width: 0;",
+                    GroupName { name: board.owner_group.clone() }
+                    CreatorName { name: board.owner.clone() }
+                }
             }
         }
     }

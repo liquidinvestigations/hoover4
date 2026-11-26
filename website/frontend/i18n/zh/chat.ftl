@@ -475,6 +475,7 @@ chat-transcript-generic-tool = 工具
 
 group-picker-loading-groups-u = 正在加载组…
 group-picker-group = 组
+item-creator = 发起人
 group-picker-you-are-not-in-a-group = 您不在任何可以包含 AI 对话和调查板的组中。请管理员将您加入这样的组。
 ai-chat-homepage-members-of-the-group-can-read = 该组的每个成员都可以阅读并继续此聊天。
 chat-board-create-members-of-the-group-can-read = 该组的每个成员都可以阅读此调查板并对其操作。

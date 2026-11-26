@@ -477,6 +477,7 @@ chat-transcript-generic-tool = araç
 
 group-picker-loading-groups-u = Gruplar yükleniyor…
 group-picker-group = Grup
+item-creator = Başlatan
 group-picker-you-are-not-in-a-group = Yapay zekâ sohbetleri ve panolar içerebilen hiçbir grupta değilsiniz. Bir yöneticiden sizi böyle bir gruba eklemesini isteyin.
 ai-chat-homepage-members-of-the-group-can-read = Grubun her üyesi bu sohbeti okuyabilir ve sürdürebilir.
 chat-board-create-members-of-the-group-can-read = Grubun her üyesi bu panoyu okuyabilir ve üzerinde işlem yapabilir.

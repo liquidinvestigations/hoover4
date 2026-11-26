@@ -597,6 +597,7 @@ pub async fn send_message(
         AppendMessageExtras {
             message_uuid: turn_uuid.clone(),
             references_json: message.references_json(),
+            sender: sender.to_string(),
             ..Default::default()
         },
     )

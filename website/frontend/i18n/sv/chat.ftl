@@ -535,6 +535,7 @@ chat-transcript-generic-tool = verktyget
 
 group-picker-loading-groups-u = Läser in grupper…
 group-picker-group = Grupp
+item-creator = Startad av
 group-picker-you-are-not-in-a-group = Du är inte med i någon grupp som kan innehålla AI-chattar och utredningstavlor. Be en administratör att lägga till dig i en sådan grupp.
 ai-chat-homepage-members-of-the-group-can-read = Alla medlemmar i gruppen kan läsa och fortsätta den här chatten.
 chat-board-create-members-of-the-group-can-read = Alla medlemmar i gruppen kan läsa den här utredningstavlan och agera på den.

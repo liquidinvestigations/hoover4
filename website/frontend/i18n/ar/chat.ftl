@@ -637,6 +637,7 @@ chat-transcript-generic-tool = الأداة
 
 group-picker-loading-groups-u = جارٍ تحميل مجموعات المستخدمين…
 group-picker-group = مجموعة المستخدمين
+item-creator = بدأها
 group-picker-you-are-not-in-a-group = لست في أي مجموعة يمكنها أن تحتوي على محادثات ذكاء اصطناعي ولوحات. اطلب من مسؤول أن يضيفك إلى مجموعة منها.
 ai-chat-homepage-members-of-the-group-can-read = يستطيع كل عضو في مجموعة المستخدمين قراءة هذه المحادثة ومتابعتها.
 chat-board-create-members-of-the-group-can-read = يستطيع كل عضو في مجموعة المستخدمين قراءة هذه اللوحة والعمل عليها.

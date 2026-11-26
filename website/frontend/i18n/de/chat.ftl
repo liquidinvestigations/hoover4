@@ -559,6 +559,7 @@ chat-transcript-generic-tool = das Werkzeug
 
 group-picker-loading-groups-u = Gruppen werden geladen…
 group-picker-group = Gruppe
+item-creator = Gestartet von
 group-picker-you-are-not-in-a-group = Sie sind in keiner Gruppe, die KI-Chats und Boards enthalten kann. Bitten Sie einen Administrator, Sie zu einer solchen Gruppe hinzuzufügen.
 ai-chat-homepage-members-of-the-group-can-read = Jedes Mitglied der Gruppe kann diesen Chat lesen und fortsetzen.
 chat-board-create-members-of-the-group-can-read = Jedes Mitglied der Gruppe kann dieses Board lesen und darauf handeln.

@@ -53,6 +53,12 @@ Document cards contain the matching source excerpt.
 Web cards show a linked title, its domain on the line under the title, and the verified source excerpt below them.
 Document and web cards show their citation handle in the card header.
 A chat citation (`[Cn]`) shows the chat list card, and a board citation (`[Bn]`) shows the board overview card with its graph thumbnail, under the handle and the citation reason.
+The chat list cards, the history rows and the board cards show the group and the user who started the item. "Started by" is the title of the name.
+
+A line above the blue box of each turn of a person shows the user who sent it and the time of the turn, aligned to the right.
+The time is the browser time zone to the minute, with the offset of that instant, for example `2026-11-25 16:07 +02:00`.
+A turn without a recorded sender shows the time only. Turns from before the `sender` column and the turns of a board explore have no sender.
+The chat creator stays the storage key of every row (`chat_messages.username`), and `chat_messages.sender` holds the sender.
 They are 124px high, with the 23px body line height.
 Two 13px lines under the card controls show the file size and the earliest confirmed date of the document. They stay empty while the values load and after a failed read.
 The card text shows at most three complete lines, with an ellipsis when text is omitted, and does not scroll.

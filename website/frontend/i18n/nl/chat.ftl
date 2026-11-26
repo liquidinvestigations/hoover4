@@ -540,6 +540,7 @@ chat-transcript-generic-tool = het hulpmiddel
 
 group-picker-loading-groups-u = Groepen laden…
 group-picker-group = Groep
+item-creator = Gestart door
 group-picker-you-are-not-in-a-group = Je zit in geen enkele groep die AI-chats en borden kan bevatten. Vraag een beheerder om je aan zo'n groep toe te voegen.
 ai-chat-homepage-members-of-the-group-can-read = Elk lid van de groep kan deze chat lezen en voortzetten.
 chat-board-create-members-of-the-group-can-read = Elk lid van de groep kan dit bord lezen en erop handelen.

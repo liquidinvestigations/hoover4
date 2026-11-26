@@ -15,7 +15,7 @@ use dioxus::prelude::*;
 
 use crate::api::chat_api::{chat_delete_session, chat_page_sessions};
 use crate::api::error_util::user_facing_message;
-use crate::components::chat_components::{GroupName, Highlighted, ItemListBar, ItemPager, RunningChip};
+use crate::components::chat_components::{CreatorName, GroupName, Highlighted, ItemListBar, ItemPager, RunningChip};
 use crate::routes::Route;
 use crate::tr;
 
@@ -114,6 +114,7 @@ pub fn AiChatHistoryPage(q: String, group: String, mine: String, boards: String,
                                                 display: flex; gap: 10px; align-items: center; flex-wrap: wrap;",
                                         span { {tr!("ai-chat-history-messages-updated", s_message_count: s.message_count, s_updated_at: s.updated_at.to_string())} }
                                         GroupName { name: s.owner_group.clone() }
+                                        CreatorName { name: s.owner.clone() }
                                     }
                                 }
                                 if s.running {

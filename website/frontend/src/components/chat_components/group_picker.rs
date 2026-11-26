@@ -7,7 +7,7 @@
 
 use common::item_groups::{default_group, GroupChoice};
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::md_social_icons::MdGroup;
+use dioxus_free_icons::icons::md_social_icons::{MdGroup, MdPerson};
 use dioxus_free_icons::Icon;
 
 use crate::api::chat_api::chat_group_choices;
@@ -69,6 +69,25 @@ pub fn GroupPicker(selected: Signal<String>, choices: Signal<Option<Vec<GroupCho
             } else {
                 p { style: "margin: 0; {HELP_TEXT}", "{hint}" }
             }
+        }
+    }
+}
+
+/// The creator of a chat or board on its card: a person icon and the user name, with
+/// "Started by" as the title of both. An empty name shows nothing.
+#[component]
+pub fn CreatorName(name: String) -> Element {
+    if name.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        span {
+            class: "x-item-creator",
+            title: tr!("item-creator"),
+            style: "display: inline-flex; align-items: center; gap: 3px; min-width: 0; \
+                    font-size: var(--x-text-detail); color: var(--x-ink-muted);",
+            Icon { icon: MdPerson, style: "width: 14px; height: 14px; flex-shrink: 0;" }
+            span { style: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{name}" }
         }
     }
 }

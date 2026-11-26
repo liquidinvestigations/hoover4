@@ -561,6 +561,7 @@ chat-transcript-generic-tool = instrumentul
 
 group-picker-loading-groups-u = Se încarcă grupurile…
 group-picker-group = Grup
+item-creator = Pornit de
 group-picker-you-are-not-in-a-group = Nu ești în niciun grup care poate conține conversații AI și tablouri. Cere unui administrator să te adauge într-un astfel de grup.
 ai-chat-homepage-members-of-the-group-can-read = Fiecare membru al grupului poate citi și continua acest chat.
 chat-board-create-members-of-the-group-can-read = Fiecare membru al grupului poate citi acest tablou și poate acționa asupra lui.

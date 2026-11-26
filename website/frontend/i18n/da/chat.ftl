@@ -529,6 +529,7 @@ chat-transcript-generic-tool = værktøjet
 
 group-picker-loading-groups-u = Indlæser grupper…
 group-picker-group = Gruppe
+item-creator = Startet af
 group-picker-you-are-not-in-a-group = Du er ikke i nogen gruppe, der kan indeholde AI-chats og tavler. Bed en administrator om at føje dig til en sådan gruppe.
 ai-chat-homepage-members-of-the-group-can-read = Alle medlemmer af gruppen kan læse og fortsætte denne chat.
 chat-board-create-members-of-the-group-can-read = Alle medlemmer af gruppen kan læse denne tavle og handle på den.

@@ -569,6 +569,7 @@ chat-transcript-generic-tool = инструмент
 
 group-picker-loading-groups-u = Загрузка групп…
 group-picker-group = Группа
+item-creator = Начато пользователем
 group-picker-you-are-not-in-a-group = Вы не состоите ни в одной группе, которая может содержать чаты ИИ и доски. Попросите администратора добавить вас в такую группу.
 ai-chat-homepage-members-of-the-group-can-read = Каждый участник группы может читать и продолжать этот чат.
 chat-board-create-members-of-the-group-can-read = Каждый участник группы может читать эту доску и работать с ней.
