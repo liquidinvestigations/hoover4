@@ -432,7 +432,7 @@ async fn documents_read_body(
     let mut partial = false;
     for plan in &planned {
         let read = read_one_document(user, &body.collectionname, plan, query.as_deref(), wanted_page, wanted_offset, length, deadline);
-        match tokio::time::timeout_at(deadline.0, read).await {
+        match tokio::time::timeout_at(deadline.expires, read).await {
             Ok(result) => {
                 let (document, stopped) = result?;
                 partial |= stopped;

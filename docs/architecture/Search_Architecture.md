@@ -63,6 +63,16 @@ to the search cache. Another attempt would cost a second whole budget on a Manti
 was already too slow. A statement that Manticore refuses also fails at once, because it
 fails the same way on every attempt.
 
+The agent routes of the website have one deadline for the whole request, calculated from
+the same value `S`. `search/results`, `search/facet_values` and `search/histogram` get
+`max(30, 4 × (S + 5))` seconds, 140 s at the default, because one request can read
+several shards and query forms one after another. Every other agent route gets
+`max(30, S + 5)` seconds. An expired deadline answers 504 `timed_out` and names the limit.
+The collection server reads each route 10 s longer than its deadline, and one `tool_call`
+attempt of the worker lasts `max(300, 30 + the search route read + 30)` seconds
+([agent_common/search_limits.py](../../main_services/agents/agent_common/agent_common/search_limits.py)).
+The website pages have no deadline for a whole request.
+
 What is exact, and what is approximate:
 
 - **Exact:** per-shard results and per-shard counts; pagination stability (hits are

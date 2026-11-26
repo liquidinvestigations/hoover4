@@ -309,8 +309,11 @@ A limit can exclude documents that contain only less frequent matching terms.
 
 `website_release_mode` picks between the development server and a release build. The code
 default is `false`. The release sample sets `true`, and the development sample sets `false`.
-`search_max_parallelism` and `search_timeout_seconds` bound the search fan-out; leaving them
-empty takes the code's defaults. `max_held_polls_per_user` is how many chat polls one user
+`search_max_parallelism` and `search_timeout_seconds` bound the search fan-out. Empty takes the
+code defaults. `search_timeout_seconds` (`S`, default 30, 1 to 600) also sets the limits of the
+agent tools: `max(30, 4 × (S + 5))` seconds for an agent search route, `max(30, S + 5)` for
+another agent route, and `max(300, 4 × (S + 5) + 70)` for one `tool_call` attempt. The website,
+`hoover4-mcp-collections`, the worker and both research agents read it. `max_held_polls_per_user` is how many chat polls one user
 may hold at once. `rate_chat_poll_per_minute` is the flat poll ceiling per user.
 
 `development_auth_backdoor_enabled` switches on `hoover4-development-auth-backdoor`, a
@@ -418,10 +421,11 @@ compaction summary, and the worker's limit of one model step. When it is set, th
 client does not retry. Empty keeps the client default of 600 s and 2 retries, 180 s for the
 summary and 3,600 s for the model step. The samples set 3600. `./deploy` refuses a value
 that is not a whole number of at least 1. The worker's limits that have no key are in
-[tasks/P_agent/model_timeouts.py](../../main_services/processing/tasks/P_agent/model_timeouts.py): 300 s for a tool call, a 30 s heartbeat limit for each
+[tasks/P_agent/model_timeouts.py](../../main_services/processing/tasks/P_agent/model_timeouts.py): a 30 s heartbeat limit for each
 step, 600 model steps, and a continue-as-new every 250 model steps. The other liveness
 bounds do not have keys either: the agent's keepalive line every 30 s, the worker's 300 s
-read of the agent stream and the website's 180 s stall window.
+read of the agent stream and the website's 180 s stall window. The limit of a tool call
+follows `search_timeout_seconds`, 300 s at the default.
 
 `agent_compaction_fraction` is the fraction of the model's stated context window at which
 the agent compacts the context of a model call, to a third of that size. It replaces one

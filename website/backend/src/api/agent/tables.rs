@@ -18,7 +18,7 @@ impl Deadline {
     /// A collection client for a table read. Its queries stop at the time that remains,
     /// and never later than the table reads' own `TABLE_QUERY_TIMEOUT_SECONDS`.
     fn table_client(&self, collectionname: &str) -> clickhouse::Client {
-        let table_limit: u64 = table_browse::TABLE_QUERY_TIMEOUT_SECONDS.parse().unwrap_or(AGENT_ROUTE_DEADLINE_SECONDS);
+        let table_limit: u64 = table_browse::TABLE_QUERY_TIMEOUT_SECONDS.parse().unwrap_or(30);
         get_collection_client(collectionname)
             .with_option("max_execution_time", self.remaining_seconds().min(table_limit).to_string())
     }

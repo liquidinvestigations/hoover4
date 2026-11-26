@@ -216,6 +216,7 @@ SERVICE_RULES = [
                                        'hoover4-web-tor', *AGENTS, WORKER, WEBSITE, 'hoover4-ops')),
     (None, r'full_research_agent_workers', ('hoover4-full-research-agent',)),
     (None, r'(agent_.*|llm_.*|title_request_timeout_seconds|board_reason_request_seconds)', (WORKER, *AGENTS)),
+    (None, r'search_timeout_seconds', (WEBSITE, 'hoover4-mcp-collections', WORKER, *AGENTS)),
     (None, r'(max_held_polls_per_user|rate_chat_poll_per_minute|error_rate_alert_percent|search_.*)',
      (WEBSITE, 'hoover4-mcp-collections')),
     (None, r'(ops_.*)', ('hoover4-ops',)),

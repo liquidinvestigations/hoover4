@@ -11,6 +11,7 @@ Each variable is rendered by `deploy.py` from a `[main_services]` key.
 | `HOOVER4_AGENT_QUEUE_WAIT_SECONDS` | `agent_queue_wait_seconds` | the schedule-to-start limit of each `model_step` and `tool_call` | no limit |
 | `LLM_REQUEST_TIMEOUT_SECONDS` | `llm_request_timeout_seconds` | the start-to-close limit of one `model_step` | 3,600 s |
 | `HOOVER4_TITLE_REQUEST_TIMEOUT_SECONDS` | `title_request_timeout_seconds` | the read timeout of the title request | 30 s |
+| `HOOVER4_SEARCH_TIMEOUT_SECONDS` | `search_timeout_seconds` | the start-to-close limit of each `tool_call` (`TOOL_CALL_TIMEOUT`) | 30 s of search, 300 s of tool call |
 | `HOOVER4_BOARD_REASON_REQUEST_SECONDS` | `board_reason_request_seconds` | the read timeout of the board assessment request | 600 s |
 
 The agent services read `LLM_REQUEST_TIMEOUT_SECONDS` as the read timeout of their model
@@ -36,9 +37,43 @@ DEFAULT_MODEL_CALL_SECONDS = 3600
 DEFAULT_TITLE_REQUEST_SECONDS = 30.0
 DEFAULT_BOARD_REASON_REQUEST_SECONDS = 600.0
 
-#: The start-to-close limit of one `tool_call` attempt. A tool that runs longer gets a
-#: `tool_unavailable` result after its last attempt, and the model reads it.
-TOOL_CALL_TIMEOUT = timedelta(seconds=300)
+SEARCH_TIMEOUT_ENV = "HOOVER4_SEARCH_TIMEOUT_SECONDS"
+_U64_MAX_TEXT = "18446744073709551615"
+# The characters that Rust `str::trim` removes. Python `str.strip()` also removes U+001C to
+# U+001F, which Rust keeps.
+_RUST_WHITESPACE = (" \t\n\v\f\r\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+                    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+
+
+def parse_search_seconds(raw: str | None) -> int:
+    """`search_timeout_seconds` as the website reads it: an unsigned 64-bit integer, else 30,
+    then 1 to 600. A copy of `agent_common.search_limits.parse_search_seconds`, because the
+    worker cannot import that package. The two copies and the Rust parser share one table of
+    test inputs."""
+    if raw is None:
+        return 30
+    text = raw.strip(_RUST_WHITESPACE).removeprefix("+")
+    if not text or not all("0" <= c <= "9" for c in text):
+        return 30
+    digits = text.lstrip("0") or "0"
+    if len(digits) > 20 or (len(digits) == 20 and digits > _U64_MAX_TEXT):
+        return 30
+    return max(1, min(600, int(digits)))
+
+
+def tool_activity_seconds(s: int) -> int:
+    """A copy of `agent_common.search_limits.tool_activity_seconds`: the socket read of one
+    search route of the collection server (`max(30, 4 x (S + 5)) + 10`), 30 s for the
+    connection and 30 s for processing, and never under 300 s."""
+    search_read = max(30, 4 * (s + 5)) + 10
+    return max(300, 30 + search_read + 30)
+
+
+#: The start-to-close limit of one `tool_call` attempt, calculated from
+#: `search_timeout_seconds`. A tool that runs longer gets a `tool_unavailable` result after
+#: its last attempt, and the model reads it. An activity that is already scheduled keeps the
+#: limit that it was scheduled with.
+TOOL_CALL_TIMEOUT = timedelta(seconds=tool_activity_seconds(parse_search_seconds(os.getenv(SEARCH_TIMEOUT_ENV))))
 
 #: The heartbeat limit of `model_step` and `tool_call`. It is how long a dead worker holds
 #: a slot before Temporal retries the step. It stays under the website's stall window

@@ -34,6 +34,23 @@ pub fn search_timeout_seconds() -> u64 {
     parse_search_timeout_seconds(std::env::var(SEARCH_TIMEOUT_ENV).ok().as_deref())
 }
 
+/// The shortest limit of an agent route, in seconds.
+const AGENT_ROUTE_FLOOR_SECONDS: u64 = 30;
+/// A search route gets the time of this many shard reads one after another.
+const AGENT_SEARCH_ROUTE_FACTOR: u64 = 4;
+
+/// The limit of an agent route that is not a search route: one search read with its HTTP
+/// grace, and never under 30 s. The collection server and the worker calculate their
+/// limits from the same value (`agent_common/search_limits.py`).
+pub fn agent_short_route_seconds(search_seconds: u64) -> u64 {
+    (search_seconds + CLIENT_TIMEOUT_GRACE_SECONDS).max(AGENT_ROUTE_FLOOR_SECONDS)
+}
+
+/// The limit of `search/results`, `search/facet_values` and `search/histogram`.
+pub fn agent_search_route_seconds(search_seconds: u64) -> u64 {
+    (AGENT_SEARCH_ROUTE_FACTOR * (search_seconds + CLIENT_TIMEOUT_GRACE_SECONDS)).max(AGENT_ROUTE_FLOOR_SECONDS)
+}
+
 /// The same budget in milliseconds, for Manticore's `OPTION` clause.
 pub fn search_timeout_ms() -> u64 {
     search_timeout_seconds() * 1000
@@ -404,6 +421,44 @@ async fn insert_cache(
 
 #[cfg(test)]
 mod tests {
+
+    /// The input table of the agent limits. The same table is in
+    /// `agent_common/tests/test_search_limits.py` and
+    /// `processing/tests/unit/test_model_timeouts.py`, and the three change in one patch.
+    /// Columns: input, S, short route, search route.
+    #[test]
+    fn the_agent_route_limits_follow_the_search_timeout() {
+        let nines = "9".repeat(5000);
+        let zeros = "0".repeat(5000);
+        let table: &[(Option<&str>, u64, u64, u64)] = &[
+            (None, 30, 35, 140),
+            (Some(""), 30, 35, 140),
+            (Some("abc"), 30, 35, 140),
+            (Some("-1"), 30, 35, 140),
+            (Some("0"), 1, 30, 30),
+            (Some("1"), 1, 30, 30),
+            (Some(" 30 "), 30, 35, 140),
+            (Some("+45"), 45, 50, 200),
+            (Some("120"), 120, 125, 500),
+            (Some("600"), 600, 605, 2420),
+            (Some("601"), 600, 605, 2420),
+            (Some("18446744073709551616"), 30, 35, 140),
+            (Some("18446744073709551615"), 600, 605, 2420),
+            (Some("1_000"), 30, 35, 140),
+            (Some(nines.as_str()), 30, 35, 140),
+            (Some(zeros.as_str()), 1, 30, 30),
+            (Some("00045"), 45, 50, 200),
+            (Some("\u{ff14}\u{ff15}"), 30, 35, 140),
+            (Some("\u{1c}45\u{1c}"), 30, 35, 140),
+        ];
+        for (input, s, short, search) in table {
+            let parsed = parse_search_timeout_seconds(*input);
+            let shown = input.map(|i| i.chars().take(24).collect::<String>());
+            assert_eq!(parsed, *s, "S for {shown:?}");
+            assert_eq!(agent_short_route_seconds(parsed), *short, "short route for {shown:?}");
+            assert_eq!(agent_search_route_seconds(parsed), *search, "search route for {shown:?}");
+        }
+    }
     use super::*;
 
     #[test]

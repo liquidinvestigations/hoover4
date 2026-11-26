@@ -148,30 +148,39 @@ impl AgentError {
     }
 }
 
-/// The time one agent route request may spend on its backend reads. It equals the 30 s
-/// ClickHouse limit of the table reads.
-const AGENT_ROUTE_DEADLINE_SECONDS: u64 = 30;
-
 /// One deadline for the whole request. A route that makes more than one read gives each
-/// read the time that remains. The 30 s is under the collection server's 60 s client
-/// total, so the client never retries a read that is still running.
+/// read the time that remains. The limit follows `search_timeout_seconds`
+/// (`manticore_utils::agent_short_route_seconds` and `agent_search_route_seconds`), and the
+/// collection server reads each route 10 s longer, so it never retries a read that runs.
 #[derive(Debug, Clone, Copy)]
-struct Deadline(tokio::time::Instant);
+struct Deadline {
+    expires: tokio::time::Instant,
+    seconds: u64,
+}
 
 impl Deadline {
+    /// The deadline of every route except the three search routes.
     fn start() -> Self {
-        Self(tokio::time::Instant::now() + std::time::Duration::from_secs(AGENT_ROUTE_DEADLINE_SECONDS))
+        Self::after(crate::db_utils::manticore_utils::agent_short_route_seconds(crate::db_utils::manticore_utils::search_timeout_seconds()))
+    }
+
+    /// The deadline of `search/results`, `search/facet_values` and `search/histogram`.
+    fn search() -> Self {
+        Self::after(crate::db_utils::manticore_utils::agent_search_route_seconds(crate::db_utils::manticore_utils::search_timeout_seconds()))
+    }
+
+    fn after(seconds: u64) -> Self {
+        Self { expires: tokio::time::Instant::now() + std::time::Duration::from_secs(seconds), seconds }
     }
 
     /// Whole seconds left, at least 1, for a datastore limit such as `max_execution_time`.
     fn remaining_seconds(&self) -> u64 {
-        let left = self.0.saturating_duration_since(tokio::time::Instant::now());
-        left.as_secs().clamp(1, AGENT_ROUTE_DEADLINE_SECONDS)
+        self.remaining().as_secs().clamp(1, self.seconds)
     }
 
     /// The time left before the deadline.
     fn remaining(&self) -> std::time::Duration {
-        self.0.saturating_duration_since(tokio::time::Instant::now())
+        self.expires.saturating_duration_since(tokio::time::Instant::now())
     }
 
     /// A collection client whose queries stop when the deadline does.
@@ -182,10 +191,11 @@ impl Deadline {
 
     /// Runs a route body, and answers 504 `timed_out` when the deadline fires first.
     async fn run<T>(self, body: impl std::future::Future<Output = Result<T, AgentError>>) -> Result<T, AgentError> {
-        match tokio::time::timeout_at(self.0, body).await {
+        match tokio::time::timeout_at(self.expires, body).await {
             Ok(result) => result,
             Err(_) => Err(AgentError::timed_out(format!(
-                "the server deadline of {AGENT_ROUTE_DEADLINE_SECONDS} s fired before the route had an answer"
+                "the server deadline of {} s fired before the route had an answer",
+                self.seconds
             ))),
         }
     }

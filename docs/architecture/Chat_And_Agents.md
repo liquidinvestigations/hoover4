@@ -615,7 +615,9 @@ the step continues when the request fits, and fails as `context_preparation` oth
 **A transport failure of a tool reaches Temporal.** The collection server marks a
 connection error, a client timeout, and a 503 or 504 of a dependency as `retryable`. A 504
 whose body is the route's own `timed_out` answer is a deliberate query deadline and is a
-result. The browser router marks a failed read tool as `retryable`. The agent service
+result. The route deadlines, the read limit of the collection server and the limit of one
+`tool_call` attempt follow `search_timeout_seconds`
+([Search architecture](Search_Architecture.md)). The browser router marks a failed read tool as `retryable`. The agent service
 returns `retryable` with the error class `transport_failure`, also for a connection error
 to the MCP server. The worker raises before it stores a result, and after the last attempt
 `record_step_failure` stores `tool_unavailable`. An invalid argument, a refused access and a

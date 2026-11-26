@@ -32,6 +32,8 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8000
+      # Sets the agent search route limits and the tool_call limit (agent_common/search_limits.py).
+      - "HOOVER4_SEARCH_TIMEOUT_SECONDS=${HOOVER4_SEARCH_TIMEOUT_SECONDS:-}"
       # The LLM API key and the MCP shared secret are bind-mounted files, never env
       # values (deploy.py; hoover4.ini stores host paths). agent.py falls back to the
       # _FILE vars when the plain ones are unset.
@@ -130,6 +132,8 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8000
+      # Sets the agent search route limits and the tool_call limit (agent_common/search_limits.py).
+      - "HOOVER4_SEARCH_TIMEOUT_SECONDS=${HOOVER4_SEARCH_TIMEOUT_SECONDS:-}"
       # See the internal search agent: keys are bind-mounted files, never env values.
       - LLM_API_KEY_FILE=/run/secrets/llm_api_key
       - LLM_MODEL=${LLM_MODEL:-}

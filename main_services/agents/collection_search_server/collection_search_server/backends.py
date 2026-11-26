@@ -97,11 +97,10 @@ def manticore_vectors_query(sql: str) -> list[dict]:
 
 
 def manticore_search_timeout_seconds() -> int:
-    """Return the configured shard search budget."""
-    try:
-        return max(1, min(600, int(os.getenv("HOOVER4_SEARCH_TIMEOUT_SECONDS", "30"))))
-    except ValueError:
-        return 30
+    """Return the configured shard search budget, parsed as the website parses it."""
+    from agent_common import search_limits
+
+    return search_limits.search_seconds()
 
 
 def manticore_query_options(max_matches: int, *, pages: bool = True) -> str:

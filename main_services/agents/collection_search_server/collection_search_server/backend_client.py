@@ -14,8 +14,9 @@ import requests
 from fastmcp.server.dependencies import get_http_headers
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from agent_common import search_limits
+
 CONNECT_TIMEOUT = 30.0
-TOTAL_TIMEOUT = 60.0
 RETRY_STATUSES = {503, 504}
 T = TypeVar("T", bound=BaseModel)
 
@@ -947,7 +948,10 @@ class BackendClient:
         if expected_source is not None:
             body["expected_source"] = expected_source
         try:
-            response = self.session.post(url, json=body, headers=self.caller_headers(), timeout=(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
+            # The socket read limit is the route limit of the website and 10 s
+            # (`agent_common.search_limits`), so the website answers its own timeout first.
+            read_seconds = search_limits.route_read_seconds(route, search_limits.search_seconds())
+            response = self.session.post(url, json=body, headers=self.caller_headers(), timeout=(CONNECT_TIMEOUT, read_seconds))
         except requests.Timeout:
             return AgentError(error="timed_out", message="the agent API deadline expired", retryable=True)
         except requests.RequestException as exc:

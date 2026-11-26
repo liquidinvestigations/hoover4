@@ -77,3 +77,46 @@ def test_the_workflow_uses_the_module_values():
     assert workflows.TOOL_CALL_TIMEOUT == model_timeouts.TOOL_CALL_TIMEOUT
     assert workflows.RUN_MODEL_STEPS == model_timeouts.RUN_MODEL_STEPS
     assert summarize.REQUEST_TIMEOUT == (10, model_timeouts.TIMEOUTS.title_request_seconds)
+
+
+# The limit table of the agent tools. The same table is in
+# `agents/agent_common/tests/test_search_limits.py` and
+# `website/backend/src/db_utils/manticore_utils.rs`, and the three change in one patch.
+# input, S, activity, worker read
+SEARCH_LIMITS = [
+    (None, 30, 300, 310),
+    ("", 30, 300, 310),
+    ("abc", 30, 300, 310),
+    ("-1", 30, 300, 310),
+    ("0", 1, 300, 310),
+    ("1", 1, 300, 310),
+    (" 30 ", 30, 300, 310),
+    ("+45", 45, 300, 310),
+    ("120", 120, 570, 580),
+    ("600", 600, 2490, 2500),
+    ("601", 600, 2490, 2500),
+    ("18446744073709551616", 30, 300, 310),
+    ("18446744073709551615", 600, 2490, 2500),
+    ("1_000", 30, 300, 310),
+    ("9" * 5000, 30, 300, 310),
+    ("0" * 5000, 1, 300, 310),
+    ("00045", 45, 300, 310),
+    ("４５", 30, 300, 310),
+    ("\x1c45\x1c", 30, 300, 310),
+]
+
+
+@pytest.mark.parametrize("raw, s, activity, worker_read", SEARCH_LIMITS)
+def test_the_tool_call_limit_follows_the_search_timeout(raw, s, activity, worker_read):
+    from tasks.P_agent import model_timeouts as mt
+
+    assert mt.parse_search_seconds(raw) == s
+    assert mt.tool_activity_seconds(s) == activity
+    assert activity + 10 == worker_read
+
+
+def test_the_worker_read_is_ten_seconds_over_the_tool_call_limit():
+    from tasks.P_agent import model_timeouts as mt
+    from tasks.P_agent import steps
+
+    assert steps.TOOL_READ_SECONDS == int(mt.TOOL_CALL_TIMEOUT.total_seconds()) + 10

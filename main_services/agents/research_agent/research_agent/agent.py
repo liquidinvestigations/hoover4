@@ -13,6 +13,7 @@ import logging
 import os
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import timedelta
 from json import JSONDecodeError
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
@@ -20,7 +21,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langfuse import Langfuse
 from langfuse.langchain import CallbackHandler
 
-from agent_common import tool_packs
+from agent_common import search_limits, tool_packs
 from agent_common.result_pages import is_canonical_page
 from research_agent import compaction, endpoints, localization, model_params, prompts, skill_store
 from research_agent.execution import page_share_client
@@ -315,6 +316,9 @@ class MCPGatewayAgent:
         # tool call. The model cannot widen its own permissions, because it never sees or
         # supplies them.
         headers = acl_headers(username, allowed_collections, session_id, run_id)
+        # A tool call can read for as long as one `tool_call` activity attempt lasts
+        # (`agent_common.search_limits`). The adapter passes this to the HTTP read timeout.
+        tool_seconds = search_limits.tool_activity_seconds(search_limits.search_seconds())
         servers = {
             f"mcp_server_{i}": {
                 "url": url,
@@ -322,6 +326,7 @@ class MCPGatewayAgent:
                 "headers": headers,
                 # Adds the page share and the idempotency key of the current call.
                 "httpx_client_factory": page_share_client,
+                "sse_read_timeout": timedelta(seconds=tool_seconds),
             }
             for i, url in enumerate(self.mcp_servers)
         }

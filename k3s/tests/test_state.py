@@ -57,6 +57,13 @@ def test_every_setting_states_type_scope_services_and_apply_mode():
             setting.check(setting.default)
 
 
+def test_the_search_timeout_restarts_its_five_consumers_and_other_search_keys_keep_theirs():
+    website, collections, worker = 'hoover4-website', 'hoover4-mcp-collections', 'hoover4-worker'
+    agents = {'hoover4-internal-search-agent', 'hoover4-full-research-agent'}
+    assert set(S._services('main_services', 'search_timeout_seconds')) == {website, collections, worker, *agents}
+    assert set(S._services('main_services', 'search_max_parallelism')) == {website, collections}
+
+
 def test_defaults_give_an_ini_that_deploy_accepts(tmp_path):
     values = S.effective(SCOPE, {})
     text = zone_ini.render(S.ini_values(values), [{'name': 'testdata', 'path': '/testdata', 'writable': False}], True)

@@ -284,7 +284,7 @@ pub async fn search_results(
     headers: HeaderMap,
     AgentJson(body): AgentJson<SearchResultsRequest>,
 ) -> AgentResult<SearchResultsResponse> {
-    Deadline::start().run(search_results_body(&user, &headers, body)).await.map(Json)
+    Deadline::search().run(search_results_body(&user, &headers, body)).await.map(Json)
 }
 
 async fn search_results_body(
@@ -400,7 +400,7 @@ pub async fn search_facet_values(
     headers: HeaderMap,
     AgentJson(body): AgentJson<SearchFacetValuesRequest>,
 ) -> AgentResult<SearchFacetValuesResponse> {
-    Deadline::start().run(search_facet_values_body(&user, &headers, body)).await.map(Json)
+    Deadline::search().run(search_facet_values_body(&user, &headers, body)).await.map(Json)
 }
 
 /// With a needle and a term dictionary, the dictionary search finds the terms, and one
@@ -490,7 +490,7 @@ pub async fn search_date_histogram_handler(
     headers: HeaderMap,
     AgentJson(body): AgentJson<SearchDateHistogramRequest>,
 ) -> AgentResult<SearchDateHistogramResponse> {
-    Deadline::start().run(search_histogram_body(&user, &headers, body)).await.map(Json)
+    Deadline::search().run(search_histogram_body(&user, &headers, body)).await.map(Json)
 }
 
 /// `date` and `mentioned_date` read the website's date histograms. `size` reads the four
@@ -679,4 +679,19 @@ pub async fn search_suggestions_handler(
         Ok(crate::api::search::suggestions::indexed_suggestions(&selected, &body.words.join(" "), kind,
             crate::api::search::suggestions::Gate::Agent).await)
     }).await.map(Json)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    /// The three search routes take the search budget. Every other route of this file takes
+    /// the short budget.
+    #[test]
+    fn the_search_routes_take_the_search_budget() {
+        let whole = include_str!("search.rs");
+        let source = &whole[..whole.find("mod deadline_tests").unwrap()];
+        for body in ["search_results_body", "search_facet_values_body", "search_histogram_body"] {
+            assert!(source.contains(&format!("Deadline::search().run({body}(")), "{body}");
+        }
+        assert_eq!(source.matches("Deadline::search()").count(), 3);
+    }
 }

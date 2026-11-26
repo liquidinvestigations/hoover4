@@ -47,13 +47,13 @@ from tasks.P_agent.activities import (
 )
 from tasks.P_agent import thread_facts
 from tasks.P_agent.language import turn_language
-from tasks.P_agent.model_timeouts import STEP_HEARTBEAT_SECONDS
+from tasks.P_agent.model_timeouts import STEP_HEARTBEAT_SECONDS, TOOL_CALL_TIMEOUT
 
 log = logging.getLogger(__name__)
 
-#: The read timeout of `POST /tool_call`. The tool itself has `TOOL_CALL_TIMEOUT` (300 s),
-#: and the extra 10 s lets the service answer a tool that timed out inside it.
-TOOL_READ_SECONDS = 310
+#: The read timeout of `POST /tool_call`: the `TOOL_CALL_TIMEOUT` of the tool and 10 s, which
+#: let the service answer a tool that timed out inside it.
+TOOL_READ_SECONDS = int(TOOL_CALL_TIMEOUT.total_seconds()) + 10
 
 #: The connect timeout of both step requests. A dead agent host fails the step in seconds.
 CONNECT_SECONDS = 10
