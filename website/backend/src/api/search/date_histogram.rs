@@ -15,21 +15,23 @@
 //!   rest of the query narrows to; the selection is drawn on top of them. A histogram
 //!   that filtered itself would be one solid block inside the cutoffs and zero outside.
 //!
-//! Each bin uses the same actual-date predicate as search.
-//! Per-shard distinct counts retain the ordinary result and total-count semantics.
+//! The histogram reads the matching rows of each shard once, in pages ordered by `id`
+//! (`read_shard_dates`), and computes the domain, the undated count and the bins in Rust.
+//! A document counts once in each bin that holds one of the dates of its dated rows, which
+//! is the actual-date predicate of search, and once as undated when one of its rows has no
+//! date. Counts are distinct `file_hash` values of each shard, added across shards.
 //! Scalar date bounds determine the axis and retain pre-epoch dates.
 
 use crate::api::search::fanout::{self, FanoutTarget};
 use crate::api::search::search_sql::sql_options_clause;
 use crate::auth::permissions;
-use crate::db_utils::manticore_utils::manticore_search_sql;
+use crate::db_utils::manticore_utils::manticore_search_sql_uncached;
 use common::{
     current_user::CurrentUser,
     date_histogram::{DateHistogram, DateHistogramBucket},
     search_query::{DATE_UNKNOWN, SearchQuery},
 };
-use serde::{Deserialize, Serialize};
-use common::search_query::RangeFilter;
+use serde::Deserialize;
 
 /// Bins aimed for. The upper bound is the one that is enforced; the target is what the
 /// width is derived from.
@@ -69,14 +71,69 @@ const WIDTH_LADDER: [i64; 22] = [
     1000 * 365 * DAY,  // 1 millennium, `dates` is a signed bigint, so this is reachable
 ];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct BucketRow {
-    bucket: i64,
-    doc_count: u64,
+/// The rows of one page of the row read (`read_shard_dates`). On the local Enron corpus
+/// (63,807 rows) pages of 10,000 rows read the whole shard in 0.4 s, and pages of 1,000 rows
+/// took 6.9 s, because every page is one more daemon pass over the earlier candidates.
+const ROW_PAGE: usize = 10_000;
+
+/// One matching row of the row read.
+#[derive(Debug, Deserialize)]
+struct DateRow {
+    cursor_id: u64,
+    file_hash: String,
+    date_min: i64,
+    date_max: i64,
+    dates: Vec<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-struct DateDocumentRow { file_hash: String }
+/// The dates of one document in one shard.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct DocumentDates {
+    /// The distinct dates of the dated rows, sorted.
+    dates: Vec<i64>,
+    /// The document has a row with an unknown date.
+    undated: bool,
+}
+
+/// The documents of one shard and the bounds of its dated rows.
+#[derive(Debug, Default)]
+struct ShardDates {
+    documents: Vec<DocumentDates>,
+    low: Option<i64>,
+    high: Option<i64>,
+}
+
+/// The documents of a shard, folded from its matching rows.
+#[derive(Debug, Default)]
+struct ShardFold {
+    by_hash: std::collections::HashMap<String, (std::collections::BTreeSet<i64>, bool)>,
+    low: Option<i64>,
+    high: Option<i64>,
+}
+
+impl ShardFold {
+    fn add(&mut self, row: DateRow) {
+        let entry = self.by_hash.entry(row.file_hash).or_default();
+        if row.date_min == DATE_UNKNOWN {
+            entry.1 = true;
+            return;
+        }
+        // The upper bound is over `date_max`: a document created in 2007 and last modified
+        // in 2020 extends the domain to 2020.
+        self.low = Some(self.low.map_or(row.date_min, |v| v.min(row.date_min)));
+        self.high = Some(self.high.map_or(row.date_max, |v| v.max(row.date_max)));
+        entry.0.extend(row.dates.into_iter().filter(|d| *d != DATE_UNKNOWN));
+    }
+
+    fn finish(self) -> ShardDates {
+        let documents = self
+            .by_hash
+            .into_values()
+            .map(|(dates, undated)| DocumentDates { dates: dates.into_iter().collect(), undated })
+            .collect();
+        ShardDates { documents, low: self.low, high: self.high }
+    }
+}
 
 /// The measured extent of the dated documents, `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,11 +143,6 @@ pub struct DateDomain {
     /// inside `[start, end)` and the edge list can tile the domain with no bucket
     /// hanging off either side.
     pub end: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-struct BoundRow {
-    bound: i64,
 }
 
 /// Document counts per computed date bin, plus the undated count.
@@ -125,13 +177,18 @@ pub async fn search_date_histogram(
         return Ok(DateHistogram::default());
     }
 
-    let (domain, unknown_count) = probe_domain(&query, targets.clone()).await?;
-    let unknown_count = if unknown_count > 0 {
-        let mut unknown_query = query.clone();
-        unknown_query.range_filters.insert("dates".into(), RangeFilter { include_unknown: true, ..Default::default() });
-        count_matching_documents(&unknown_query, targets.clone()).await?
-    } else { 0 };
-    let Some(domain) = domain else {
+    let shards: Vec<ShardDates> = fanout::fan_out(targets, |target: FanoutTarget| {
+        let query = query.clone();
+        async move { read_shard_dates(&target, &query).await }
+    })
+    .await?
+    .into_iter()
+    .map(|(_, shard)| shard)
+    .collect();
+    let unknown_count: u64 = shards.iter().map(|s| s.documents.iter().filter(|d| d.undated).count() as u64).sum();
+    let low = shards.iter().filter_map(|s| s.low).min();
+    let high = shards.iter().filter_map(|s| s.high).max();
+    let (Some(start), Some(end)) = (low, high) else {
         // Every matching document is undated. There is nothing to bin, and saying so is
         // more useful than an axis over an invented range.
         return Ok(DateHistogram {
@@ -139,18 +196,20 @@ pub async fn search_date_histogram(
             ..DateHistogram::default()
         });
     };
+    // Exclusive, and never equal to `start`: a corpus of one document would otherwise have a
+    // zero-width domain and no bins at all.
+    let domain = DateDomain { start, end: end.max(start).saturating_add(1) };
 
     let edges = histogram_edges(domain, &cuts);
-    let counts = count_buckets(&query, targets, &edges).await?;
+    let mut totals = vec![0_u64; edges.len().saturating_sub(1)];
+    for shard in &shards {
+        count_shard(shard, &edges, &mut totals);
+    }
 
     let buckets = edges
         .windows(2)
-        .enumerate()
-        .map(|(index, pair)| DateHistogramBucket {
-            start: pair[0],
-            end: pair[1],
-            count: counts.totals.get(index).copied().unwrap_or(0),
-        })
+        .zip(totals)
+        .map(|(pair, count)| DateHistogramBucket { start: pair[0], end: pair[1], count })
         .collect();
 
     Ok(DateHistogram {
@@ -164,143 +223,88 @@ pub async fn search_date_histogram(
     })
 }
 
-/// The extent of the dated documents and the count of the undated ones.
+/// Read the matching rows of one shard once and fold them by document.
 ///
-/// `min()`/`max()` without a `GROUP BY` is not a query shape this codebase has ever got
-/// an answer out of Manticore for, so the bounds come from `ORDER BY … LIMIT 1` instead.
-/// The same ordering the result list already sorts by, so it is known to work and known
-/// to use the attribute index.
-async fn probe_domain(
-    query: &SearchQuery,
-    targets: Vec<FanoutTarget>,
-) -> anyhow::Result<(Option<DateDomain>, u64)> {
-    let outcome = fanout::fan_out(targets, |target: FanoutTarget| {
-        let query = query.clone();
-        async move {
-            let parts = fanout::shard_query_parts(&target, &query).await?;
-            let from_clause = &parts.from_clause;
-            let where_clause = &parts.where_clause;
-            let options_clause = sql_options_clause(crate::api::search::search_sql::QueryTable::Pages, 1000);
-            let bound = |direction: &str| {
-                format!(
-                    "
-                    SELECT date_min AS bound
-                    {from_clause}
-                    {where_clause}
-                    AND date_min != {DATE_UNKNOWN}
-                    GROUP BY bound
-                    ORDER BY bound {direction}
-                    LIMIT 1
-                    {options_clause}
-                    ;"
-                )
-            };
-            // The upper bound is over `date_max`: a document created in 2007 and last
-            // modified in 2020 extends the domain to 2020, and an axis that stopped at
-            // 2007 would leave its own bar off the end.
-            let upper = format!(
-                "
-                SELECT date_max AS bound
-                {from_clause}
-                {where_clause}
-                AND date_min != {DATE_UNKNOWN}
-                GROUP BY bound
-                ORDER BY bound DESC
-                LIMIT 1
-                {options_clause}
-                ;"
-            );
-            let unknown = format!(
-                "
-                SELECT count(distinct file_hash) AS doc_count, 0 AS bucket
-                {from_clause}
-                {where_clause}
-                AND date_min = {DATE_UNKNOWN}
-                {options_clause}
-                ;"
-            );
-            let low = manticore_search_sql::<BoundRow>(bound("ASC"), &parts.salt).await?;
-            let high = manticore_search_sql::<BoundRow>(upper, &parts.salt).await?;
-            let undated = manticore_search_sql::<BucketRow>(unknown, &parts.salt).await?;
-            Ok((low, high, undated))
-        }
-    })
-    .await?;
-
-    let mut start: Option<i64> = None;
-    let mut end: Option<i64> = None;
-    let mut unknown_count = 0_u64;
-    for (_, (low, high, undated)) in outcome {
-        if let Some(hit) = low.hits.hits.first() {
-            start = Some(start.map_or(hit._source.bound, |v: i64| v.min(hit._source.bound)));
-        }
-        if let Some(hit) = high.hits.hits.first() {
-            end = Some(end.map_or(hit._source.bound, |v: i64| v.max(hit._source.bound)));
-        }
-        // An aggregate over an empty match still returns one row, with count 0. See
-        // `docs/architecture/Search_Architecture.md`. Summing it is correct; assuming a row
-        // means a hit is not.
-        unknown_count += undated.hits.hits.first().map_or(0, |h| h._source.doc_count);
-    }
-
-    let domain = match (start, end) {
-        (Some(start), Some(end)) => Some(DateDomain {
-            start,
-            // Exclusive, and never equal to `start`: a corpus of one document would
-            // otherwise have a zero-width domain and no bins at all.
-            end: end.max(start).saturating_add(1),
-        }),
-        _ => None,
-    };
-    Ok((domain, unknown_count))
-}
-
-struct BucketCounts {
-    /// Counts follow the adjacent edge pairs.
-    totals: Vec<u64>,
-}
-
-/// Count grouped documents with bounded pages in each shard.
-async fn count_matching_documents(query: &SearchQuery, targets: Vec<FanoutTarget>) -> anyhow::Result<u64> {
-    let outcome = fanout::fan_out(targets, |target: FanoutTarget| {
-        let query = query.clone();
-        async move {
-            const PAGE_ROWS: usize = 1000;
-            let parts = fanout::shard_query_parts(&target, &query).await?;
-            let options = format!("{},cutoff=0,accurate_aggregation=1", sql_options_clause(crate::api::search::search_sql::QueryTable::Pages, PAGE_ROWS as u64));
-            let mut after: Option<String> = None;
-            let mut count = 0u64;
-            loop {
-                // The computed expression avoids columnar string-filter cursor errors.
-                let (projection, condition) = if let Some(value) = &after {
-                    let quoted = crate::db_utils::manticore_match::quoted_manticore_string(value);
-                    (format!(",(file_hash > {quoted}) AS after_key"), " AND after_key=1")
-                } else { (String::new(), "") };
-                let sql = format!("SELECT file_hash{projection} {} {}{condition} GROUP BY file_hash ORDER BY file_hash ASC LIMIT {PAGE_ROWS} {options}", parts.from_clause, parts.where_clause);
-                let response = manticore_search_sql::<DateDocumentRow>(sql, &parts.salt).await?;
-                let rows = response.hits.hits;
-                count += rows.len() as u64;
-                if rows.len() < PAGE_ROWS { break; }
-                let next = rows.last().unwrap()._source.file_hash.clone();
-                anyhow::ensure!(after.as_ref().is_none_or(|previous| next > *previous), "The date document cursor did not advance.");
-                after = Some(next);
+/// The pages follow `id` upward: the first page has no cursor, and each later page adds
+/// `id > last`. `cutoff=0` makes Manticore count every match, so `total` is the exact
+/// number of rows that remain, and each page holds the smaller of `total` and the page
+/// size. A page with an inexact total, a short page, or an id that decreases is an error. A
+/// retry of the shard starts a new fold.
+async fn read_shard_dates(target: &FanoutTarget, query: &SearchQuery) -> anyhow::Result<ShardDates> {
+    let parts = fanout::shard_query_parts(target, query).await?;
+    let options = format!(
+        "{},cutoff=0",
+        sql_options_clause(crate::api::search::search_sql::QueryTable::Pages, ROW_PAGE as u64)
+    );
+    let mut fold = ShardFold::default();
+    let mut after: Option<u64> = None;
+    loop {
+        let cursor = after.map(|id| format!(" AND id > {id}")).unwrap_or_default();
+        let sql = format!(
+            "SELECT id AS cursor_id, file_hash, date_min, date_max, dates {} {}{cursor} \
+             ORDER BY id ASC LIMIT {ROW_PAGE} {options}",
+            parts.from_clause, parts.where_clause,
+        );
+        // The pages skip the search cache. Cached, one broad histogram wrote 16.5 MB of rows
+        // to the cache and its first read took 1.3 s, against 0.4 s for each uncached read.
+        let response = manticore_search_sql_uncached::<DateRow>(sql).await?;
+        let total = response.hits.total;
+        let rows = response.hits.hits;
+        check_page(&response.hits.total_relation, total, rows.len())?;
+        let mut last = after;
+        for hit in rows {
+            let row = hit._source;
+            // Manticore 29.9 can return one row twice under an attribute filter, next to each
+            // other in `id` order. The second copy changes nothing, so it is skipped.
+            if last == Some(row.cursor_id) {
+                continue;
             }
-            Ok::<u64,anyhow::Error>(count)
+            anyhow::ensure!(last.is_none_or(|previous| row.cursor_id > previous), "The date row cursor did not advance.");
+            last = Some(row.cursor_id);
+            fold.add(row);
         }
-    }).await?;
-    Ok(outcome.into_iter().map(|(_,count)|count).sum())
+        if total <= ROW_PAGE as u64 {
+            break;
+        }
+        after = last;
+    }
+    Ok(fold.finish())
 }
 
-async fn count_buckets(query: &SearchQuery, targets: Vec<FanoutTarget>, edges: &[i64]) -> anyhow::Result<BucketCounts> {
-    let mut totals = vec![0; edges.len().saturating_sub(1)];
-    for (index, pair) in edges.windows(2).enumerate() {
-        let mut bin_query = query.clone();
-        bin_query.range_filters.insert("dates".into(), RangeFilter {
-            min: Some(pair[0]), max: Some(pair[1].saturating_sub(1)), include_unknown: false,
-        });
-        totals[index] = count_matching_documents(&bin_query, targets.clone()).await?;
+/// Check one page of [`read_shard_dates`]: an exact total, and the smaller of the total and
+/// the page size as its row count.
+///
+/// The totals of two pages are not compared. Under the `collection_dataset` filter,
+/// Manticore 29.9 reports totals that do not follow the rows of the earlier pages.
+fn check_page(relation: &str, total: u64, rows: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(relation.is_empty() || relation == "eq", "The date rows have an inexact total ({relation}).");
+    anyhow::ensure!(rows as u64 == total.min(ROW_PAGE as u64), "A page of date rows is incomplete: {rows} of {total}.");
+    Ok(())
+}
+
+/// The bin of `date` in the half-open bins of `edges`, or `None` outside the domain.
+fn bin_of(edges: &[i64], date: i64) -> Option<usize> {
+    let (first, last) = (*edges.first()?, *edges.last()?);
+    if date < first || date >= last {
+        return None;
     }
-    Ok(BucketCounts { totals })
+    Some(edges.partition_point(|edge| *edge <= date) - 1)
+}
+
+/// Count each document of a shard once in each bin that holds one of its dates. Bin `i` is
+/// `[edges[i], edges[i + 1])`, the dates that the filter `BETWEEN lo AND hi - 1` selects.
+fn count_shard(shard: &ShardDates, edges: &[i64], totals: &mut [u64]) {
+    for document in &shard.documents {
+        // `dates` is sorted, so equal bins are adjacent.
+        let mut previous = None;
+        for date in &document.dates {
+            let bin = bin_of(edges, *date);
+            if let Some(index) = bin.filter(|_| bin != previous) {
+                totals[index] += 1;
+                previous = bin;
+            }
+        }
+    }
 }
 
 /// `ceil(a / b)` for positive `b`. `i64::div_ceil` is still unstable.
@@ -386,6 +390,76 @@ pub fn histogram_edges(domain: DateDomain, cuts: &[Option<i64>]) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(id: u64, hash: &str, dates: &[i64]) -> DateRow {
+        let (date_min, date_max) = match (dates.iter().min(), dates.iter().max()) {
+            (Some(lo), Some(hi)) => (*lo, *hi),
+            _ => (DATE_UNKNOWN, DATE_UNKNOWN),
+        };
+        DateRow { cursor_id: id, file_hash: hash.into(), date_min, date_max, dates: dates.to_vec() }
+    }
+
+    fn shard(rows: Vec<DateRow>) -> ShardDates {
+        let mut fold = ShardFold::default();
+        for r in rows {
+            fold.add(r);
+        }
+        fold.finish()
+    }
+
+    fn counts(shards: &[ShardDates], edges: &[i64]) -> (Vec<u64>, u64) {
+        let mut totals = vec![0; edges.len() - 1];
+        for s in shards {
+            count_shard(s, edges, &mut totals);
+        }
+        (totals, shards.iter().map(|s| s.documents.iter().filter(|d| d.undated).count() as u64).sum())
+    }
+
+    #[test]
+    fn an_empty_and_an_all_undated_match_have_no_domain() {
+        let empty = shard(vec![]);
+        assert_eq!((empty.low, empty.high, empty.documents.len()), (None, None, 0));
+        let undated = shard(vec![row(1, "a", &[]), row(2, "a", &[]), row(3, "b", &[])]);
+        assert_eq!((undated.low, undated.high), (None, None));
+        assert_eq!(counts(&[undated], &[0, 10]).1, 2, "two documents, each once");
+    }
+
+    #[test]
+    fn a_document_counts_once_in_each_bin_of_its_dates_and_once_as_undated() {
+        let edges = [0, 10, 20, 30];
+        // Document a: two pages, one undated, dates in bins 0 and 2. Document b: two dates in
+        // bin 1. Document c: a date on the edge 20 and one on the exclusive end 30.
+        let s = shard(vec![
+            row(1, "a", &[]), row(2, "a", &[3, 25]), row(3, "b", &[11, 12]), row(4, "b", &[15]),
+            row(5, "c", &[20, 30]),
+        ]);
+        assert_eq!((s.low, s.high), (Some(3), Some(30)));
+        assert_eq!(counts(&[s], &edges), (vec![1, 1, 2], 1));
+    }
+
+    #[test]
+    fn one_hash_in_two_shards_counts_in_each_shard() {
+        let edges = [0, 10];
+        let one = shard(vec![row(1, "a", &[5])]);
+        let two = shard(vec![row(1, "a", &[6]), row(2, "a", &[])]);
+        assert_eq!(counts(&[one, two], &edges), (vec![2], 1));
+    }
+
+    #[test]
+    fn pre_epoch_dates_bin_and_bound_the_domain() {
+        let edges = [-100, -50, 0];
+        let s = shard(vec![row(1, "a", &[-99, -1]), row(2, "b", &[-50])]);
+        assert_eq!((s.low, s.high), (Some(-99), Some(-1)));
+        assert_eq!(counts(&[s], &edges).0, vec![1, 2]);
+    }
+
+    #[test]
+    fn a_page_needs_an_exact_total_and_its_whole_share() {
+        assert!(check_page("eq", 5, 5).is_ok());
+        assert!(check_page("eq", ROW_PAGE as u64 + 3, ROW_PAGE).is_ok());
+        assert!(check_page("gte", 5, 5).is_err());
+        assert!(check_page("eq", 5, 4).is_err());
+    }
 
     fn domain(start: i64, end: i64) -> DateDomain {
         DateDomain { start, end }

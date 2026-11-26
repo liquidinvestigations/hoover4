@@ -212,22 +212,28 @@ filter**, a facet that filtered itself would be one solid block inside the cutof
 zero outside. The bars the cutoffs cover are drawn in the accent, so the picture is
 "what you selected against what is there".
 
-`search_date_histogram` ([website/backend/src/api/search/date_histogram.rs](../../website/backend/src/api/search/date_histogram.rs)) does it in two fan-outs:
+`search_date_histogram` ([website/backend/src/api/search/date_histogram.rs](../../website/backend/src/api/search/date_histogram.rs)) reads the matching rows of each shard once:
 
-1. **Measure the domain.** `min(date_min)` and `max(date_max)` over the filtered set, plus
-   the undated count. The bounds come from `ORDER BY … LIMIT 1` in each direction rather
-   than from `min()`/`max()`, which is not a shape this codebase has ever got an answer
-   out of Manticore for. There is no histogram, date-bucket or date-truncate function to
-   use instead, and `date_min` is a signed `bigint` rather than a `timestamp` precisely
-   because the timestamp type is 32-bit unsigned and cannot hold a 1936 date.
-2. Count actual dates in each bin through the shared search predicate.
-   Each shard reads grouped hashes through a cursor in batches of 1,000.
-   The backend sums those counts without retaining all hashes.
-   Repeated text pages within a shard do not increase the count.
-   Occurrences in separate shards retain the result list and total-count semantics.
-   A document can contribute to more than one bin when it has dates in those bins.
-   Queries disable automatic cutoff and require accurate aggregation.
+1. **Read the rows.** Each shard reads `id`, `file_hash`, `date_min`, `date_max` and `dates`
+   of the matching rows in pages of 10,000 rows, ordered by `id`. A later page adds
+   `id > last`. The query has `cutoff=0`, so each page reports the exact number of rows that
+   remain, and a page must hold the smaller of that number and the page size. The pages
+   skip the search cache: a broad request reads a shard in about 0.4 s, and caching its
+   pages wrote 16.5 MB to the cache table and made the first request slower.
+2. **Fold by document.** Within a shard, each `file_hash` keeps the distinct dates of its
+   dated rows and a flag for an undated row (`date_min` is the unknown sentinel). The
+   dated rows give the domain: the lowest `date_min` and the highest `date_max`. `date_min`
+   is a signed `bigint` rather than a `timestamp` because the timestamp type is 32-bit
+   unsigned and cannot hold a 1936 date.
+3. **Count in Rust.** `histogram_edges` gives the edges of the global domain. A document
+   counts once in each bin that holds one of its dates, which is the actual-date predicate
+   of search, and once as undated when it has an undated row. Repeated text pages within a
+   shard do not increase a count. A hash in two shards counts once in each, as the result
+   list and the total count do.
 
+Under a filter on `collection_dataset`, Manticore 29.9 can return one row twice and leave
+rows out. The reader skips the second copy of a row. The rows that the filter leaves out
+are absent from every search with that filter.
 
 Bins are computed, not fixed: a per-year bucket is unreadable for a corpus spanning a week
 and useless for one spanning four centuries. The width is chosen off a ladder of durations

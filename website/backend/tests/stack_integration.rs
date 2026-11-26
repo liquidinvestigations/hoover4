@@ -1059,8 +1059,13 @@ async fn dataset_search_pages_one_global_order() {
         assert!(!other.nodes.is_empty());
     }
 
-    // A pattern that the cleaner empties searches for nothing.
-    let nothing = backend::api::vfs::vfs_search_datasets(&admin_user(), None, "***".to_string(), 50, 0)
+    // A pattern without a searchable term is a bad request, and a blank pattern searches
+    // for nothing.
+    let refused = backend::api::vfs::vfs_search_datasets(&admin_user(), None, "***".to_string(), 50, 0)
+        .await
+        .unwrap_err();
+    assert!(backend::auth::guard::is_bad_request(&refused), "{refused:#}");
+    let nothing = backend::api::vfs::vfs_search_datasets(&admin_user(), None, "   ".to_string(), 50, 0)
         .await
         .unwrap();
     assert_eq!((nothing.total, nothing.nodes.len()), (0, 0));
