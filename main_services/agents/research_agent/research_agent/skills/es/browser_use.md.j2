@@ -14,6 +14,8 @@ Manejar un navegador web
 elementos interactivos.
 
 {% endif %}
+El navegador solo abre direcciones http y https públicas.
+
 1. Abre la dirección con {{ tool('browser_navigate') }}.
 2. Llama a {{ tool('browser_snapshot') }}. La instantánea lista cada elemento de la página con su referencia, como ref e12.
 3. Actúa sobre un elemento con {{ tool('browser_click') }}, {{ tool('browser_type') }} o {{ tool('browser_select_option') }}. Da la referencia de la última instantánea y una descripción breve del elemento. Usa {{ tool('browser_press_key') }} para una tecla como Enter.

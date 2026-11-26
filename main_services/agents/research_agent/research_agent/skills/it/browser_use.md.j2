@@ -11,6 +11,8 @@ Uso di un browser web
 elementi interattivi.
 
 {% endif %}
+Il browser apre solo indirizzi http e https pubblici.
+
 1. Apri l'indirizzo con {{ tool('browser_navigate') }}.
 2. Chiama {{ tool('browser_snapshot') }}. Lo snapshot elenca ogni elemento della pagina con il suo riferimento, per esempio ref e12.
 3. Agisci su un elemento con {{ tool('browser_click') }}, {{ tool('browser_type') }} o {{ tool('browser_select_option') }}. Fornisci il riferimento dell'ultimo snapshot e una breve descrizione dell'elemento. Usa {{ tool('browser_press_key') }} per un tasto come Enter.

@@ -10,6 +10,8 @@ Folosirea unui browser web
 {{ tool('read_page') }} citește textul unei pagini. Folosește un instantaneu al browserului când contează starea paginii sau elementele interactive.
 
 {% endif %}
+Browserul deschide doar adrese http și https publice.
+
 1. Deschide adresa cu {{ tool('browser_navigate') }}.
 2. Apelează {{ tool('browser_snapshot') }}. Instantaneul listează fiecare element al paginii împreună cu referința lui, de exemplu ref e12.
 3. Acționează asupra unui element cu {{ tool('browser_click') }}, {{ tool('browser_type') }} sau {{ tool('browser_select_option') }}. Dă referința din ultimul instantaneu și o descriere scurtă a elementului. Folosește {{ tool('browser_press_key') }} pentru o tastă precum Enter.

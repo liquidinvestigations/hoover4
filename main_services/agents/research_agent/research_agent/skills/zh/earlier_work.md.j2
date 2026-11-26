@@ -24,6 +24,11 @@ not_for: 请求只询问文档集中的文档时不需要。
 {% endif %}
 5. 撰写总结：每个对话或调查板问了什么、发现了什么、还有什么尚未解决。
 
+对话只读取其所属组的对话和调查板。读取工具拒绝某个项目时，说明这条组规则。停止尝试获取该项目。
+{% if has('parse_link') %}
+使用 {{ tool('parse_link') }} 和读取工具打开 Hoover 链接。浏览器无法打开 Hoover 链接。
+{% endif %}
+
 已阅读的对话或调查板中的 (D1) 等标签指的是该项目的来源。不要把它们当作你自己的引用标识来写。
 {% if has('read_documents') and has('cite_documents') %}
 要引用以前某个发现中的文档，先用 {{ tool('read_documents') }} 阅读该文档，再用 {{ tool('cite_documents') }} 引用它。

@@ -155,5 +155,15 @@ class TestToolArgumentGuard:
         monkeypatch.setenv("BROWSER_SKIP_DNS_CHECK", "1")
         check_tool_arguments("browser_navigate", {"url": "https://example.com/page"})
 
+    @pytest.mark.parametrize("url", ["/ai_chat/boards/x", "ai_chat/boards/x"])
+    def test_a_navigation_target_without_a_scheme_is_refused_and_names_parse_link(self, url):
+        """Playwright opens such a value as `https://` plus the value, so a Hoover path
+        becomes a request to a host named `ai_chat`."""
+        with pytest.raises(UrlNotAllowed, match="parse_link"):
+            check_tool_arguments("browser_navigate", {"url": url})
+
+    def test_text_without_a_scheme_in_another_tool_passes(self):
+        check_tool_arguments("browser_type", {"text": "ai_chat/x", "ref": "e1"})
+
     def test_an_empty_url_is_ignored_rather_than_refused(self):
         check_tool_arguments("browser_navigate", {"url": ""})

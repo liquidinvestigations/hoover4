@@ -24,6 +24,11 @@ Upotrijebi ovu metodu kad osoba pita o ranijim razgovorima, istražnim pločama 
 {% endif %}
 5. Napiši sažetak: što je pitao svaki razgovor ili ploča, što je pronašao i što je još otvoreno.
 
+Razgovor čita samo razgovore i ploče svoje grupe. Objasni pravilo grupe kada alat za čitanje odbije stavku. Prestani pokušavati dohvatiti tu stavku.
+{% if has('parse_link') %}
+Otvori Hoover poveznicu pomoću {{ tool('parse_link') }} i alata za čitanje. Preglednik ne može otvoriti Hoover poveznicu.
+{% endif %}
+
 Oznake poput (D1) u pročitanom razgovoru ili ploči imenuju izvore te stavke. Ne piši ih kao vlastite oznake citata.
 {% if has('read_documents') and has('cite_documents') %}
 Da bi citirao dokument ranijeg nalaza, pročitaj dokument pomoću {{ tool('read_documents') }} i citiraj ga pomoću {{ tool('cite_documents') }}.

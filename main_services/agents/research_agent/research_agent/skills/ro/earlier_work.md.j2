@@ -24,6 +24,11 @@ Folosește această metodă când persoana întreabă despre conversații anteri
 {% endif %}
 5. Scrie rezumatul: ce a întrebat fiecare conversație sau tablou, ce a găsit și ce rămâne deschis.
 
+O conversație citește doar conversațiile și tablourile propriului grup. Explică regula grupului când un instrument de citire refuză un element. Nu mai încerca să obții acel element.
+{% if has('parse_link') %}
+Deschide un link Hoover cu {{ tool('parse_link') }} și instrumentele de citire. Browserul nu poate deschide un link Hoover.
+{% endif %}
+
 Etichetele precum (D1) dintr-o conversație sau dintr-un tablou citit numesc sursele acelui element. Nu le scrie ca propriile tale etichete de citare.
 {% if has('read_documents') and has('cite_documents') %}
 Pentru a cita un document al unei constatări anterioare, citește documentul cu {{ tool('read_documents') }} și citează-l cu {{ tool('cite_documents') }}.

@@ -24,6 +24,11 @@ Kişi önceki sohbetleri, soruşturma panolarını veya önceki çalışmayı so
 {% endif %}
 5. Özeti yaz: her sohbetin veya panonun ne sorduğunu, ne bulduğunu ve neyin hâlâ açık olduğunu.
 
+Bir sohbet yalnızca kendi grubunun sohbetlerini ve panolarını okur. Bir okuma aracı bir öğeyi reddettiğinde grup kuralını açıkla. O öğeyi almaya çalışmayı bırak.
+{% if has('parse_link') %}
+Bir Hoover bağlantısını {{ tool('parse_link') }} ve okuma araçlarıyla aç. Tarayıcı bir Hoover bağlantısını açamaz.
+{% endif %}
+
 Okunan bir sohbet veya panodaki (D1) gibi etiketler o öğenin kaynaklarını adlandırır. Onları kendi atıf etiketlerin olarak yazma.
 {% if has('read_documents') and has('cite_documents') %}
 Önceki bir bulgunun belgesine atıf yapmak için belgeyi {{ tool('read_documents') }} ile oku ve ona {{ tool('cite_documents') }} ile atıf yap.

@@ -14,6 +14,8 @@ Styra en webbläsare
 interaktiva element har betydelse.
 
 {% endif %}
+Webbläsaren öppnar bara offentliga http- och https-adresser.
+
 1. Öppna adressen med {{ tool('browser_navigate') }}.
 2. Anropa {{ tool('browser_snapshot') }}. Ögonblicksbilden listar varje element på sidan med dess referens, till exempel ref e12.
 3. Agera på ett element med {{ tool('browser_click') }}, {{ tool('browser_type') }} eller {{ tool('browser_select_option') }}. Ange referensen från den senaste ögonblicksbilden och en kort beskrivning av elementet. Använd {{ tool('browser_press_key') }} för en tangent som Enter.

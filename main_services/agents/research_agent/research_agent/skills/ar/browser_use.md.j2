@@ -11,6 +11,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 عناصرها التفاعلية.
 
 {% endif %}
+يفتح المتصفح عناوين http و https العامة فقط.
+
 1. افتح العنوان باستخدام {{ tool('browser_navigate') }}.
 2. استدعِ {{ tool('browser_snapshot') }}. تسرد اللقطة كل عنصر في الصفحة مع مرجعه، مثل ref e12.
 3. تصرّف على عنصر واحد باستخدام {{ tool('browser_click') }} أو {{ tool('browser_type') }} أو {{ tool('browser_select_option') }}. أعطِ المرجع من أحدث لقطة ووصفًا قصيرًا للعنصر. استخدم {{ tool('browser_press_key') }} لمفتاح مثل Enter.

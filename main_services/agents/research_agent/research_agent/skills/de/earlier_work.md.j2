@@ -24,6 +24,11 @@ Verwenden Sie diese Methode, wenn die Person nach früheren Chats, Untersuchungs
 {% endif %}
 5. Schreiben Sie die Zusammenfassung: was jeder Chat oder jedes Board gefragt hat, was er oder es gefunden hat und was noch offen ist.
 
+Ein Chat liest nur die Chats und Boards seiner eigenen Gruppe. Erklären Sie die Gruppenregel, wenn ein Lesewerkzeug ein Element ablehnt. Versuchen Sie danach nicht mehr, dieses Element abzurufen.
+{% if has('parse_link') %}
+Öffnen Sie einen Hoover-Link mit {{ tool('parse_link') }} und den Lesewerkzeugen. Der Browser kann keinen Hoover-Link öffnen.
+{% endif %}
+
 Bezeichnungen wie (D1) in einem gelesenen Chat oder Board benennen die Quellen dieses Elements. Schreiben Sie sie nicht als Ihre eigenen Belegkennungen.
 {% if has('read_documents') and has('cite_documents') %}
 Um ein Dokument eines früheren Befunds zu zitieren, lesen Sie das Dokument mit {{ tool('read_documents') }} und zitieren Sie es mit {{ tool('cite_documents') }}.

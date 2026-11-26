@@ -14,6 +14,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 האינטראקטיביים חשובים.
 
 {% endif %}
+הדפדפן פותח רק כתובות http ו-https ציבוריות.
+
 1. פתח את הכתובת באמצעות {{ tool('browser_navigate') }}.
 2. קרא ל-{{ tool('browser_snapshot') }}. התצלום מפרט כל אלמנט בדף עם ההפניה שלו, כמו ref e12.
 3. פעל על אלמנט אחד באמצעות {{ tool('browser_click') }}, {{ tool('browser_type') }} או {{ tool('browser_select_option') }}. תן את ההפניה מהתצלום האחרון ותיאור קצר של האלמנט. השתמש ב-{{ tool('browser_press_key') }} למקש כמו Enter.

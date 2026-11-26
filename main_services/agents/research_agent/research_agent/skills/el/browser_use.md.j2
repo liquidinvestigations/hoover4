@@ -11,6 +11,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 μετράει η κατάσταση της σελίδας ή τα διαδραστικά στοιχεία.
 
 {% endif %}
+Ο περιηγητής ανοίγει μόνο δημόσιες διευθύνσεις http και https.
+
 1. Άνοιξε τη διεύθυνση με το {{ tool('browser_navigate') }}.
 2. Κάλεσε το {{ tool('browser_snapshot') }}. Το στιγμιότυπο απαριθμεί κάθε στοιχείο της σελίδας με την αναφορά του, όπως ref e12.
 3. Ενέργησε σε ένα στοιχείο με το {{ tool('browser_click') }}, το {{ tool('browser_type') }} ή το {{ tool('browser_select_option') }}. Δώσε την αναφορά από το πιο πρόσφατο στιγμιότυπο και μια σύντομη περιγραφή του στοιχείου. Χρησιμοποίησε το {{ tool('browser_press_key') }} για ένα πλήκτρο όπως το Enter.

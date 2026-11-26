@@ -83,7 +83,7 @@ def parse_link(urls: Annotated[list[str], Field(min_length=1, max_length=MAX_LIN
 #: The descriptions of the chat and board tools. The research agent translates each by
 #: this exact text (`research_agent/tool_texts/`).
 LIST_TEXT = (
-    "List the earlier chats and boards that the user can read. Use it when the user asks about "
+    "List the earlier chats and boards of the group of this chat. Use it when the user asks about "
     "earlier chats, boards or work. The newest items come first."
 )
 LIST_QUERY_TEXT = "Words that the title or the summary must hold. Empty lists every item."
@@ -103,8 +103,8 @@ BOARD_ID_TEXT = "The board_id from list_chats_and_boards or from a board link."
 NODE_TEXT = "The node name of a goal, finding or question of the board. Empty reads the whole board."
 CITE_ITEMS_TEXT = (
     "Create handles that cite earlier chats and boards: [C1] for a chat, [B1] for a board. Write "
-    "the returned handle beside the claim that relies on the chat or board. Cite each chat or "
-    "board that you read and use."
+    "the returned handle beside the claim that relies on the chat or board. Cite only a chat or "
+    "board whose content supports a statement in your answer."
 )
 ITEMS_TEXT = "One to twelve items, each with kind chat or board, id, and why: what the item supports."
 

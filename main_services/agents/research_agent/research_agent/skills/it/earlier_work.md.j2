@@ -24,6 +24,11 @@ Usa questo metodo quando la persona chiede di chat precedenti, bacheche di indag
 {% endif %}
 5. Scrivi il riepilogo: che cosa ha chiesto ogni chat o bacheca, che cosa ha trovato e che cosa resta aperto.
 
+Una chat legge solo le chat e le bacheche del proprio gruppo. Spiega la regola del gruppo quando uno strumento di lettura rifiuta un elemento. Smetti di provare a recuperare quell’elemento.
+{% if has('parse_link') %}
+Apri un link di Hoover con {{ tool('parse_link') }} e gli strumenti di lettura. Il browser non può aprire un link di Hoover.
+{% endif %}
+
 Le etichette come (D1) in una chat o bacheca letta nominano le fonti di quell'elemento. Non scriverle come tue etichette di citazione.
 {% if has('read_documents') and has('cite_documents') %}
 Per citare un documento di un risultato precedente, leggi il documento con {{ tool('read_documents') }} e citalo con {{ tool('cite_documents') }}.

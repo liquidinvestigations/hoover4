@@ -13,6 +13,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 {{ tool('read_page') }} 读取页面的文本。当页面状态或交互元素很重要时，使用浏览器快照。
 
 {% endif %}
+浏览器只打开公开的 http 和 https 地址。
+
 1. 用 {{ tool('browser_navigate') }} 打开地址。
 2. 调用 {{ tool('browser_snapshot') }}。快照会列出页面上的每个元素及其引用，例如 ref e12。
 3. 用 {{ tool('browser_click') }}、{{ tool('browser_type') }} 或 {{ tool('browser_select_option') }} 操作一个元素。给出最新快照中的引用，以及对该元素的简短描述。对于 Enter 之类的按键，使用 {{ tool('browser_press_key') }}。

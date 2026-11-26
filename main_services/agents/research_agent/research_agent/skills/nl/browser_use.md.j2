@@ -14,6 +14,8 @@ Een webbrowser bedienen
 interactieve elementen ertoe doen.
 
 {% endif %}
+De browser opent alleen openbare http- en https-adressen.
+
 1. Open het adres met {{ tool('browser_navigate') }}.
 2. Roep {{ tool('browser_snapshot') }} aan. De snapshot toont elk element van de pagina met zijn verwijzing, zoals ref e12.
 3. Handel op één element met {{ tool('browser_click') }}, {{ tool('browser_type') }} of {{ tool('browser_select_option') }}. Geef de verwijzing uit de laatste snapshot en een korte beschrijving van het element. Gebruik {{ tool('browser_press_key') }} voor een toets zoals Enter.

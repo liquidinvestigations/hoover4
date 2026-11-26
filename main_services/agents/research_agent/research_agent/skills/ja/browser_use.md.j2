@@ -13,6 +13,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 {{ tool('read_page') }}は、ページのテキストを読みます。ページの状態や操作できる要素が重要なときは、ブラウザのスナップショットを使ってください。
 
 {% endif %}
+ブラウザーは公開されている http と https のアドレスだけを開きます。
+
 1. {{ tool('browser_navigate') }}で、アドレスを開きます。
 2. {{ tool('browser_snapshot') }}を呼び出します。スナップショットには、ページの各要素が、ref e12のような参照とともに一覧されます。
 3. {{ tool('browser_click') }}、{{ tool('browser_type') }}、{{ tool('browser_select_option') }}のいずれかで、1つの要素を操作します。最新のスナップショットの参照と、要素の短い説明を指定します。Enterなどのキーには、{{ tool('browser_press_key') }}を使います。

@@ -24,6 +24,11 @@ Utilisez cette méthode quand la personne demande des chats antérieurs, des tab
 {% endif %}
 5. Écrivez le résumé : ce que chaque chat ou tableau a demandé, ce qu’il a trouvé et ce qui reste ouvert.
 
+Un chat lit uniquement les chats et les tableaux de son propre groupe. Expliquez la règle du groupe quand un outil de lecture refuse un élément. Arrêtez d’essayer d’obtenir cet élément.
+{% if has('parse_link') %}
+Ouvrez un lien Hoover avec {{ tool('parse_link') }} et les outils de lecture. Le navigateur ne peut pas ouvrir un lien Hoover.
+{% endif %}
+
 Les étiquettes comme (D1) d’un chat ou d’un tableau lu nomment les sources de cet élément. Ne les écrivez pas comme vos propres repères de citation.
 {% if has('read_documents') and has('cite_documents') %}
 Pour citer un document d’un constat antérieur, lisez le document avec {{ tool('read_documents') }} et citez-le avec {{ tool('cite_documents') }}.

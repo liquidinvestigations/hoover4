@@ -28,6 +28,11 @@ Use this method when the person asks about earlier chats, investigation boards o
 {% endif %}
 5. Write the summary: what each chat or board asked, what it found, and what is still open.
 
+A chat reads only the chats and boards of its own group. Explain the group rule when a read tool refuses an item. Stop trying to retrieve that item.
+{% if has('parse_link') %}
+Open a Hoover link with {{ tool('parse_link') }} and the read tools. The browser cannot open a Hoover link.
+{% endif %}
+
 Labels such as (D1) in a read chat or board name the sources of that item. Do not write them as your own handles.
 {% if has('read_documents') and has('cite_documents') %}
 To cite a document of an earlier finding, read the document with {{ tool('read_documents') }} and cite it with {{ tool('cite_documents') }}.

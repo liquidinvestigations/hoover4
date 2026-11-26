@@ -10,6 +10,8 @@ Einen Webbrowser steuern
 {{ tool('read_page') }} liest den Text einer Seite. Verwenden Sie einen Browser-Schnappschuss, wenn der Zustand der Seite oder interaktive Elemente wichtig sind.
 
 {% endif %}
+Der Browser öffnet nur öffentliche http- und https-Adressen.
+
 1. Öffnen Sie die Adresse mit {{ tool('browser_navigate') }}.
 2. Rufen Sie {{ tool('browser_snapshot') }} auf. Der Schnappschuss listet jedes Element der Seite mit seiner Referenz auf, zum Beispiel ref e12.
 3. Wirken Sie mit {{ tool('browser_click') }}, {{ tool('browser_type') }} oder {{ tool('browser_select_option') }} auf ein Element ein. Geben Sie die Referenz aus dem neuesten Schnappschuss und eine kurze Beschreibung des Elements an. Verwenden Sie {{ tool('browser_press_key') }} für eine Taste wie Enter.

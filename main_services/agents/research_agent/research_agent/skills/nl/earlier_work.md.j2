@@ -24,6 +24,11 @@ Gebruik deze methode wanneer de persoon vraagt naar eerdere chats, onderzoeksbor
 {% endif %}
 5. Schrijf de samenvatting: wat elke chat of elk bord vroeg, wat het vond en wat nog open is.
 
+Een chat leest alleen de chats en borden van zijn eigen groep. Leg de groepsregel uit wanneer een leestool een item weigert. Probeer dat item daarna niet meer op te halen.
+{% if has('parse_link') %}
+Open een Hoover-link met {{ tool('parse_link') }} en de leestools. De browser kan geen Hoover-link openen.
+{% endif %}
+
 Labels zoals (D1) in een gelezen chat of bord noemen de bronnen van dat item. Schrijf ze niet als je eigen labels.
 {% if has('read_documents') and has('cite_documents') %}
 Om een document van een eerdere bevinding aan te halen, lees je het document met {{ tool('read_documents') }} en haal je het aan met {{ tool('cite_documents') }}.

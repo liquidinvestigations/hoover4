@@ -10,6 +10,8 @@ Styre en nettleser
 {{ tool('read_page') }} leser teksten på en side. Bruk et nettleser-snapshot når sidens tilstand eller interaktive elementer har betydning.
 
 {% endif %}
+Nettleseren åpner bare offentlige http- og https-adresser.
+
 1. Åpne adressen med {{ tool('browser_navigate') }}.
 2. Kall {{ tool('browser_snapshot') }}. Snapshotet lister hvert element på siden med referansen sin, for eksempel ref e12.
 3. Handle på ett element med {{ tool('browser_click') }}, {{ tool('browser_type') }} eller {{ tool('browser_select_option') }}. Oppgi referansen fra det siste snapshotet og en kort beskrivelse av elementet. Bruk {{ tool('browser_press_key') }} for en tast som Enter.

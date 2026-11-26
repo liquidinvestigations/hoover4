@@ -15,6 +15,8 @@ Driving a web browser
 interactive elements matter.
 
 {% endif %}
+The browser opens public http and https addresses only.
+
 1. Open the address with {{ tool('browser_navigate') }}.
 2. Call {{ tool('browser_snapshot') }}. The snapshot lists each element of the page with its reference, such as ref e12.
 3. Act on one element with {{ tool('browser_click') }}, {{ tool('browser_type') }} or {{ tool('browser_select_option') }}. Give the reference from the latest snapshot and a short description of the element. Use {{ tool('browser_press_key') }} for a key such as Enter.

@@ -10,6 +10,8 @@ Bir web tarayıcısını kullanma
 {{ tool('read_page') }} bir sayfanın metnini okur. Sayfa durumu ya da etkileşimli öğeler önemliyse bir tarayıcı anlık görüntüsü kullan.
 
 {% endif %}
+Tarayıcı yalnızca herkese açık http ve https adreslerini açar.
+
 1. Adresi {{ tool('browser_navigate') }} ile aç.
 2. {{ tool('browser_snapshot') }} aracını çağır. Anlık görüntü, sayfanın her öğesini referansıyla listeler, örneğin ref e12.
 3. Bir öğe üzerinde {{ tool('browser_click') }}, {{ tool('browser_type') }} ya da {{ tool('browser_select_option') }} ile işlem yap. En son anlık görüntüdeki referansı ve öğenin kısa bir tanımını ver. Enter gibi bir tuş için {{ tool('browser_press_key') }} kullan.

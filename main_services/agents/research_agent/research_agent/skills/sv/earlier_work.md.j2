@@ -24,6 +24,11 @@ Använd den här metoden när personen frågar om tidigare chattar, utredningsta
 {% endif %}
 5. Skriv sammanfattningen: vad varje chatt eller tavla frågade, vad den hittade och vad som fortfarande är öppet.
 
+En chatt läser bara chattarna och tavlorna i sin egen grupp. Förklara gruppregeln när ett läsverktyg avvisar ett objekt. Sluta försöka hämta det objektet.
+{% if has('parse_link') %}
+Öppna en Hoover-länk med {{ tool('parse_link') }} och läsverktygen. Webbläsaren kan inte öppna en Hoover-länk.
+{% endif %}
+
 Etiketter som (D1) i en läst chatt eller tavla namnger källorna till det objektet. Skriv dem inte som dina egna handtag.
 {% if has('read_documents') and has('cite_documents') %}
 För att citera ett dokument från ett tidigare fynd läser du dokumentet med {{ tool('read_documents') }} och citerar det med {{ tool('cite_documents') }}.

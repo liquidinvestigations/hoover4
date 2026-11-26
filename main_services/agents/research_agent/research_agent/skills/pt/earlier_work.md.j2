@@ -24,6 +24,11 @@ Usa este método quando a pessoa pergunta por conversas anteriores, quadros de i
 {% endif %}
 5. Escreve o resumo: o que cada conversa ou quadro perguntou, o que encontrou e o que continua em aberto.
 
+Uma conversa lê apenas as conversas e os quadros do seu próprio grupo. Explica a regra do grupo quando uma ferramenta de leitura recusa um item. Para de tentar obter esse item.
+{% if has('parse_link') %}
+Abre uma ligação do Hoover com {{ tool('parse_link') }} e as ferramentas de leitura. O navegador não consegue abrir uma ligação do Hoover.
+{% endif %}
+
 Etiquetas como (D1) numa conversa ou num quadro lido nomeiam as fontes desse item. Não as escrevas como os teus próprios identificadores de citação.
 {% if has('read_documents') and has('cite_documents') %}
 Para citar um documento de uma conclusão anterior, lê o documento com {{ tool('read_documents') }} e cita-o com {{ tool('cite_documents') }}.

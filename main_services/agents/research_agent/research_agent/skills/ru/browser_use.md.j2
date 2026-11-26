@@ -11,6 +11,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 интерактивные элементы.
 
 {% endif %}
+Браузер открывает только общедоступные адреса http и https.
+
 1. Открой адрес с помощью {{ tool('browser_navigate') }}.
 2. Вызови {{ tool('browser_snapshot') }}. Снимок перечисляет каждый элемент страницы с его ссылкой, например ref e12.
 3. Действуй над одним элементом с помощью {{ tool('browser_click') }}, {{ tool('browser_type') }} или {{ tool('browser_select_option') }}. Передай ссылку из последнего снимка и краткое описание элемента. Для клавиши, например Enter, используй {{ tool('browser_press_key') }}.

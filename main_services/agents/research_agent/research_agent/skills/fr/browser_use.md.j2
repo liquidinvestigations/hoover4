@@ -11,6 +11,8 @@ Piloter un navigateur Web
 éléments interactifs comptent.
 
 {% endif %}
+Le navigateur ouvre uniquement des adresses http et https publiques.
+
 1. Ouvrez l’adresse avec {{ tool('browser_navigate') }}.
 2. Appelez {{ tool('browser_snapshot') }}. L’instantané liste chaque élément de la page avec sa référence, par exemple ref e12.
 3. Agissez sur un élément avec {{ tool('browser_click') }}, {{ tool('browser_type') }} ou {{ tool('browser_select_option') }}. Donnez la référence du dernier instantané et une courte description de l’élément. Utilisez {{ tool('browser_press_key') }} pour une touche comme Enter.

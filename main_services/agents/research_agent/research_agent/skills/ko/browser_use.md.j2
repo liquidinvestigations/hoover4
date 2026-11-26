@@ -11,6 +11,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 상호작용 요소가 중요하면 브라우저 스냅샷을 사용하십시오.
 
 {% endif %}
+브라우저는 공개 http 및 https 주소만 엽니다.
+
 1. {{ tool('browser_navigate') }}로 주소를 여십시오.
 2. {{ tool('browser_snapshot') }}을(를) 호출하십시오. 스냅샷은 페이지의 각 요소를 ref e12 같은 참조와 함께 나열합니다.
 3. {{ tool('browser_click') }}, {{ tool('browser_type') }} 또는 {{ tool('browser_select_option') }}으로 요소 하나에 동작을 수행하십시오. 최신 스냅샷의 참조와 요소에 대한 짧은 설명을 입력하십시오. Enter 같은 키에는 {{ tool('browser_press_key') }}을(를) 사용하십시오.

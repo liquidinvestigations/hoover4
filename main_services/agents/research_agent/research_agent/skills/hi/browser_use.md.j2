@@ -10,6 +10,8 @@ tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_
 {{ tool('read_page') }} पेज का टेक्स्ट पढ़ता है। जब पेज की स्थिति या इंटरैक्टिव एलिमेंट मायने रखें, तब ब्राउज़र स्नैपशॉट का उपयोग करें।
 
 {% endif %}
+ब्राउज़र केवल सार्वजनिक http और https पते खोलता है।
+
 1. {{ tool('browser_navigate') }} से पता खोलें।
 2. {{ tool('browser_snapshot') }} को कॉल करें। स्नैपशॉट पेज के हर एलिमेंट को उसके संदर्भ के साथ सूचीबद्ध करता है, जैसे ref e12।
 3. {{ tool('browser_click') }}, {{ tool('browser_type') }} या {{ tool('browser_select_option') }} से एक एलिमेंट पर कार्य करें। नवीनतम स्नैपशॉट का संदर्भ और एलिमेंट का छोटा विवरण दें। Enter जैसी कुंजी के लिए {{ tool('browser_press_key') }} का उपयोग करें।

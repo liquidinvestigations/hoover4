@@ -11,6 +11,8 @@ Sterowanie przeglądarką internetową
 interaktywne.
 
 {% endif %}
+Przeglądarka otwiera tylko publiczne adresy http i https.
+
 1. Otwórz adres za pomocą {{ tool('browser_navigate') }}.
 2. Wywołaj {{ tool('browser_snapshot') }}. Migawka wymienia każdy element strony wraz z jego odwołaniem, na przykład ref e12.
 3. Działaj na jednym elemencie za pomocą {{ tool('browser_click') }}, {{ tool('browser_type') }} lub {{ tool('browser_select_option') }}. Podaj odwołanie z najnowszej migawki i krótki opis elementu. Dla klawisza takiego jak Enter użyj {{ tool('browser_press_key') }}.

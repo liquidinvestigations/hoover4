@@ -173,7 +173,7 @@ The collection server serves them through website agent routes
 
 | Tool | Route | Result |
 |---|---|---|
-| `list_chats_and_boards(query, kind, page)` | `chats/list`, `boards/list` | The chats and the boards of the groups of the person, newest first, 20 on a page. `query` keeps the items whose title or summary hold every word. The explore chats of the boards are not in the list. |
+| `list_chats_and_boards(query, kind, page)` | `chats/list`, `boards/list` | The chats and the boards of the group of the chat of the run, newest first, 20 on a page. `query` keeps the items whose title or summary hold every word. The explore chats of the boards are not in the list. |
 | `read_chat(session_id, page)` | `chats/read` | The questions and final answers of one chat, five turns on a page, with the sources of the handles of each answer. Tool rows are left out. An answer that shows a report has the report text. |
 | `read_board(board_id, node)` | `boards/read` | The background, goals, accepted answers and findings of one board. `node` adds one node with its citations. |
 | `cite_chats_and_boards(items)` | `chats/list`, `boards/list` with `ids` | A handle for each chat (`[Cn]`) and board (`[Bn]`) that the person reads. |
@@ -185,7 +185,11 @@ the group of its chat. The collection server forwards `x-hoover4-chat-session`, 
 reads that chat under the user of the run (`item_access::run_group`). A run without the
 header, or with a chat that its user did not create, reads no chat and no board. A read of
 an item outside the group of the run is 403, and a read of an item that does not exist is
-404. `links/parse` gives no reference for a chat or board outside that group.
+404. The 403 text names no group. `links/parse` gives no reference for a chat or board outside
+that group, and a generic error for that link. The other links of the request keep their references.
+The skill `earlier_work` tells the model to explain the group rule after a refusal and to stop
+the retrieval of that item. `browser_navigate` refuses a target without a scheme, because
+Playwright opens it as `https://` plus the value, so a Hoover path cannot reach the browser.
 
 The texts of a read chat or board can hold the handles of that item. The routes write them as
 labels in round brackets, `(D1)`, and list each one in `citations`. A model then does not copy

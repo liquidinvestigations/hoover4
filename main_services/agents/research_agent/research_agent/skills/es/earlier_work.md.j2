@@ -24,6 +24,11 @@ Usa este método cuando la persona pregunte por chats anteriores, tableros de in
 {% endif %}
 5. Escribe el resumen: qué preguntó cada chat o tablero, qué encontró y qué sigue abierto.
 
+Un chat solo lee los chats y tableros de su propio grupo. Explica la regla del grupo cuando una herramienta de lectura rechaza un elemento. Deja de intentar obtener ese elemento.
+{% if has('parse_link') %}
+Abre un enlace de Hoover con {{ tool('parse_link') }} y las herramientas de lectura. El navegador no puede abrir un enlace de Hoover.
+{% endif %}
+
 Las etiquetas como (D1) de un chat o tablero leído nombran las fuentes de ese elemento. No las escribas como tus propios identificadores de cita.
 {% if has('read_documents') and has('cite_documents') %}
 Para citar un documento de un hallazgo anterior, lee el documento con {{ tool('read_documents') }} y cítalo con {{ tool('cite_documents') }}.

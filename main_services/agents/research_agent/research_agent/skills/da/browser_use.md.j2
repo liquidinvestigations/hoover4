@@ -11,6 +11,8 @@ Styring af en webbrowser
 interaktive elementer har betydning.
 
 {% endif %}
+Browseren åbner kun offentlige http- og https-adresser.
+
 1. Åbn adressen med {{ tool('browser_navigate') }}.
 2. Kald {{ tool('browser_snapshot') }}. Snapshottet viser hvert element på siden med dets reference, for eksempel ref e12.
 3. Handl på ét element med {{ tool('browser_click') }}, {{ tool('browser_type') }} eller {{ tool('browser_select_option') }}. Angiv referencen fra det nyeste snapshot og en kort beskrivelse af elementet. Brug {{ tool('browser_press_key') }} til en tast som Enter.

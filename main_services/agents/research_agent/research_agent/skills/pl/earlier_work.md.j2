@@ -24,6 +24,11 @@ Użyj tej metody, gdy osoba pyta o wcześniejsze czaty, tablice dochodzeniowe lu
 {% endif %}
 5. Napisz podsumowanie: o co pytał każdy czat lub każda tablica, co znalazł lub znalazła i co pozostaje otwarte.
 
+Czat czyta tylko czaty i tablice własnej grupy. Wyjaśnij regułę grupy, gdy narzędzie do czytania odrzuci element. Przestań próbować pobrać ten element.
+{% if has('parse_link') %}
+Otwórz link Hoover za pomocą {{ tool('parse_link') }} i narzędzi do czytania. Przeglądarka nie może otworzyć linku Hoover.
+{% endif %}
+
 Etykiety takie jak (D1) w przeczytanym czacie lub tablicy nazywają źródła tego elementu. Nie wpisuj ich jako własnych sygnatur cytowania.
 {% if has('read_documents') and has('cite_documents') %}
 Aby zacytować dokument wcześniejszego ustalenia, przeczytaj dokument za pomocą {{ tool('read_documents') }} i zacytuj go za pomocą {{ tool('cite_documents') }}.

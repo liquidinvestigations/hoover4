@@ -130,9 +130,11 @@ def check_tool_arguments(tool_name: str, arguments: dict) -> None:
     documented as not being a security boundary. It is the second line, and this is the
     first.
 
-    Values that are not http/https-shaped are left alone rather than refused: Playwright's
-    `browser_navigate` legitimately takes `about:blank`, and a `browser_type` whose text
-    happens to contain a word ending in `.url` is not a navigation.
+    `about:blank` and `about:srcdoc` pass. A value with another scheme is refused. A
+    `browser_navigate` target without a scheme is refused too, because Playwright opens it
+    as `https://` plus the value: a Hoover path such as `/ai_chat/boards/x` becomes a
+    request to a host named `ai_chat`. In other tools a value without a scheme passes, for
+    example the text of `browser_type`.
     """
     for name, value in (arguments or {}).items():
         if name.lower() not in URL_ARGUMENT_NAMES:
@@ -148,12 +150,15 @@ def check_tool_arguments(tool_name: str, arguments: dict) -> None:
                 continue
             if not lowered.startswith(("http://", "https://")):
                 # Anything else with a scheme is refused outright: file:, chrome:, data:
-                # and friends are exactly what this module exists to keep out, and a
-                # scheme-less string is not a navigation target Chromium will follow from
-                # a tool argument.
+                # and friends are exactly what this module exists to keep out.
                 if "://" in stripped or lowered.startswith(("file:", "data:", "javascript:", "chrome:")):
                     raise UrlNotAllowed(
                         f"{tool_name}: {stripped[:120]!r} is not an http or https URL"
+                    )
+                if tool_name == "browser_navigate":
+                    raise UrlNotAllowed(
+                        f"{tool_name}: {stripped[:120]!r} is not an http or https URL. "
+                        "Open a Hoover link with parse_link and the read tools."
                     )
                 continue
             check_url(stripped)

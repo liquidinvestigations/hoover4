@@ -10,6 +10,8 @@ Upravljanje web preglednikom
 {{ tool('read_page') }} čita tekst stranice. Koristi snimku preglednika kad su važni stanje stranice ili interaktivni elementi.
 
 {% endif %}
+Preglednik otvara samo javne http i https adrese.
+
 1. Otvori adresu pomoću {{ tool('browser_navigate') }}.
 2. Pozovi {{ tool('browser_snapshot') }}. Snimka navodi svaki element stranice s njegovom referencom, na primjer ref e12.
 3. Djeluj na jedan element pomoću {{ tool('browser_click') }}, {{ tool('browser_type') }} ili {{ tool('browser_select_option') }}. Daj referencu iz najnovije snimke i kratak opis elementa. Za tipku kao što je Enter koristi {{ tool('browser_press_key') }}.

@@ -24,6 +24,11 @@ Bruk denne metoden når personen spør om tidligere chatter, undersøkelsestavle
 {% endif %}
 5. Skriv oppsummeringen: hva hver chat eller tavle spurte om, hva den fant, og hva som fortsatt er åpent.
 
+En chat leser bare chattene og tavlene i sin egen gruppe. Forklar grupperegelen når et leseverktøy avviser et element. Slutt å prøve å hente det elementet.
+{% if has('parse_link') %}
+Åpne en Hoover-lenke med {{ tool('parse_link') }} og leseverktøyene. Nettleseren kan ikke åpne en Hoover-lenke.
+{% endif %}
+
 Merkelapper som (D1) i en lest chat eller tavle navngir kildene til det elementet. Ikke skriv dem som dine egne henvisningsmerker.
 {% if has('read_documents') and has('cite_documents') %}
 For å sitere et dokument fra et tidligere funn leser du dokumentet med {{ tool('read_documents') }} og siterer det med {{ tool('cite_documents') }}.

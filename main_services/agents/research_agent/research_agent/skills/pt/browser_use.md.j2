@@ -11,6 +11,8 @@ Controlar um navegador web
 interativos importam.
 
 {% endif %}
+O navegador abre apenas endereços http e https públicos.
+
 1. Abre o endereço com {{ tool('browser_navigate') }}.
 2. Chama {{ tool('browser_snapshot') }}. O instantâneo lista cada elemento da página com a sua referência, como ref e12.
 3. Atua sobre um elemento com {{ tool('browser_click') }}, {{ tool('browser_type') }} ou {{ tool('browser_select_option') }}. Indica a referência do instantâneo mais recente e uma descrição curta do elemento. Usa {{ tool('browser_press_key') }} para uma tecla como Enter.
