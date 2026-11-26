@@ -299,9 +299,23 @@ async fn live_board(user: &CurrentUser, board_id: &str) -> anyhow::Result<Option
 /// The board, when it exists, is not dropped, and `user` is a member of its group.
 /// Not-found otherwise.
 async fn readable_board(user: &CurrentUser, board_id: &str) -> anyhow::Result<(BoardRow, item_access::ItemAccess)> {
+    readable_board_for(user, board_id, "read", "").await
+}
+
+/// `readable_board` for one operation of the board page. A refusal writes a summary line to
+/// the server log with the operation and the request id, and no group name or board content.
+async fn readable_board_for(user: &CurrentUser, board_id: &str, operation: &str,
+                            request_id: &str) -> anyhow::Result<(BoardRow, item_access::ItemAccess)> {
     match live_board(user, board_id).await? {
         Some((row, access)) if access.read => Ok((row, access)),
-        _ => anyhow::bail!("board {}", guard::NOT_FOUND),
+        found => {
+            tracing::info!(
+                "board {operation} refused: user {} board {board_id} request {request_id:?} ({})",
+                user.username,
+                if found.is_some() { "not a member of the board group" } else { "no live board" },
+            );
+            anyhow::bail!("board {}", guard::NOT_FOUND)
+        }
     }
 }
 
@@ -915,18 +929,34 @@ pub async fn create_board(_user: &CurrentUser, _request: BoardCreateRequest) -> 
     anyhow::bail!("This page is out of date. Reload the page and try again.")
 }
 
-/// Turn the internet tools of a board's later explores on or off. The board row gets a new
-/// version, which the explores read, and a command records the change for the event log.
-/// A refused change (`internet_tools_change`) writes no row and submits no command.
-async fn set_internet_tools(user: &CurrentUser, mut board: BoardRow, request_id: &str,
+/// Turn the internet tools of a board's later explores on or off. The command writer records
+/// the change in a `settings_changed` event, which the snapshot and the explores read
+/// (`effective_internet_tools`). The board row does not change, so a command that the
+/// writer refuses changes nothing. A refused change (`internet_tools_change`) submits no command.
+async fn set_internet_tools(user: &CurrentUser, board: BoardRow, request_id: &str,
                             on: bool) -> anyhow::Result<BoardCommandReceipt> {
     let on = internet_tools_change(&board, on, super::chat::gate::internet_tools_enabled())?;
-    if (board.internet_tools != 0) != on {
-        board.internet_tools = u8::from(on);
-        board.updated_at = now();
-        insert_row("boards", &board).await?;
-    }
     submit(user, &board.board_id, request_id, "set_internet_tools", serde_json::json!({"on": on})).await
+}
+
+/// The payload key of a `settings_changed` event that holds the internet setting of the
+/// board (`SETTING_IN_EVENT` in `tasks/P_board/model.py`). An older event without it was
+/// written together with the board row, so the row holds the setting.
+const SETTING_IN_EVENT: &str = "setting_in_event";
+
+/// The internet setting of a board: the newest `settings_changed` event that holds it, else
+/// the board row. `events` are in fold order (`order_events`).
+fn effective_internet_tools(board: &BoardRow, events: &[EventRow]) -> bool {
+    events
+        .iter()
+        .rev()
+        .filter(|e| e.event_type == "settings_changed")
+        .find_map(|e| {
+            let payload: serde_json::Value = serde_json::from_str(&e.payload_json).ok()?;
+            payload[SETTING_IN_EVENT].as_bool().filter(|marked| *marked)?;
+            Some(payload["internet_tools"].as_bool().unwrap_or(false))
+        })
+        .unwrap_or(board.internet_tools != 0)
 }
 
 /// One action of a member of the group of the board, as one command. The command writer
@@ -934,7 +964,7 @@ async fn set_internet_tools(user: &CurrentUser, mut board: BoardRow, request_id:
 /// review or answer.
 pub async fn board_command(user: &CurrentUser, board_id: String, request_id: String,
                            action: BoardAction) -> anyhow::Result<BoardCommandReceipt> {
-    let (board, _) = readable_board(user, &board_id).await?;
+    let (board, _) = readable_board_for(user, &board_id, "command", &request_id).await?;
     let (kind, body) = match action {
         BoardAction::AddHint { text } => {
             let text = person_text(user, &text).await?;
@@ -986,7 +1016,7 @@ pub async fn board_command(user: &CurrentUser, board_id: String, request_id: Str
 /// The state of one command of a board that the caller reads.
 pub async fn board_command_status(user: &CurrentUser, board_id: String,
                                   request_id: String) -> anyhow::Result<BoardCommandReceipt> {
-    readable_board(user, &board_id).await?;
+    readable_board_for(user, &board_id, "command status", &request_id).await?;
     command_state(&board_id, &person_request(&request_id)?).await
 }
 
@@ -1170,7 +1200,7 @@ fn board_references(facts: &[FactRow], events: &[EventRow]) -> Vec<common::links
 
 /// The whole board.
 pub async fn board_snapshot(user: &CurrentUser, board_id: String) -> anyhow::Result<BoardSnapshot> {
-    let (board, access) = readable_board(user, &board_id).await?;
+    let (board, access) = readable_board_for(user, &board_id, "snapshot", "").await?;
     read_snapshot(board, access.delete).await
 }
 
@@ -1194,6 +1224,7 @@ async fn read_snapshot(board: BoardRow, can_delete: bool) -> anyhow::Result<Boar
             .await?,
     );
     let visible = published(&events);
+    let internet_tools = effective_internet_tools(&board, &events);
     let facts: Vec<FactRow> = client
         .query("SELECT ?fields FROM board_facts FINAL WHERE board_id = ? ORDER BY created_at, fact_id")
         .bind(&board_id)
@@ -1325,7 +1356,7 @@ async fn read_snapshot(board: BoardRow, can_delete: bool) -> anyhow::Result<Boar
             collections: board.collections,
             llm_model: board.llm_model,
             max_parallel: board.max_parallel,
-            internet_tools: board.internet_tools != 0 && super::chat::gate::internet_tools_enabled(),
+            internet_tools: internet_tools && super::chat::gate::internet_tools_enabled(),
             language: board.language,
             owner_group: board.owner_group,
             can_delete,
@@ -1558,15 +1589,29 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_internet_change_returns_before_the_board_row_is_written() {
-        // `set_internet_tools` writes the row and submits the command only after the check.
+    fn an_internet_change_writes_no_board_row_and_submits_after_the_check() {
+        // The command writer records an accepted change. A refusal must leave the setting.
         let source = include_str!("boards.rs");
         let body = &source[source.find("async fn set_internet_tools").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(!body.contains("insert_row"));
         let check = body.find("internet_tools_change(").unwrap();
-        assert!(check < body.find("insert_row(").unwrap());
         assert!(check < body.find("submit(").unwrap());
-        assert!(body[..check].lines().all(|line| !line.contains("insert_row") && !line.contains("submit(")));
+    }
+
+    #[test]
+    fn the_internet_setting_is_the_newest_marked_event_else_the_board_row() {
+        let setting = |id: &str, payload: serde_json::Value, ms: i64| event("settings_changed", id, payload, ms);
+        let board = board_row(&["enron"], 1);
+        assert!(effective_internet_tools(&board, &[]));
+        // A legacy event was written with the row, so the row decides.
+        let legacy = setting("", serde_json::json!({"internet_tools": false}), 10);
+        assert!(effective_internet_tools(&board, &[legacy.clone()]));
+        let off = setting("", serde_json::json!({"internet_tools": false, "setting_in_event": true}), 20);
+        let on = setting("", serde_json::json!({"internet_tools": true, "setting_in_event": true}), 30);
+        assert!(!effective_internet_tools(&board, &[legacy.clone(), off.clone()]));
+        assert!(effective_internet_tools(&board_row(&["enron"], 0), &[off.clone(), on.clone()]));
+        assert!(!effective_internet_tools(&board, &[on, off]));
     }
 
     #[test]

@@ -58,6 +58,10 @@ REVIEW_ACCEPTED = "review_accepted"
 REVIEW_REJECTED = "review_rejected"
 DROP_REQUESTED = "drop_requested"
 SETTINGS_CHANGED = "settings_changed"
+#: The payload key of a `settings_changed` event whose `internet_tools` value is the
+#: effective setting of the board. An event without it was written together with the board
+#: row, so the row holds the setting.
+SETTING_IN_EVENT = "setting_in_event"
 #: A person added a goal to a board that exists. The subject is the goal id.
 GOAL_ADDED = "goal_added"
 #: A person asked to explore a question. The subject is the new intent id. The payload names

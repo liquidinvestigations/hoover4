@@ -257,6 +257,61 @@ def test_a_person_command_of_another_user_is_refused(store):
     assert receipt(store, "hint:x").state == bc.REJECTED and folded(store).hints == []
 
 
+def test_a_member_of_the_board_group_acts_on_a_board_that_another_user_created(store):
+    # The website checked the membership of "member" before it wrote the inputs.
+    create(store)
+    store.boards["b1"] = store.boards["b1"].__class__(**{**store.boards["b1"].__dict__, "owner_group": "team"})
+    store.submit("b1", "hint:m", cmd.ADD_HINT, "member", {"text": "look at 2001"})
+    store.submit("b1", "pause:m", cmd.SET_PAUSED, "member", {"paused": True})
+    store.run_commands("b1")
+    assert receipt(store, "hint:m").state == bc.COMMITTED
+    assert receipt(store, "pause:m").state == bc.COMMITTED
+    assert folded(store).hints == ["look at 2001"] and folded(store).status == m.PAUSED
+    actors = {e.event_type: e.actor for e in store.read_events("b1")}
+    assert actors[m.HINT_ADDED] == "member" and actors[m.PAUSE_REQUESTED] == "member"
+
+
+def test_only_the_creator_creates_a_board_of_a_group(store):
+    store.add_board("b1", owner=OWNER, owner_group="team")
+    store.submit("b1", "create:b1", cmd.CREATE_BOARD, "member", {"goals": ["g"], "origin": "o"})
+    store.run_commands("b1")
+    assert receipt(store, "create:b1").error == "Only the owner of the board can act on it."
+
+
+def test_the_internet_setting_follows_its_committed_event_and_a_refusal_keeps_it(store):
+    create(store)
+    assert folded(store).internet_tools is True, "a board without a setting event reads its row"
+    store.submit("b1", "net:off", cmd.SET_INTERNET_TOOLS, OWNER, {"on": False})
+    store.run_commands("b1")
+    assert folded(store).internet_tools is False
+    assert store.boards["b1"].internet_tools == 1, "the command writes no board row"
+    store.boards["b1"] = store.boards["b1"].__class__(**{**store.boards["b1"].__dict__, "is_deleted": 1})
+    store.submit("b1", "net:on", cmd.SET_INTERNET_TOOLS, OWNER, {"on": True})
+    store.run_commands("b1")
+    assert receipt(store, "net:on").state == bc.REJECTED
+    assert folded(store).internet_tools is False
+
+
+def test_a_legacy_setting_event_leaves_the_setting_to_the_board_row(store):
+    create(store)
+    store.write_events([EventRow("b1", "legacy-net", m.SETTINGS_CHANGED, OWNER, "",
+                                 {"internet_tools": False}, T0 + timedelta(seconds=1))])
+    assert folded(store).internet_tools is True
+
+
+@pytest.mark.parametrize("cut", ["write_events", "receipt_committed"])
+def test_an_interrupted_setting_change_applies_once(store, cut):
+    create(store)
+    store.submit("b1", "net:off", cmd.SET_INTERNET_TOOLS, OWNER, {"on": False})
+    store.fail_on = cut
+    with pytest.raises(RuntimeError):
+        cmd.step("b1")
+    store.run_commands("b1")
+    changes = [e for e in store.read_events("b1") if e.event_type == m.SETTINGS_CHANGED]
+    assert len(changes) == 1 and receipt(store, "net:off").state == bc.COMMITTED
+    assert folded(store).internet_tools is False
+
+
 def test_a_dropped_board_refuses_every_command(store):
     create(store)
     store.boards["b1"] = store.boards["b1"].__class__(**{**store.boards["b1"].__dict__, "is_deleted": 1})

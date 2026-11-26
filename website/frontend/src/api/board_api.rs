@@ -3,8 +3,9 @@
 //!
 //! A person action is one board command (`board_command`). `run_board_action` makes the
 //! request id of the action, sends the action again with the same id after a lost response,
-//! and reads the command state until the command writer decides it. The functions without a
-//! request id serve pages loaded before the board commands, and refuse.
+//! and reads the command state until the command writer decides it or the page leaves the
+//! board. The functions without a request id serve pages loaded before the board commands,
+//! and refuse.
 
 use std::time::Duration;
 
@@ -78,10 +79,29 @@ fn outdated_endpoints() {
 
 /// Sends of one action before the page shows the failure.
 const SEND_ATTEMPTS: u32 = 3;
-/// Reads of the command state, one each `STATUS_POLL_MS`, before the page reports the
-/// command as pending.
-const STATUS_READS: u32 = 90;
+/// The interval of the reads of the command state.
 const STATUS_POLL_MS: u64 = 1000;
+
+/// The end of one person action on a board (`run_board_action`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoardActionEnd {
+    /// The command writer committed the command.
+    Committed(BoardCommandReceipt),
+    /// The command writer refused the command for the state of the board. The text says why.
+    Rejected(String),
+    /// The action did not reach the board. The text says why.
+    Failed(String),
+    /// The board does not exist, or the person is no longer a member of its group. The text
+    /// is the not-found text of the server.
+    Unavailable(String),
+    /// The page left the board before the command writer decided the command.
+    Left,
+}
+
+/// A 404 of a board route: the board does not exist or the caller cannot read it.
+fn is_unavailable(error: &ServerFnError) -> bool {
+    matches!(error, ServerFnError::ServerError { code: 404, .. })
+}
 
 /// A new request id for one deliberate action: 32 hex characters from the browser's random
 /// source, else from `Math.random`.
@@ -99,10 +119,10 @@ pub fn new_request_id() -> String {
 }
 
 /// Run one action of a person on a board: send it, then read its state until the command
-/// writer commits or refuses it. Returns the decided receipt, or the text to show. A pending
-/// receipt after `STATUS_READS` reads is returned as it is, and the page reads the board as
-/// usual.
-pub async fn run_board_action(board_id: String, action: BoardAction) -> Result<BoardCommandReceipt, String> {
+/// writer commits or refuses it. The reads continue while `open` returns true, which is while
+/// the page shows the board. A lost response sends the same request id again. A 404 ends the
+/// action at once, because a retry cannot change it.
+pub async fn run_board_action(board_id: String, action: BoardAction, open: impl Fn() -> bool) -> BoardActionEnd {
     let request_id = new_request_id();
     let mut sent = None;
     let mut last_error = String::new();
@@ -112,21 +132,29 @@ pub async fn run_board_action(board_id: String, action: BoardAction) -> Result<B
                 sent = Some(receipt);
                 break;
             }
+            Err(e) if is_unavailable(&e) => return BoardActionEnd::Unavailable(crate::api::error_util::user_facing_message(&e)),
+            Err(e) if crate::api::error_util::is_user_input_error(&e) => {
+                return BoardActionEnd::Failed(crate::api::error_util::user_facing_message(&e));
+            }
             Err(e) => last_error = crate::api::error_util::user_facing_message(&e),
         }
     }
-    let mut receipt = sent.ok_or(last_error)?;
-    for _ in 0..STATUS_READS {
-        if receipt.is_done() {
-            break;
-        }
+    let Some(mut receipt) = sent else { return BoardActionEnd::Failed(last_error) };
+    while !receipt.is_done() {
         n0_future::time::sleep(Duration::from_millis(STATUS_POLL_MS)).await;
-        if let Ok(next) = board_command_status(board_id.clone(), request_id.clone()).await {
-            receipt = next;
+        if !open() {
+            return BoardActionEnd::Left;
+        }
+        match board_command_status(board_id.clone(), request_id.clone()).await {
+            Ok(next) => receipt = next,
+            Err(e) if is_unavailable(&e) => return BoardActionEnd::Unavailable(crate::api::error_util::user_facing_message(&e)),
+            // A failed read is read again at the next interval.
+            Err(_) => {}
         }
     }
     if receipt.state == "rejected" {
-        return Err(receipt.error);
+        BoardActionEnd::Rejected(receipt.error)
+    } else {
+        BoardActionEnd::Committed(receipt)
     }
-    Ok(receipt)
 }

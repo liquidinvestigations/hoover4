@@ -192,6 +192,9 @@ class Folded:
     stall_causes: dict = field(default_factory=dict)
     #: The cause of the last assessment without progress.
     last_stall_cause: str = ""
+    #: The internet setting of later explores: the newest `settings_changed` event that holds
+    #: it (`m.SETTING_IN_EVENT`), else the board row.
+    internet_tools: bool = False
     #: The goals of the creation, and the goal ids of later `goal_added` events.
     initial_goals: list[str] = field(default_factory=list)
     goals_added: set = field(default_factory=set)
@@ -416,7 +419,8 @@ def fold(board, events, facts) -> Folded:
     facts = visible_facts(facts, events)
     goals = goal_ids(facts)
     folded = Folded(board_id=board.board_id, goal_ids=goals,
-                    initial_goals=_initial_goals(events, goals))
+                    initial_goals=_initial_goals(events, goals),
+                    internet_tools=bool(getattr(board, "internet_tools", 0)))
     run = _Fold(folded)
     concluded = _concluded_attempts(events)
     for event in events:
@@ -438,6 +442,8 @@ def fold(board, events, facts) -> Folded:
 def _apply(run: _Fold, event, data: dict, concluded: set) -> None:
     folded = run.f
     kind = event.event_type
+    if kind == m.SETTINGS_CHANGED and data.get(m.SETTING_IN_EVENT):
+        folded.internet_tools = bool(data.get("internet_tools"))
     if kind == m.HINT_ADDED:
         folded.hints.append(str(data.get("text", "")))
         folded.not_answered = []

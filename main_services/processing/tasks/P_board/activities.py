@@ -516,7 +516,7 @@ def board_reason(task: ReasonTask) -> str:
     if folded.status != m.ACTIVE and not task.final:
         return "skipped"
     prompt = render_reason(board, folded, facts, citations, task.stalled, final=task.final,
-                           internet=effective_internet_tools(bool(board.internet_tools)),
+                           internet=effective_internet_tools(folded.internet_tools),
                            language=board_language(board),
                            references=board_references(events, facts))
     # The first request keeps the reasoning phase, which a new board needs
@@ -619,7 +619,7 @@ def _chat_closed() -> bool:
     return (get_server_setting("chat_enabled") or "").strip().lower() in ("false", "0", "off")
 
 
-def _ensure_session(board, session_id: str, title: str, collections: list[str]) -> None:
+def _ensure_session(board, session_id: str, title: str, collections: list[str], web: bool) -> None:
     from database import boards
     from database.clickhouse import get_global_client, insert_durable
 
@@ -635,7 +635,7 @@ def _ensure_session(board, session_id: str, title: str, collections: list[str]) 
         # reads it. The creator of the board stays the storage key (`username`).
         insert_durable(client, "chat_sessions",
                        [[session_id, board.owner, title[:200], collections,
-                         int(effective_internet_tools(bool(board.internet_tools))), 1, now, now, 0,
+                         int(web), 1, now, now, 0,
                          board.owner_group]],
                        column_names=["session_id", "username", "title", "collections",
                                      "use_internet_tools", "options_locked", "created_at",
@@ -732,7 +732,7 @@ def open_explore_turn(req: TurnRequest) -> OpenedTurn:
         return OpenedTurn(skip_kind=m.EXPLORE_FAILED, skip_reason="chat is closed in the settings")
     # The board's collections are read as stored. An empty list means no document source,
     # so a web-only board needs the internet tools of the deployment.
-    web = effective_internet_tools(bool(board.internet_tools))
+    web = effective_internet_tools(folded.internet_tools)
     existing = set(list_collections())
     collections = [c for c in board.collections if c in existing]
     if board.collections and not collections:
@@ -748,7 +748,7 @@ def open_explore_turn(req: TurnRequest) -> OpenedTurn:
         return OpenedTurn(skip_kind=m.EXPLORE_FAILED,
                           skip_reason="the board has no collections and the internet tools are off")
     session_id = m.session_id_for(board.board_id, req.intent_id)
-    _ensure_session(board, session_id, f"{board.title}: {req.intent_id}", collections)
+    _ensure_session(board, session_id, f"{board.title}: {req.intent_id}", collections, web)
     turn_uuid = _turn_uuid(req)
     seq = _existing_user_seq(board.owner, session_id, turn_uuid)
     if seq is None:

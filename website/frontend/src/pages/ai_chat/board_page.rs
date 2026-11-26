@@ -25,7 +25,9 @@
 //!
 //! Every action of the person is one board command (`board_api::run_board_action`). Its
 //! button stays disabled until the command writer commits or refuses the command, and then
-//! the page reads the board again. A refused command shows its reason above the board.
+//! the page reads the board again. A refused command shows its reason above the board until
+//! the next committed action or a navigation. A board that becomes unavailable clears its
+//! content and its controls, and the page stops reading it (`BoardScope`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,7 +44,7 @@ use common::chat_types::{ChatDocRef, card_find_phrase};
 use common::search_result::{DocumentIdentifier, SearchResultDocuments, SearchResultHitCount};
 use dioxus::prelude::*;
 
-use crate::api::board_api::{board_assessment, board_drop, board_snapshot, run_board_action};
+use crate::api::board_api::{board_assessment, board_drop, board_snapshot, run_board_action, BoardActionEnd};
 use crate::api::chat_api::chat_get_session;
 use crate::api::error_util::user_facing_message;
 use crate::components::session_context::use_storage_tree;
@@ -172,33 +174,141 @@ pub fn StatusText(status: String) -> Element {
     rsx! { span { style: "color: {colour}; font-weight: 500;", "{label}" } }
 }
 
-/// Read the board into `snapshot`, or the error into `error`.
-async fn reload(board_id: String, mut snapshot: Signal<Option<BoardSnapshot>>, mut error: Signal<Option<String>>) {
-    match board_snapshot(board_id).await {
+/// The state of the board that the page shows. Every reply checks `generation` before it
+/// writes, so a reply for an earlier board, or for an earlier visit of the same board, changes
+/// nothing. A read error and an action error are separate, so a read of the board does not
+/// hide the reason why the command writer refused an action.
+#[derive(Clone, Copy, PartialEq)]
+struct BoardScope {
+    snapshot: Signal<Option<BoardSnapshot>>,
+    /// The error of the last read of the board. A successful read clears it.
+    read_error: Signal<Option<String>>,
+    /// The error of the last action. The next committed action or a navigation clears it.
+    action_error: Signal<Option<String>>,
+    /// The board does not exist, or the person is no longer a member of its group. The page
+    /// stops its reads until a navigation.
+    unavailable: Signal<bool>,
+    /// Incremented on each navigation to a board.
+    generation: Signal<u64>,
+    /// The number of the newest read that wrote its result. An older read that ends later
+    /// writes nothing.
+    reads: Signal<(u64, u64)>,
+    /// The number of the newest action that wrote its result, in the same way.
+    actions: Signal<(u64, u64)>,
+}
+
+impl BoardScope {
+    fn new() -> Self {
+        Self {
+            snapshot: Signal::new(None),
+            read_error: Signal::new(None),
+            action_error: Signal::new(None),
+            unavailable: Signal::new(false),
+            generation: Signal::new(0),
+            reads: Signal::new((0, 0)),
+            actions: Signal::new((0, 0)),
+        }
+    }
+
+    /// Start the scope of another board, or of another visit of the same board.
+    fn navigate(mut self) {
+        *self.generation.write() += 1;
+        self.snapshot.set(None);
+        self.read_error.set(None);
+        self.action_error.set(None);
+        self.unavailable.set(false);
+    }
+
+    fn generation(&self) -> u64 {
+        *self.generation.peek()
+    }
+
+    /// Show an action error of the current board.
+    fn show_action_error(mut self, message: String) {
+        self.action_error.set(Some(message));
+    }
+
+    /// The board became unavailable: clear its content and its controls. The read error
+    /// shows the usual not-found text of the page.
+    fn lose_access(mut self, message: String) {
+        self.unavailable.set(true);
+        self.snapshot.set(None);
+        self.action_error.set(None);
+        self.read_error.set(Some(message));
+    }
+}
+
+/// The next number of a counter pair (`BoardScope::reads`, `BoardScope::actions`).
+fn next_number(mut counter: Signal<(u64, u64)>) -> u64 {
+    let mut pair = counter.write();
+    pair.0 += 1;
+    pair.0
+}
+
+/// Whether the reply with `number` is newer than every reply that wrote. It records `number`.
+fn newest(mut counter: Signal<(u64, u64)>, number: u64) -> bool {
+    if number <= counter.peek().1 {
+        return false;
+    }
+    counter.write().1 = number;
+    true
+}
+
+/// Read the board into the scope, or the error. A reply for another generation or older than
+/// a reply that already wrote changes nothing.
+async fn reload(scope: BoardScope, board_id: String) {
+    let generation = scope.generation();
+    let number = next_number(scope.reads);
+    let result = board_snapshot(board_id).await;
+    if scope.generation() != generation || *scope.unavailable.peek() || !newest(scope.reads, number) {
+        return;
+    }
+    let (mut snapshot, mut read_error) = (scope.snapshot, scope.read_error);
+    match result {
         Ok(value) => {
-            error.set(None);
+            read_error.set(None);
             if snapshot.peek().as_ref() != Some(&value) {
                 snapshot.set(Some(value));
             }
         }
-        Err(e) => error.set(Some(user_facing_message(&e))),
+        Err(e @ ServerFnError::ServerError { code: 404, .. }) => scope.lose_access(user_facing_message(&e)),
+        Err(e) => read_error.set(Some(user_facing_message(&e))),
     }
 }
 
 /// Run one person action on the board, then read the board again. Returns the receipt of
-/// the command, or `None` after its failure, which `error` shows.
-async fn act(
-    board_id: String,
-    action: BoardAction,
-    snapshot: Signal<Option<BoardSnapshot>>,
-    mut error: Signal<Option<String>>,
-) -> Option<BoardCommandReceipt> {
-    let result = run_board_action(board_id.clone(), action).await;
-    if let Err(message) = &result {
-        error.set(Some(message.clone()));
+/// the committed command. A refusal or a failure shows in the action error and returns
+/// `None`. The command state is read while the page shows the same visit of the board.
+async fn act(scope: BoardScope, board_id: String, action: BoardAction) -> Option<BoardCommandReceipt> {
+    let generation = scope.generation();
+    let number = next_number(scope.actions);
+    let open = move || scope.generation() == generation && !*scope.unavailable.peek();
+    let end = run_board_action(board_id.clone(), action, open).await;
+    if !open() {
+        return None;
     }
-    reload(board_id, snapshot, error).await;
-    result.ok()
+    let mut action_error = scope.action_error;
+    let receipt = match end {
+        BoardActionEnd::Committed(receipt) => {
+            if newest(scope.actions, number) {
+                action_error.set(None);
+            }
+            Some(receipt)
+        }
+        BoardActionEnd::Rejected(message) | BoardActionEnd::Failed(message) => {
+            if newest(scope.actions, number) {
+                action_error.set(Some(message));
+            }
+            None
+        }
+        BoardActionEnd::Unavailable(message) => {
+            scope.lose_access(message);
+            return None;
+        }
+        BoardActionEnd::Left => return None,
+    };
+    reload(scope, board_id).await;
+    receipt
 }
 
 /// Whether the board can change soon: it is active, an explore runs or waits to start for a
@@ -245,8 +355,8 @@ fn BoardExplorer(
     zoom: ReadSignal<String>,
     assessment: ReadSignal<String>,
 ) -> Element {
-    let snapshot = use_signal(|| None::<BoardSnapshot>);
-    let error = use_signal(|| None::<String>);
+    let scope = use_hook(BoardScope::new);
+    let snapshot = scope.snapshot;
     let mut show_settings = use_signal(|| false);
     // Pan and zoom of the graph pane. See `GraphPane`.
     let mut press = use_signal(|| None::<PanStart>);
@@ -280,16 +390,18 @@ fn BoardExplorer(
 
     // The read loop. It reads the id each time, so a navigation to another board shows that
     // board on the next read.
+    // An unavailable board is not read again until a navigation.
     use_future(move || async move {
         let mut shown = String::new();
         loop {
             let id = board_id.peek().clone();
             if id != shown {
-                let mut snapshot = snapshot;
-                snapshot.set(None);
+                scope.navigate();
                 shown = id.clone();
             }
-            reload(id, snapshot, error).await;
+            if !*scope.unavailable.peek() {
+                reload(scope, id).await;
+            }
             // An idle board is read every `IDLE_POLL_SECONDS`. The wait is checked every
             // `LIVE_POLL_SECONDS`, so a person action that a control reloads at once (a goal, a
             // question) makes the board live and shortens the wait.
@@ -297,7 +409,13 @@ fn BoardExplorer(
             loop {
                 n0_future::time::sleep(Duration::from_secs(LIVE_POLL_SECONDS)).await;
                 waited += LIVE_POLL_SECONDS;
-                if waited >= IDLE_POLL_SECONDS || is_live(&snapshot.peek()) || *board_id.peek() != shown {
+                if *board_id.peek() != shown {
+                    break;
+                }
+                if *scope.unavailable.peek() {
+                    continue;
+                }
+                if waited >= IDLE_POLL_SECONDS || is_live(&snapshot.peek()) {
                     break;
                 }
             }
@@ -351,7 +469,7 @@ fn BoardExplorer(
     let current = snapshot.read().clone();
     let Some(snap) = current else {
         return rsx! {
-            if let Some(err) = error.read().clone() {
+            if let Some(err) = scope.read_error.read().clone() {
                 ErrorBar { message: err }
             } else {
                 p { style: HELP_TEXT, {tr!("ai-chat-board-loading-the-board-u")} }
@@ -414,7 +532,7 @@ fn BoardExplorer(
 
     let zoom_value = zoom.read().clone();
     let detail = if let Some(fact) = snap.facts.iter().find(|f| f.fact_id == selected_id) {
-        rsx! { FactDetail { key: "{fact.fact_id}", snap: snap.clone(), fact: fact.clone(), zoom: zoom_value.clone(), snapshot, error } }
+        rsx! { FactDetail { key: "{fact.fact_id}", snap: snap.clone(), fact: fact.clone(), zoom: zoom_value.clone(), scope } }
     } else if let Some(intent) = snap.intents.iter().find(|i| i.intent_id == selected_id) {
         rsx! { IntentDetail {
             intent: intent.clone(),
@@ -424,17 +542,20 @@ fn BoardExplorer(
             links: node_links(&snap, &zoom_value),
         } }
     } else {
-        rsx! { BoardOverview { snap: snap.clone(), zoom: zoom_value.clone(), on_details: set_assessment, snapshot, error } }
+        rsx! { BoardOverview { snap: snap.clone(), zoom: zoom_value.clone(), on_details: set_assessment, scope } }
     };
     let open_assessment = assessment.read().trim().parse::<u32>().ok();
 
     rsx! {
-        if let Some(err) = error.read().clone() {
+        if let Some(err) = scope.action_error.read().clone() {
+            ErrorBar { message: err }
+        }
+        if let Some(err) = scope.read_error.read().clone() {
             ErrorBar { message: err }
         }
         BoardHeader { snap: snap.clone(), on_settings: move |_| show_settings.set(true) }
         if show_settings() {
-            BoardSettings { snap: snap.clone(), snapshot, error, on_close: move |_| show_settings.set(false) }
+            BoardSettings { snap: snap.clone(), scope, on_close: move |_| show_settings.set(false) }
         }
         if let Some(number) = open_assessment {
             AssessmentDetails {
@@ -574,14 +695,12 @@ fn BoardHeader(snap: BoardSnapshot, on_settings: EventHandler<()>) -> Element {
 #[component]
 fn BoardSettings(
     snap: BoardSnapshot,
-    snapshot: Signal<Option<BoardSnapshot>>,
-    error: Signal<Option<String>>,
+    scope: BoardScope,
     on_close: EventHandler<()>,
 ) -> Element {
     let internet_tools_enabled = crate::api::chat_api::use_internet_tools_enabled();
     let mut confirm_drop = use_signal(|| false);
     let mut busy = use_signal(|| false);
-    let mut error = error;
     let board_id = snap.board.board_id.clone();
     let finished = snap.status == "completed" || snap.status == "dropped";
     // A board without collections has the web as its only source.
@@ -619,7 +738,7 @@ fn BoardSettings(
                                     let on = e.checked();
                                     busy.set(true);
                                     spawn(async move {
-                                        act(id, BoardAction::SetInternetTools { on }, snapshot, error).await;
+                                        act(scope, id, BoardAction::SetInternetTools { on }).await;
                                         busy.set(false);
                                     });
                                 }
@@ -656,7 +775,7 @@ fn BoardSettings(
                                     let id = id.clone();
                                     busy.set(true);
                                     spawn(async move {
-                                        act(id, BoardAction::SetPaused { paused }, snapshot, error).await;
+                                        act(scope, id, BoardAction::SetPaused { paused }).await;
                                         busy.set(false);
                                     });
                                 }
@@ -674,7 +793,7 @@ fn BoardSettings(
                                     spawn(async move {
                                         match board_drop(id).await {
                                             Ok(()) => { navigator().push(Route::AiChatPage {}); }
-                                            Err(e) => error.set(Some(user_facing_message(&e))),
+                                            Err(e) => scope.show_action_error(user_facing_message(&e)),
                                         }
                                     });
                                 }
@@ -715,8 +834,7 @@ fn BoardOverview(
     snap: BoardSnapshot,
     zoom: String,
     on_details: Callback<Option<u32>>,
-    snapshot: Signal<Option<BoardSnapshot>>,
-    error: Signal<Option<String>>,
+    scope: BoardScope,
 ) -> Element {
     let mut hint = use_signal(RichText::default);
     let mut correction = use_signal(RichText::default);
@@ -738,7 +856,7 @@ fn BoardOverview(
             let board_id = board_id.clone();
             busy.set(true);
             spawn(async move {
-                if act(board_id, action, snapshot, error).await.is_some() {
+                if act(scope, board_id, action).await.is_some() {
                     if let Some(field) = clear.as_mut() {
                         field.set(RichText::default());
                     }
@@ -799,8 +917,7 @@ fn BoardOverview(
                                 seen_seq,
                                 seen_unreviewed: seen_unreviewed.clone(),
                                 links: links.clone(),
-                                snapshot,
-                                error,
+                                scope,
                             }
                         }
                     }
@@ -1222,8 +1339,7 @@ fn FactDetail(
     snap: BoardSnapshot,
     fact: BoardFact,
     zoom: String,
-    snapshot: Signal<Option<BoardSnapshot>>,
-    error: Signal<Option<String>>,
+    scope: BoardScope,
 ) -> Element {
     let mut reason = use_signal(RichText::default);
     let mut own_question = use_signal(RichText::default);
@@ -1237,7 +1353,7 @@ fn FactDetail(
             let board_id = board_id.clone();
             busy.set(true);
             spawn(async move {
-                if act(board_id, action, snapshot, error).await.is_some() {
+                if act(scope, board_id, action).await.is_some() {
                     if let Some(field) = clear.as_mut() {
                         field.set(RichText::default());
                     }
@@ -1384,8 +1500,7 @@ fn FactDetail(
                     seen_seq: snap.snapshot_seq,
                     seen_unreviewed: snap.unreviewed.clone(),
                     links: links.clone(),
-                    snapshot,
-                    error,
+                    scope,
                 }
             }
             if !questions.is_empty() {
@@ -1533,8 +1648,7 @@ fn GoalAnswer(
     seen_seq: u64,
     seen_unreviewed: Vec<String>,
     links: NodeLinks,
-    snapshot: Signal<Option<BoardSnapshot>>,
-    error: Signal<Option<String>>,
+    scope: BoardScope,
 ) -> Element {
     let mut correction = use_signal(RichText::default);
     let mut busy = use_signal(|| false);
@@ -1569,7 +1683,7 @@ fn GoalAnswer(
             let action = BoardAction::Answer {
                 goal, proposal_id, accept, correction: text, seen_seq: Some(seen_seq), seen_unreviewed,
             };
-            if act(board_id, action, snapshot, error).await.is_some() {
+            if act(scope, board_id, action).await.is_some() {
                 correction.set(RichText::default());
             }
             busy.set(false);

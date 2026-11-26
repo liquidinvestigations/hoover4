@@ -383,7 +383,10 @@ def _set_paused(ctx: Context, body: dict, alloc: Allocator, prepared: Prepared) 
 
 def _set_internet_tools(ctx: Context, body: dict, alloc: Allocator, prepared: Prepared) -> None:
     _live(ctx)
-    _event(ctx, prepared, m.SETTINGS_CHANGED, "", {"internet_tools": bool(body.get("on"))},
+    # `m.SETTING_IN_EVENT` marks the event that holds the setting. The website no longer
+    # writes the board row for a change, so a refused change leaves the setting as it was.
+    _event(ctx, prepared, m.SETTINGS_CHANGED, "",
+           {"internet_tools": bool(body.get("on")), m.SETTING_IN_EVENT: True},
            f"{m.SETTINGS_CHANGED}:{ctx.request_id}")
 
 
@@ -894,7 +897,11 @@ def step(board_id: str) -> bool:
         receipt.error = "The board is dropped."
         bc.write_receipt(receipt)
         return True
-    if command.kind in PERSON_KINDS and command.actor != board.owner:
+    # The website checks that the actor of an ordinary person command is a member of the
+    # board group before it writes the input. Creation and a board without a group keep the
+    # creator rule.
+    creator_only = command.kind == CREATE_BOARD or not board.owner_group
+    if command.kind in PERSON_KINDS and creator_only and command.actor != board.owner:
         receipt.error = "Only the owner of the board can act on it."
         bc.write_receipt(receipt)
         return True

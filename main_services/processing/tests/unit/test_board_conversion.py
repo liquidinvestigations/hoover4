@@ -486,8 +486,9 @@ def test_an_explore_session_belongs_to_the_group_of_its_board(monkeypatch):
     monkeypatch.setattr(clickhouse, "insert_durable",
                         lambda client, table, rows, column_names=None: inserted.append((table, rows, column_names)))
     row = BoardRow("b1", OWNER, "t", "g", collections=["enron"], owner_group="team-a")
-    activities._ensure_session(row, "board-b1-i1", "t: i1", ["enron"])
+    activities._ensure_session(row, "board-b1-i1", "t: i1", ["enron"], False)
     [(table, rows, columns)] = inserted
+    assert rows[0][columns.index("use_internet_tools")] == 0
     assert table == "chat_sessions"
     assert rows[0][columns.index("owner_group")] == "team-a"
     assert rows[0][columns.index("username")] == OWNER
@@ -504,7 +505,7 @@ def opening(board, monkeypatch):
                         lambda group: list(state["existing"]))
     monkeypatch.setattr(user_settings, "read_user_settings", lambda owner: dict(state["settings"]))
     monkeypatch.setattr(activities, "_ensure_session",
-                        lambda b, session, title, collections: state["sessions"].append(collections))
+                        lambda b, session, title, collections, web: state["sessions"].append(collections))
     monkeypatch.setattr(activities, "_existing_user_seq", lambda owner, session, uuid: None)
     monkeypatch.setattr(activities, "_next_seq", lambda owner, session: 3)
     monkeypatch.setattr(activities, "_write_turn_rows",
