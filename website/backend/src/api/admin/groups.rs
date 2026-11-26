@@ -6,7 +6,7 @@ use common::current_user::CurrentUser;
 use crate::auth::guard;
 use crate::db_auth::{
     collections,
-    groups::{self, GroupRow},
+    groups,
 };
 
 fn slug_valid(s: &str) -> bool {
@@ -103,18 +103,10 @@ pub async fn admin_create_group(
         ))
         .into());
     }
-    if groups::get_group(&groupname).await?.is_some() {
+    if !groups::create_group(&groupname, &fullname).await? {
         return Err(guard::InvalidInput(format!("The group \u{201c}{groupname}\u{201d} already exists.")).into());
     }
-    groups::upsert_group(GroupRow {
-        groupname,
-        fullname,
-        created_at: time::OffsetDateTime::now_utc(),
-        updated_at: time::OffsetDateTime::now_utc(),
-        is_deleted: 0,
-        ai_enabled: 0,
-    })
-    .await
+    Ok(())
 }
 
 pub async fn admin_update_group(
@@ -123,11 +115,10 @@ pub async fn admin_update_group(
     fullname: String,
 ) -> anyhow::Result<()> {
     guard::require_admin(user)?;
-    let Some(mut row) = groups::get_group(&groupname).await? else {
+    if !groups::rename_group(&groupname, &fullname).await? {
         anyhow::bail!("group not found");
-    };
-    row.fullname = fullname;
-    groups::upsert_group(row).await
+    }
+    Ok(())
 }
 
 pub async fn admin_delete_group(user: &CurrentUser, groupname: String) -> anyhow::Result<()> {
@@ -159,9 +150,9 @@ pub fn ai_content_left(chats: u64, boards: u64) -> String {
 /// board. The explore chats of a board are not counted, because the board deletes them.
 pub async fn admin_set_group_ai(user: &CurrentUser, groupname: String, on: bool) -> anyhow::Result<()> {
     guard::require_admin(user)?;
-    let Some(mut row) = groups::get_group(&groupname).await? else {
+    if groups::get_group(&groupname).await?.is_none() {
         anyhow::bail!("group not found");
-    };
+    }
     if !on {
         let client = crate::db_utils::clickhouse_utils::get_global_client();
         let chats: u64 = client
@@ -180,8 +171,10 @@ pub async fn admin_set_group_ai(user: &CurrentUser, groupname: String, on: bool)
             return Err(guard::InvalidInput(ai_content_left(chats, boards)).into());
         }
     }
-    row.ai_enabled = u8::from(on);
-    groups::upsert_group(row).await
+    if !groups::set_group_ai(&groupname, on).await? {
+        anyhow::bail!("group not found");
+    }
+    Ok(())
 }
 
 /// Add a user to a group. A user who is already a member keeps the stored membership,

@@ -69,10 +69,15 @@ same rule ([Boards.md](Boards.md#groups-of-boards)).
   chats and boards (`user_groups.ai_enabled`, migration `00058`). With no group to select, the
   composer does not send. The server refuses a group of which the person is not a member, and a
   group without the flag.
-- An administrator sets the flag on the admin page of a group. The groups `user` and `admin`
-  start with it. The flag goes off only for a group that owns no chat and no board. Otherwise
-  the server refuses the change and names the counts. The explore chats of a board are not
-  counted, because the board deletes them.
+- An administrator sets the flag on the admin page of a group. No other process sets it. A new
+  installation gives it to `user` only: migration `00058` sets it for `user` and `admin`, and
+  migration `00059` turns it off once for `admin`, also when `admin` owns chats or boards. Those
+  items stay readable and their members continue them. On the admin page the flag goes off only
+  for a group that owns no chat and no board. Otherwise the server refuses the change and names
+  the counts. The explore chats of a board are not counted, because the board deletes them.
+- A header sync creates a missing group with the flag off and leaves an existing group as it is.
+  Every group write holds the lock of its group from its read to its insert, and writes a version
+  above every stored version of the group (`db_auth/groups.rs`).
 - The collections of a chat are collections that its group can read. A group reads its granted
   collections and the public collections. A new chat gets every collection that the group
   and the creator can both read. The server refuses a collection outside that set. A turn uses

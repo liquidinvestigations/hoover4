@@ -33,7 +33,7 @@ Every chat and every board belongs to one group. Every member of the group reads
 Only the creator and administrators delete it.
 The header groups and the groups that an administrator adds both count as memberships.
 A new chat or board can belong only to a group that can hold AI chats and boards.
-An administrator sets this on the admin page of the group. The groups `user` and `admin` have it at first.
+An administrator sets this on the admin page of the group. The group `user` has it at first. A group that the login proxy sends for the first time starts without it.
 Add each team to its own group so that its members can share chats and boards.
 [Chat and agents](../architecture/Chat_And_Agents.md#a-chat-belongs-to-a-group) describes the rule.
 

@@ -586,17 +586,7 @@ async fn permissions_restrict_search_to_granted_collections() {
     let username = format!("i10-user-{suffix}");
     let groupname = format!("i10-group-{suffix}");
 
-    let now = time::OffsetDateTime::now_utc();
-    groups::upsert_group(groups::GroupRow {
-        groupname: groupname.clone(),
-        fullname: "isolation test group".to_string(),
-        created_at: now,
-        updated_at: now,
-        is_deleted: 0,
-        ai_enabled: 0,
-    })
-    .await
-    .unwrap();
+    groups::create_group(&groupname, "isolation test group").await.unwrap();
     groups::add_membership(&username, &groupname, "test", false)
     .await
     .unwrap();
@@ -1091,17 +1081,7 @@ async fn dataset_search_respects_permissions() {
         .as_nanos();
     let username = format!("vfs-search-user-{suffix}");
     let groupname = format!("vfs-search-group-{suffix}");
-    let now = time::OffsetDateTime::now_utc();
-    groups::upsert_group(groups::GroupRow {
-        groupname: groupname.clone(),
-        fullname: "Dataset search permission test group".to_string(),
-        created_at: now,
-        updated_at: now,
-        is_deleted: 0,
-        ai_enabled: 0,
-    })
-    .await
-    .unwrap();
+    groups::create_group(&groupname, "Dataset search permission test group").await.unwrap();
     groups::add_membership(&username, &groupname, "test", false).await.unwrap();
     db_collections::grant_permission(&groupname, "other").await.unwrap();
     backend::auth::permissions::invalidate_permission_cache();
@@ -1160,18 +1140,8 @@ async fn vfs_endpoints_respect_permissions() {
         .as_nanos();
     let username = format!("vfs-user-{suffix}");
     let groupname = format!("vfs-group-{suffix}");
-    let now = time::OffsetDateTime::now_utc();
 
-    groups::upsert_group(groups::GroupRow {
-        groupname: groupname.clone(),
-        fullname: "VFS permission test group".to_string(),
-        created_at: now,
-        updated_at: now,
-        is_deleted: 0,
-        ai_enabled: 0,
-    })
-    .await
-    .unwrap();
+    groups::create_group(&groupname, "VFS permission test group").await.unwrap();
     groups::add_membership(&username, &groupname, "test", false)
     .await
     .unwrap();
@@ -3935,17 +3905,7 @@ mod upload_permission {
     }
 
     async fn add_group(groupname: &str) {
-        let now = time::OffsetDateTime::now_utc();
-        groups::upsert_group(groups::GroupRow {
-            groupname: groupname.to_string(),
-            fullname: "upload permission test".to_string(),
-            created_at: now,
-            updated_at: now,
-            is_deleted: 0,
-            ai_enabled: 0,
-        })
-        .await
-        .unwrap();
+        groups::create_group(&groupname, "upload permission test").await.unwrap();
     }
 
     async fn set_collection(collectionname: &str, is_public: bool, is_deleted: u8) {
@@ -4238,4 +4198,68 @@ mod upload_permission {
         users::soft_delete_user(&user).await.unwrap();
         groups::soft_delete_group(&group).await.unwrap();
     }
+}
+
+/// The group writers keep the AI flag: a header sync and an admin create leave an existing
+/// row as it is, a rename keeps the flag, two writes of one group in one second both keep
+/// their change, and a group recreated after a tombstone ahead of the clock is live.
+#[tokio::test]
+#[ignore = "needs live stack"]
+async fn group_writes_keep_the_ai_flag_and_their_order() {
+    use backend::api::admin::groups as admin_groups;
+    use backend::db_auth::groups;
+
+    let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let group = format!("p104-ai-{suffix}");
+    let admin = admin_user();
+    let flag = |name: String| async move { groups::get_group(&name).await.unwrap().map(|g| (g.fullname, g.ai_enabled)) };
+
+    // A new group starts with the flag off. A second create (the header sync, the admin
+    // page) writes nothing.
+    assert!(groups::create_group(&group, "first").await.unwrap());
+    assert_eq!(flag(group.clone()).await, Some(("first".into(), 0)));
+    assert!(!groups::create_group(&group, "second").await.unwrap());
+    assert!(admin_groups::admin_create_group(&admin, group.clone(), "third".into()).await.is_err());
+    assert_eq!(flag(group.clone()).await, Some(("first".into(), 0)));
+
+    // A rename keeps a flag that is off and a flag that is on. The header sync keeps it on.
+    admin_groups::admin_update_group(&admin, group.clone(), "renamed".into()).await.unwrap();
+    assert_eq!(flag(group.clone()).await, Some(("renamed".into(), 0)));
+    admin_groups::admin_set_group_ai(&admin, group.clone(), true).await.unwrap();
+    assert!(!groups::create_group(&group, &group).await.unwrap());
+    assert_eq!(flag(group.clone()).await, Some(("renamed".into(), 1)));
+
+    // The flag goes off, then a rename in the same second: the rename starts from the new row.
+    admin_groups::admin_set_group_ai(&admin, group.clone(), false).await.unwrap();
+    admin_groups::admin_update_group(&admin, group.clone(), "again".into()).await.unwrap();
+    assert_eq!(flag(group.clone()).await, Some(("again".into(), 0)));
+
+    // Overlapping writes of one group: each keeps the change of the other.
+    let (a, b) = tokio::join!(groups::rename_group(&group, "overlap"), groups::set_group_ai(&group, true));
+    assert!(a.unwrap() && b.unwrap());
+    assert_eq!(flag(group.clone()).await, Some(("overlap".into(), 1)));
+    let versions: Vec<u32> = get_global_client()
+        .query("SELECT toUInt32(updated_at) FROM user_groups WHERE groupname = ? ORDER BY updated_at")
+        .bind(&group)
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut distinct = versions.clone();
+    distinct.dedup();
+    assert_eq!(distinct, versions, "every write of the group has its own version");
+
+    // A tombstone ahead of the clock: a recreated group is live with the flag off.
+    get_global_client()
+        .query("INSERT INTO user_groups (groupname, fullname, created_at, updated_at, is_deleted, ai_enabled) \
+                VALUES (?, 'gone', now(), now() + 3600, 1, 1)")
+        .bind(&group)
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(flag(group.clone()).await, None);
+    assert!(groups::create_group(&group, "back").await.unwrap());
+    assert_eq!(flag(group.clone()).await, Some(("back".into(), 0)));
+
+    groups::soft_delete_group(&group).await.unwrap();
+    assert_eq!(flag(group.clone()).await, None);
 }

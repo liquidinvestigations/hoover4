@@ -18,7 +18,7 @@ use common::current_user::CurrentUser;
 
 use crate::api::{rate_limit, telemetry};
 use crate::db_auth::{
-    groups::{self, GroupRow},
+    groups,
     sessions::{self, SessionRow},
     users::{self, UserRow},
 };
@@ -184,18 +184,10 @@ async fn sync_header_user(identity: &HeaderIdentity) -> anyhow::Result<()> {
     })
     .await?;
 
+    // A header group without a row gets one with the AI flag off. An existing group keeps
+    // its row, so the header sync never changes a flag.
     for groupname in &identity.groups {
-        if groups::get_group(groupname).await?.is_none() {
-            groups::upsert_group(GroupRow {
-                groupname: groupname.clone(),
-                fullname: groupname.clone(),
-                created_at: time::OffsetDateTime::now_utc(),
-                updated_at: time::OffsetDateTime::now_utc(),
-                is_deleted: 0,
-                ai_enabled: 0,
-            })
-            .await?;
-        }
+        groups::create_group(groupname, groupname).await?;
     }
 
     groups::sync_header_memberships(&identity.username, &identity.groups).await?;

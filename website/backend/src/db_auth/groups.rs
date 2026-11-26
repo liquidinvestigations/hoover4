@@ -15,8 +15,10 @@ pub struct GroupRow {
     #[serde(with = "clickhouse::serde::time::datetime")]
     pub updated_at: time::OffsetDateTime,
     pub is_deleted: u8,
-    /// 1 when the group can hold AI chats and investigation boards
-    /// (`00058_group_ai_content.sql`).
+    /// 1 when the group can hold AI chats and investigation boards. A new group starts with
+    /// 0. Migration `00058_group_ai_content.sql` set it for `user` and `admin`, and
+    /// `00059_admin_group_ai_off.sql` cleared it for `admin` once. After that only the
+    /// group admin page changes it (`set_group_ai`).
     pub ai_enabled: u8,
 }
 
@@ -86,16 +88,78 @@ pub async fn get_group(groupname: &str) -> anyhow::Result<Option<GroupRow>> {
     Ok(rows.pop())
 }
 
-pub async fn upsert_group(mut row: GroupRow) -> anyhow::Result<()> {
-    let existing = get_group(&row.groupname).await?;
-    if let Some(existing) = existing {
-        row.created_at = existing.created_at;
-    } else {
-        row.created_at = now();
+/// The group write locks, keyed by group name. Every group write holds the lock of its group
+/// from the read of the stored row to the insert, so two writes of one group cannot both
+/// start from the same stored row. The website runs as one process (one replica in k3s, one
+/// container in Compose), so a process lock serializes every writer.
+static GROUP_LOCKS: KeyedLocks = LazyLock::new(Default::default);
+
+/// The highest stored version of a group, tombstones included. The Unix epoch when no row
+/// exists.
+async fn stored_group_version(groupname: &str) -> anyhow::Result<time::OffsetDateTime> {
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Version {
+        #[serde(with = "clickhouse::serde::time::datetime")]
+        version: time::OffsetDateTime,
     }
-    row.updated_at = now();
-    row.is_deleted = 0;
+    let row = get_global_client()
+        .query("SELECT max(updated_at) AS version FROM user_groups WHERE groupname = ?")
+        .bind(groupname)
+        .fetch_one::<Version>()
+        .await?;
+    Ok(row.version)
+}
+
+/// Write one group row with a version above every stored version of the group. The caller
+/// holds the lock of the group.
+async fn write_group_locked(mut row: GroupRow) -> anyhow::Result<()> {
+    let stored = stored_group_version(&row.groupname).await?;
+    row.updated_at = next_membership_version(now(), stored);
     insert_row("user_groups", &row).await
+}
+
+/// Create the group when no live row exists. A new group has the AI flag off. Returns false
+/// when the group exists, and then writes nothing, so an existing flag stays as it is.
+pub async fn create_group(groupname: &str, fullname: &str) -> anyhow::Result<bool> {
+    let _guard = lock_key(&GROUP_LOCKS, groupname).await;
+    if get_group(groupname).await?.is_some() {
+        return Ok(false);
+    }
+    let now = now();
+    write_group_locked(GroupRow {
+        groupname: groupname.to_string(),
+        fullname: fullname.to_string(),
+        created_at: now,
+        updated_at: now,
+        is_deleted: 0,
+        ai_enabled: 0,
+    })
+    .await?;
+    Ok(true)
+}
+
+/// Change the full name of a live group. The other columns keep their stored values.
+/// Returns false when the group does not exist.
+pub async fn rename_group(groupname: &str, fullname: &str) -> anyhow::Result<bool> {
+    let _guard = lock_key(&GROUP_LOCKS, groupname).await;
+    let Some(mut row) = get_group(groupname).await? else {
+        return Ok(false);
+    };
+    row.fullname = fullname.to_string();
+    write_group_locked(row).await?;
+    Ok(true)
+}
+
+/// Set the AI flag of a live group. Only the group admin page calls this. The other columns
+/// keep their stored values. Returns false when the group does not exist.
+pub async fn set_group_ai(groupname: &str, on: bool) -> anyhow::Result<bool> {
+    let _guard = lock_key(&GROUP_LOCKS, groupname).await;
+    let Some(mut row) = get_group(groupname).await? else {
+        return Ok(false);
+    };
+    row.ai_enabled = u8::from(on);
+    write_group_locked(row).await?;
+    Ok(true)
 }
 
 /// The groups among `names` that can hold AI chats and boards, sorted.
@@ -113,12 +177,12 @@ pub async fn ai_enabled_among(names: &[String]) -> anyhow::Result<Vec<String>> {
 }
 
 pub async fn soft_delete_group(groupname: &str) -> anyhow::Result<()> {
+    let _guard = lock_key(&GROUP_LOCKS, groupname).await;
     let Some(mut row) = get_group(groupname).await? else {
         return Ok(());
     };
-    row.updated_at = now();
     row.is_deleted = 1;
-    insert_row("user_groups", &row).await
+    write_group_locked(row).await
 }
 
 pub async fn list_memberships_for_user(username: &str) -> anyhow::Result<Vec<MembershipRow>> {
@@ -170,8 +234,8 @@ async fn stored_version(username: &str, groupname: &str) -> anyhow::Result<time:
     Ok(row.version)
 }
 
-/// The version of a new membership row: the current whole second, and above the stored
-/// version. Two writes in one second therefore have distinct versions, and the later write
+/// The version of a new membership or group row: the current whole second, and above the
+/// stored version. Two writes in one second therefore have distinct versions, and the later write
 /// is the current row.
 fn next_membership_version(
     now: time::OffsetDateTime,

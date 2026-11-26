@@ -165,7 +165,7 @@ An administrator who is not a member of the group does not see the chat or board
 The collections of a chat or board are the collections that its group can read, so grant a group the collections that its members share.
 The chat and board forms list only the groups that can hold AI chats and boards.
 Select **Members can create AI chats and boards in this group** on the page of a group to add it to these forms.
-The groups `user` and `admin` have this setting at first, and the **AI chats and boards** column of the group list shows it.
+The group `user` has this setting at first, and the **AI chats and boards** column of the group list shows it.
 You can clear the setting only for a group that owns no chat and no board.
 Otherwise the page shows the count of each and keeps the setting.
 To delete those items, join the group, and delete them on the chat history and board list pages.
