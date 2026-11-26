@@ -77,7 +77,7 @@ same rule ([Boards.md](Boards.md#groups-of-boards)).
   the counts. The explore chats of a board are not counted, because the board deletes them.
 - A header sync creates a missing group with the flag off and leaves an existing group as it is.
   Every group write holds the lock of its group from its read to its insert, and writes a version
-  above every stored version of the group (`db_auth/groups.rs`).
+  above every stored version of the group ([db_auth/groups.rs](../../website/backend/src/db_auth/groups.rs)).
 - The collections of a chat are collections that its group can read. A group reads its granted
   collections and the public collections. A new chat gets every collection that the group
   and the creator can both read. The server refuses a collection outside that set. A turn uses
