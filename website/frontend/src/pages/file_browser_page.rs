@@ -14,6 +14,7 @@ use dioxus_free_icons::icons::md_file_icons::MdFolder;
 
 use crate::components::document_view_components::doc_preview_for_search::DocumentPreviewForSearchRoot;
 use crate::components::resizable_sidebar::ResizableSidebar;
+use crate::api::error_util::user_facing_message;
 use crate::api::storage_api::{collection_overview, collections_overview};
 use crate::api::vfs_api::{vfs_node_term_id, vfs_search_datasets, vfs_search_in_folder};
 use crate::components::search_components::card_action_buttons::{
@@ -590,13 +591,17 @@ fn StorageSearchResults(collection: ReadSignal<String>, q: ReadSignal<String>, p
     };
     let body = match answer {
         None => rsx! { div { class: "x-storage-search-loading", padding: "20px", {tr!("file-browser-searching")} } },
-        Some(Err(e)) => rsx! { div { class: "x-error-display x-storage-search-error", padding: "20px", {tr!("file-browser-the-search-failed", e: e.to_string())} } },
+        Some(Err(e)) => rsx! { div { class: "x-error-display x-storage-search-error", padding: "20px", {tr!("file-browser-the-search-failed", e: user_facing_message(&e))} } },
         Some(Ok(found)) => {
             let collection_value = collection();
             let q_value = q();
             let page_value = page();
             if found.total == 0 {
-                let short = q_value.trim().chars().count() < 3;
+                // A word of 1 or 2 characters matches only a whole word (`min_infix_len` 3).
+                let short = q_value.split_whitespace().any(|word| {
+                    let letters = word.trim_matches(|c: char| !c.is_alphanumeric()).chars().count();
+                    (1..3).contains(&letters)
+                });
                 rsx! {
                     div { class: "x-storage-search-empty", style: STORAGE_SEARCH_NOTE_STYLE,
                         p { {tr!("file-browser-no-file-or-folder-name", q_value_trim: q_value.trim().to_string())} }
@@ -801,9 +806,10 @@ fn FileBrowserContent(
         });
     });
 
-    // `Some(nodes)` means the in-folder search box has a query and its matches replace
-    // the plain listing; `None` means the box is empty and the listing is showing.
-    let folder_matches = use_signal(|| None::<Vec<VfsTreeNode>>);
+    // `Some` means the in-folder search box has an answer for its query, and the answer
+    // replaces the plain listing. `None` means the box is empty or waits for an answer, and
+    // the listing is showing. An answer for another folder is not shown.
+    let folder_matches = use_signal(|| None::<FolderMatches>);
 
     // The node the URL is pointing at, as a MEMO over the route signals. Ancestor
     // elision, sibling capping and the highlighted row are all defined relative to it,
@@ -910,12 +916,17 @@ fn FileBrowserContent(
                     }
                     div {
                         style: TABLE_SCROLL_STYLE,
-                        match folder_matches.read().clone() {
-                            Some(nodes) => rsx! {
+                        match folder_matches.read().clone().filter(|m| m.node_key == descriptor_focus()) {
+                            Some(FolderMatches { result: Ok(nodes), .. }) => rsx! {
                                 FolderSearchResults {
                                     collection: collection_value.clone(),
                                     nodes,
                                     on_file_click,
+                                }
+                            },
+                            Some(FolderMatches { result: Err(message), .. }) => rsx! {
+                                div { class: "x-error-display x-folder-search-error", padding: "20px",
+                                    {tr!("file-browser-the-search-failed", e: message)}
                                 }
                             },
                             None => listing_view,
@@ -1478,12 +1489,31 @@ fn ViewDetailsButton(
 
 static FOLDER_SEARCHES: GlobalSignal<std::collections::BTreeMap<String, String>> = Signal::global(std::collections::BTreeMap::new);
 
+/// The answer of the in-folder search for the folder `node_key`: the matches, or the text
+/// of the failure.
+#[derive(Clone, PartialEq)]
+struct FolderMatches {
+    node_key: String,
+    result: Result<Vec<VfsTreeNode>, String>,
+}
+
+/// The number of the newest in-folder search request of the page. Each input, each clear
+/// and each mount of a toolbar takes a new number, so an answer to an older request writes
+/// nothing.
+static FOLDER_SEARCH_REQUEST: GlobalSignal<u64> = Signal::global(|| 0);
+
+fn next_folder_search_request() -> u64 {
+    let mut request = FOLDER_SEARCH_REQUEST.write();
+    *request += 1;
+    *request
+}
+
 /// `[Search in folder…]` on the left, `Open in Search` on the right.
 #[component]
 fn FolderToolbar(
     collection: String,
     path: PathDescriptor,
-    matches: Signal<Option<Vec<VfsTreeNode>>>,
+    matches: Signal<Option<FolderMatches>>,
 ) -> Element {
     let node_key = make_node_key(&collection, &path.container_hash, &path.path);
     let initial_key = node_key.clone();
@@ -1506,7 +1536,8 @@ fn FolderToolbar(
     });
 
     // Debounced 250 ms. Without it every keystroke is a Manticore query, and the
-    // structure index is deliberately uncached.
+    // structure index is deliberately uncached. The request number is checked before the
+    // request and after its answer, so only the answer to the newest input is shown.
     use_effect({
         let collection = collection.clone();
         let node_key = node_key.clone();
@@ -1514,22 +1545,22 @@ fn FolderToolbar(
             let pattern = needle.read().clone();
             let collection = collection.clone();
             let node_key = node_key.clone();
+            let request = next_folder_search_request();
+            matches.set(None);
             spawn(async move {
                 n0_future::time::sleep(std::time::Duration::from_millis(250)).await;
-                if *needle.peek() != pattern {
+                if *FOLDER_SEARCH_REQUEST.peek() != request || pattern.trim().is_empty() {
                     return;
                 }
-                if pattern.trim().is_empty() {
-                    matches.set(None);
+                let result = vfs_search_in_folder(collection, node_key.clone(), pattern, 500).await;
+                if *FOLDER_SEARCH_REQUEST.peek() != request {
                     return;
                 }
-                match vfs_search_in_folder(collection, node_key, pattern, 500).await {
-                    Ok(children) => matches.set(Some(children.nodes)),
-                    Err(error) => {
-                        dioxus::logger::tracing::warn!("in-folder search failed: {error}");
-                        matches.set(Some(Vec::new()));
-                    }
-                }
+                let result = result.map(|children| children.nodes).map_err(|error| {
+                    dioxus::logger::tracing::warn!("in-folder search failed: {error}");
+                    user_facing_message(&error)
+                });
+                matches.set(Some(FolderMatches { node_key, result }));
             });
         }
     });
@@ -1548,7 +1579,10 @@ fn FolderToolbar(
         Route::search_page_from_query(query)
     });
 
-    let match_count = use_memo(move || matches.read().as_ref().map(|m| m.len()));
+    let shown_key = node_key.clone();
+    let match_count = use_memo(move || {
+        matches.read().as_ref().filter(|m| m.node_key == shown_key).and_then(|m| m.result.as_ref().ok()).map(|n| n.len())
+    });
 
     rsx! {
         div {
@@ -1562,8 +1596,10 @@ fn FolderToolbar(
                     value: needle,
                     placeholder: tr!("file-browser-search-in-folder"),
                     on_change: move |value: String| {
+                        // A new input hides the earlier answer at once.
+                        next_folder_search_request();
+                        matches.set(None);
                         needle.set(value);
-                        if needle.peek().is_empty() { matches.set(None); }
                     },
                 }
             }

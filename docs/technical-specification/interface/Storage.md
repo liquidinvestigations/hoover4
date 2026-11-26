@@ -11,8 +11,8 @@ The storage routes show readable collections, their datasets, and nested folder 
 | Collection and dataset cards | Open the selected scope. Show documents, size, the indexed share and the processing error share of the documents, and the date of the count. | Counts come from stored dataset statistics. A collection share uses summed counts. A share above 100% shows as 100%. The date is the count date, not a file change date. |
 | Tree chevron | Expand or collapse children. | Expansion and label navigation are separate actions. |
 | Folder label and breadcrumb | Open a folder, including a container member path. | Parent links preserve container boundaries. |
-| Name search | Filter names below the current folder. | The control does not search document contents. |
-| Root and collection name search | Search names in all readable datasets or in one collection. | The query replaces the cards with results. Query and page remain in the address. |
+| Name search | Filter names below the current folder. | The control does not search document contents. It accepts the search syntax. A bare word of 3 or more characters matches part of a name. A malformed query shows "The search failed" with the reason. |
+| Root and collection name search | Search names in all readable datasets or in one collection. | The query replaces the cards with results. Query and page remain in the address. It accepts the same syntax as the name search. A result list without matches says that a word of 1 or 2 characters matches only a whole word. |
 | Search result | Open its folder or container, or select its file in the containing folder. | Each row identifies its dataset and path. |
 | Search page links | Open the previous or next page of 50 matches. | The total and the reachable range are separate. At most 2000 matches are reachable. |
 | Open in Search | Open collection search with the current folder restriction. | The folder must resolve to its search identity. |

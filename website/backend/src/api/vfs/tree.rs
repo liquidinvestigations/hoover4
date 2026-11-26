@@ -27,7 +27,7 @@ use crate::api::search::fanout::{FanoutTarget, fan_out};
 use crate::api::search::search_sql::sql_options_clause;
 use crate::auth::permissions;
 use crate::db_utils::clickhouse_utils;
-use crate::db_utils::manticore_match::quoted_manticore_string;
+use crate::db_utils::manticore_match::{prepare_match_text, quoted_manticore_string, MatchMode, MatchQueryError};
 use crate::db_utils::manticore_utils::manticore_search_sql_uncached;
 
 /// The biggest page this module will hand back in one call.
@@ -333,9 +333,9 @@ pub async fn vfs_tree_container_node(
 ///
 /// "Under" means the full ancestor closure, so a match three archives deep still comes
 /// back. That is what makes this different from filtering the current listing. The
-/// pattern is wrapped in stars for infix matching (`min_infix_len='3'` on the table) and
-/// quoted; Manticore's own query-syntax metacharacters are stripped rather than escaped,
-/// because a folder search box is not a place to expose query syntax.
+/// pattern takes the search syntax (`folder_match_argument`): alternatives, negation,
+/// phrases and groups. A bare word of three or more characters matches part of a name.
+/// A malformed pattern is a `MatchQueryError`, which the routes answer as a bad request.
 ///
 /// `offset` skips that many matches in the same order. `offset + limit` stays at or
 /// under [`MAX_CHILDREN_PER_PAGE`], the deepest match this function returns.
@@ -348,8 +348,7 @@ pub async fn vfs_search_in_folder(
     offset: u64,
 ) -> anyhow::Result<VfsTreeChildren> {
     let table = structure_table(user, &collection_dataset).await?;
-    let cleaned = sanitize_folder_search(&pattern);
-    if cleaned.is_empty() {
+    let Some(argument) = folder_match_argument(&pattern)? else {
         return Ok(VfsTreeChildren {
             parent_key: node_key,
             nodes: Vec::new(),
@@ -357,7 +356,7 @@ pub async fn vfs_search_in_folder(
             datastore_queries: 0,
             took_ms: 0,
         });
-    }
+    };
     let offset = offset.min(MAX_CHILDREN_PER_PAGE);
     let limit = limit.clamp(1, MAX_CHILDREN_PER_PAGE).min((MAX_CHILDREN_PER_PAGE - offset).max(1));
     let options_clause = sql_options_clause(crate::api::search::search_sql::QueryTable::Structure, (offset + limit).max(1000));
@@ -378,13 +377,12 @@ pub async fn vfs_search_in_folder(
         FROM {table}
         WHERE collection_dataset = {}
           AND ancestor_keys = {ancestor_id}
-          AND MATCH({})
+          AND MATCH({argument})
         ORDER BY kind ASC, depth ASC, path ASC
         LIMIT {limit} OFFSET {offset}
         {options_clause}
         ;",
         quoted_manticore_string(&collection_dataset),
-        quoted_manticore_string(&format!("*{cleaned}*")),
     );
     let started = std::time::Instant::now();
     let response = manticore_search_sql_uncached::<NodeRow>(sql).await?;
@@ -405,7 +403,7 @@ pub const MAX_DATASET_SEARCH_PAGE: u64 = 200;
 /// Every collection orders its rows by the same five keys that [`dataset_search_order`]
 /// uses, and returns its first `fetch` rows. The merge cuts the global window from these rows.
 /// The numeric index identity distinguishes case-only paths and paths in different containers.
-fn datasets_search_sql(table: &str, datasets: &[String], cleaned: &str, fetch: u64, options_clause: &str) -> String {
+fn datasets_search_sql(table: &str, datasets: &[String], argument: &str, fetch: u64, options_clause: &str) -> String {
     let dataset_list = datasets
         .iter()
         .map(|d| quoted_manticore_string(d))
@@ -417,12 +415,11 @@ fn datasets_search_sql(table: &str, datasets: &[String], cleaned: &str, fetch: u
                kind, file_hash, file_size_bytes, depth, subfolder_count
         FROM {table}
         WHERE collection_dataset IN ({dataset_list})
-          AND MATCH({})
+          AND MATCH({argument})
         ORDER BY kind ASC, depth ASC, path ASC, collection_dataset ASC, id ASC
         LIMIT {fetch}
         {options_clause}
-        ;",
-        quoted_manticore_string(&format!("*{cleaned}*")),
+        ;"
     )
 }
 
@@ -461,8 +458,8 @@ fn merge_dataset_search(sources: Vec<Vec<NodeRow>>, offset: u64, limit: u64) -> 
 /// rule that a failed target fails the whole request. Every collection returns its first
 /// `offset + limit` matches in one order, and the merge cuts the global window from them.
 /// A window after [`VFS_SEARCH_REACHABLE`] matches is empty, and `total` still counts
-/// every match. The pattern is cleaned and wrapped in stars as in
-/// [`vfs_search_in_folder`]: a term needs three characters for the infix index.
+/// every match. The pattern takes the search syntax as in [`vfs_search_in_folder`]: a
+/// bare word needs three characters for the infix index.
 ///
 /// A named collection with no readable dataset is an error, as on the collection page.
 pub async fn vfs_search_datasets(
@@ -473,7 +470,6 @@ pub async fn vfs_search_datasets(
     offset: u64,
 ) -> anyhow::Result<VfsDatasetSearch> {
     let limit = limit.clamp(1, MAX_DATASET_SEARCH_PAGE);
-    let cleaned = sanitize_folder_search(&pattern);
     let mut datasets = list_permitted_datasets(user).await?;
     if let Some(name) = collection.as_deref() {
         datasets.retain(|d| d.collectionname == name);
@@ -482,7 +478,10 @@ pub async fn vfs_search_datasets(
         }
     }
     let empty = VfsDatasetSearch { offset, limit, ..Default::default() };
-    if cleaned.is_empty() || datasets.is_empty() {
+    let Some(argument) = folder_match_argument(&pattern)? else {
+        return Ok(empty);
+    };
+    if datasets.is_empty() {
         return Ok(empty);
     }
     let mut by_collection: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
@@ -502,13 +501,13 @@ pub async fn vfs_search_datasets(
     let options_clause = sql_options_clause(crate::api::search::search_sql::QueryTable::Structure, fetch.max(1000));
     let targets: Vec<FanoutTarget> = by_collection.keys().map(FanoutTarget::collection).collect();
     let by_collection = &by_collection;
-    let cleaned = &cleaned;
+    let argument = &argument;
     let options_clause = &options_clause;
     let results = fan_out(targets, |target| async move {
         let collectionname = target.collectionname();
         let datasets = by_collection.get(collectionname).cloned().unwrap_or_default();
         let table = crate::db_utils::manticore_utils::physical_table(&format!("{collectionname}_vfs"));
-        let sql = datasets_search_sql(&table, &datasets, cleaned, fetch, options_clause);
+        let sql = datasets_search_sql(&table, &datasets, argument, fetch, options_clause);
         manticore_search_sql_uncached::<NodeRow>(sql).await
     })
     .await?;
@@ -586,36 +585,72 @@ pub async fn node_term_ids(
     Ok(rows.into_iter().collect())
 }
 
-/// Strip Manticore query-syntax metacharacters from a folder-search box.
+/// `min_infix_len` of the `_vfs` table. A shorter word with stars matches nothing.
+const VFS_MIN_INFIX_LEN: usize = 3;
+
+/// The quoted `MATCH()` argument of a name search, or `None` for blank input.
 ///
-/// Not escaping: this box is "type part of a name", and a user who types `a-b` means the
-/// literal string, not "a NOT b". Stars are stripped too. The query already wraps the
-/// pattern in them, and a user-supplied one produces `**foo**`, which matches nothing.
-pub fn sanitize_folder_search(pattern: &str) -> String {
-    pattern
-        .chars()
-        .filter(|c| !"@*()|!\"~/^$=<>\\".contains(*c))
-        .collect::<String>()
-        .trim()
-        .to_string()
+/// The pattern takes the search syntax of the main search box (`MatchMode::Names`): `|`,
+/// `-` and `!`, quoted phrases, brackets and the words `OR`, `AND` and `NOT`. A bare word of
+/// three or more characters gets a `*` on each side, so it matches part of a name. A
+/// shorter word matches a whole word. Every `@` is literal text.
+pub fn folder_match_argument(pattern: &str) -> Result<Option<String>, MatchQueryError> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Ok(None);
+    }
+    prepare_match_text(pattern, MatchMode::Names { min_infix: VFS_MIN_INFIX_LEN }).map(|p| Some(p.quoted()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The `MATCH()` argument of each input, with the SQL quotes.
     #[test]
-    fn sanitize_strips_query_syntax_not_content() {
-        assert_eq!(sanitize_folder_search("report"), "report");
-        assert_eq!(sanitize_folder_search("  annual report  "), "annual report");
-        assert_eq!(sanitize_folder_search("a-b_c.pdf"), "a-b_c.pdf");
-        // Every one of these is a Manticore operator that would change what the query
-        // means rather than what it matches.
-        assert_eq!(sanitize_folder_search("@field foo"), "field foo");
-        assert_eq!(sanitize_folder_search("a | b"), "a  b");
-        assert_eq!(sanitize_folder_search("*wild*"), "wild");
-        assert_eq!(sanitize_folder_search("\"exact\""), "exact");
-        assert_eq!(sanitize_folder_search("a !b"), "a b");
+    fn a_name_search_takes_the_search_syntax() {
+        let table: &[(&str, &str)] = &[
+            ("invoice | report", r"'*invoice* | *report*'"),
+            ("invoice OR report", r"'*invoice* | *report*'"),
+            ("annual report", r"'*annual* *report*'"),
+            ("report -draft", r"'*report* -*draft*'"),
+            ("report !draft", r"'*report* !*draft*'"),
+            ("(invoice | report) 2001", r"'(*invoice* | *report*) *2001*'"),
+            (r#""annual report""#, r#"'"annual report"'"#),
+            (r#"-"annual report" memo"#, r#"'-"annual report" *memo*'"#),
+            ("a-b_c.pdf", r"'*a-b_c.pdf*'"),
+            ("ab report", r"'ab *report*'"),
+            ("inv*", r"'inv*'"),
+            ("report NOT draft", r"'*report* -*draft*'"),
+            ("o'brien", r"'*o\'brien*'"),
+            ("jeff@enron.com", r"'*jeff\\@enron.com*'"),
+            ("@name", r"'*\\@name*'"),
+            (r#""jeff@enron.com""#, r#"'"jeff\\@enron.com"'"#),
+            ("memo NOT (invoice OR report)", r"'*memo* -(*invoice* | *report*)'"),
+            ("invoice |", r"'*invoice*'"),
+            ("invoice|", r"'*invoice*'"),
+            ("invoice OR", r"'*invoice*'"),
+            ("(invoice OR report", r"'(*invoice* | *report*)'"),
+            ("from:invoice", r"'*invoice*'"),
+            (r#""annual report"~10 memo"#, r#"'"annual report"~10 *memo*'"#),
+            ("invoice NEAR/3 report", r"'*invoice* NEAR/3 *report*'"),
+            ("^start end$ =exact", r"'^start end$ =exact'"),
+        ];
+        for (input, want) in table {
+            assert_eq!(folder_match_argument(input).unwrap().as_deref(), Some(*want), "for {input:?}");
+        }
+        for bad in [r#"-"annual report""#, "!(invoice | report)", "-(invoice | report)", "|", "| report",
+                    "invoice | | report", "-draft", "***"] {
+            assert!(folder_match_argument(bad).is_err(), "should refuse {bad:?}");
+        }
+        assert_eq!(folder_match_argument("   ").unwrap(), None);
+        assert_eq!(folder_match_argument("").unwrap(), None);
+    }
+
+    #[test]
+    fn a_dropped_trailing_pipe_is_reported() {
+        let prepared = prepare_match_text("invoice |", MatchMode::Names { min_infix: 3 }).unwrap();
+        assert_eq!(prepared.repairs, ["dropped the | at the end, because an alternative needs a word after it"]);
     }
 
     fn snapshot(folders_only: bool) -> String {
@@ -677,7 +712,7 @@ mod tests {
         let sql = datasets_search_sql(
             "testdata_vfs",
             &["testdata_zips".to_string(), "testdata_it's".to_string()],
-            "csv",
+            "'*csv*'",
             75,
             "OPTION max_matches=1000",
         );
@@ -743,14 +778,6 @@ mod tests {
         let merged = merge_dataset_search(vec![vec![file, container, folder]], 0, 10);
         let kinds: Vec<i64> = merged.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, [0, 1, 2], "the integer order of `kind`, as in the SQL");
-    }
-
-    #[test]
-    fn sanitize_can_empty_the_pattern() {
-        // A box holding only operators must search for nothing, not for everything.
-        assert_eq!(sanitize_folder_search("***"), "");
-        assert_eq!(sanitize_folder_search("   "), "");
-        assert_eq!(sanitize_folder_search(""), "");
     }
 
     #[test]

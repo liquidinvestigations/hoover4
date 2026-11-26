@@ -470,33 +470,106 @@ def _neutralise_stray_operators(query: str) -> tuple[str, list[str]]:
     return "".join(out), repairs
 
 
-def _has_positive_term(query: str) -> bool:
-    """Whether anything in the query can *match*, as opposed to only exclude.
-
-    Manticore rejects a query built only from negations: `-zzz` alone is
-    `query is non-computable (single NOT operator)`, a 500 rather than an empty result.
-    A quoted phrase counts as positive, and so does any word not introduced by `-`/`!`.
+def _tokens(query: str) -> list[tuple[str, str]]:
+    """Split a repaired query into `(kind, text)` tokens: `word`, `phrase`, `open`, `close`,
+    `pipe` and `not`. A phrase keeps its quotes and its `~N` or `/N`. The quotes are
+    balanced, because :func:`_balance_quotes` ran first. The Rust copy is `tokens` in
+    `website/backend/src/db_utils/manticore_match.rs`.
     """
-    in_phrase = False
-    for token in re.findall(r'"|\S+', query):
-        if token == '"':
-            in_phrase = not in_phrase
+    out: list[tuple[str, str]] = []
+    word = ""
+    i = 0
+    while i < len(query):
+        c = query[i]
+        if c == '"':
+            if word:
+                out.append(("word", word))
+                word = ""
+            end = query.index('"', i + 1) if '"' in query[i + 1:] else len(query)
+            phrase = query[i:end + 1]
+            j = end + 1
+            while j < len(query) and query[j].isspace():
+                j += 1
+            if j < len(query) and query[j] in "~/":
+                k = j + 1
+                while k < len(query) and not query[k].isspace() and query[k] not in '()|"':
+                    k += 1
+                phrase += query[j:k]
+                end = k - 1
+            out.append(("phrase", phrase))
+            i = end + 1
             continue
-        if in_phrase:
-            if any(c.isalnum() for c in token):
-                return True
+        if c in "()|":
+            if word:
+                out.append(("word", word))
+                word = ""
+            out.append(({"(": "open", ")": "close", "|": "pipe"}[c], c))
+        elif c in "-!" and not word:
+            out.append(("not", c))
+        elif c.isspace():
+            if word:
+                out.append(("word", word))
+                word = ""
+        else:
+            word += c
+        i += 1
+    if word:
+        out.append(("word", word))
+    return out
+
+
+_ENDS_OPERAND = frozenset({"word", "phrase", "close"})
+_STARTS_OPERAND = frozenset({"word", "phrase", "open", "not"})
+_NEGATION_ONLY = (
+    "query only excludes terms; Manticore cannot run a search made of "
+    "negations alone. Add at least one word to search for, e.g. "
+    "'contract -draft' rather than '-draft'."
+)
+_MISSING_OPERAND = "an alternative needs a word on each side of the |, for example 'invoice | report'"
+
+
+def _word_matches(word: str) -> bool:
+    word = word.strip("/~^=*$")
+    # `NEAR/3` and `ZONE/2` carry their distance in the token, so compare on the part
+    # before the slash. A field selector names a field, not a word to match.
+    if word.split("/", 1)[0].upper() in _MATCH_KEYWORDS or word.startswith("@"):
+        return False
+    return any(c.isalnum() for c in word)
+
+
+def _operand_error(tokens: list[tuple[str, str]]) -> str | None:
+    """The error of the alternatives and the negations of a repaired query, or `None`.
+
+    Every `|` needs an operand on each side. Manticore rejects a query built only from
+    negations: `-zzz` alone is `query is non-computable (single NOT operator)`. A word, or
+    a phrase with a letter or a digit, matches when no `-` or `!` applies to it or to a
+    group that holds it. The Rust copy is `check_operands`.
+    """
+    for i, (kind, _) in enumerate(tokens):
+        if kind == "pipe":
+            before = i > 0 and tokens[i - 1][0] in _ENDS_OPERAND
+            after = i + 1 < len(tokens) and tokens[i + 1][0] in _STARTS_OPERAND
+            if not (before and after):
+                return _MISSING_OPERAND
+    groups: list[bool] = []
+    pending = False
+    matches = False
+    for kind, text in tokens:
+        negated = pending or (groups[-1] if groups else False)
+        if kind == "not":
+            pending = True
             continue
-        if token.startswith(("-", "!")):
-            continue
-        word = token.strip('()|/~^=*')
-        # `NEAR/3` and `ZONE/2` carry their distance in the token, so compare on the
-        # part before the slash, otherwise the operator itself reads as a search word
-        # and `NEAR/3 -zzz` looks computable when Manticore says it is not.
-        if word.split("/", 1)[0].upper() in _MATCH_KEYWORDS or word.startswith("@"):
-            continue
-        if any(c.isalnum() for c in word):
-            return True
-    return False
+        if kind == "open":
+            groups.append(negated)
+        elif kind == "close":
+            if groups:
+                groups.pop()
+        elif kind == "word":
+            matches = matches or (not negated and _word_matches(text))
+        elif kind == "phrase":
+            matches = matches or (not negated and any(c.isalnum() for c in text))
+        pending = False
+    return None if matches else _NEGATION_ONLY
 
 
 def prepare_match_query(query: str) -> PreparedMatch:
@@ -534,19 +607,18 @@ def prepare_match_query(query: str) -> PreparedMatch:
     repairs = repairs + field_repairs + quote_repairs + paren_repairs + operator_repairs
 
     cleaned = " ".join(cleaned.split())
-    if not cleaned:
+    tokens = _tokens(cleaned)
+    # A single `|` at the end, after a complete operand, is dropped.
+    if len(tokens) >= 2 and tokens[-1][0] == "pipe" and tokens[-2][0] in _ENDS_OPERAND:
+        tokens.pop()
+        cleaned = cleaned.rstrip().removesuffix("|").rstrip()
+        repairs.append("dropped the | at the end, because an alternative needs a word after it")
+    if not tokens:
         return PreparedMatch("", error="query has no searchable terms")
 
-    if not _has_positive_term(cleaned):
-        return PreparedMatch(
-            "",
-            error=(
-                "query only excludes terms; Manticore cannot run a search made of "
-                "negations alone. Add at least one word to search for, e.g. "
-                "'contract -draft' rather than '-draft'."
-            ),
-            repairs=tuple(repairs),
-        )
+    error = _operand_error(tokens)
+    if error:
+        return PreparedMatch("", error=error, repairs=tuple(repairs))
 
     return PreparedMatch(escape_manticore_string(cleaned), repairs=tuple(repairs))
 

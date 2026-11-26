@@ -64,3 +64,26 @@ def test_a_field_operator_after_whitespace_keeps_the_old_rule():
     assert rewritten == "who paid acme"
     assert len(repairs) == 1
     assert _rewrite_field_operators("@page_text water") == ("@page_text water", [])
+
+
+# The alternatives and negation cases shared with `the_search_box_reads_every_at_as_text_and_checks_alternatives`
+# in `website/backend/src/db_utils/manticore_match.rs`.
+@pytest.mark.parametrize("query, expected", [
+    ("invoice |", "invoice"),
+    ("invoice|", "invoice"),
+    ("(a | b) c", "(a | b) c"),
+    ("memo -(a | b)", "memo -(a | b)"),
+    ('"annual report" -draft', '"annual report" -draft'),
+])
+def test_a_trailing_pipe_is_dropped_and_valid_alternatives_stay(query, expected):
+    assert prepare_match_query(query).expr == expected
+
+
+@pytest.mark.parametrize("query", ["| report", "a | | b", "|", '-"annual report"', "-(a | b)", "!(a | b)", "-draft"])
+def test_a_missing_operand_or_a_negated_group_is_an_error(query):
+    prepared = prepare_match_query(query)
+    assert prepared.expr == "" and prepared.error
+
+
+def test_a_dropped_trailing_pipe_is_a_repair():
+    assert "dropped the | at the end, because an alternative needs a word after it" in prepare_match_query("invoice |").repairs

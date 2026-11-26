@@ -29,7 +29,7 @@ use common::{
 };
 
 use crate::api::admin::collections::collectionname_valid;
-use crate::db_utils::manticore_match::{prepare_match_query, quoted_manticore_string};
+use crate::db_utils::manticore_match::{prepare_match_text, quoted_manticore_string, MatchMode};
 use crate::db_utils::manticore_utils::search_timeout_ms;
 
 /// `extracted_by` of the synthetic pages row that carries a document's filenames.
@@ -248,18 +248,18 @@ fn range_predicate(field_name: &str, filter: &RangeFilter) -> anyhow::Result<Opt
 ///
 /// An EMPTY query is `MATCH('')` on purpose: that is how the site browses a collection
 /// with no search term, and Manticore reads it as "every row". Every non-empty query
-/// goes through [`prepare_match_query`], which repairs the shapes the parser rejects and
+/// goes through [`prepare_match_text`], which repairs the shapes the parser rejects and
 /// returns an error for the two it cannot, never a string that 500s at Manticore.
 fn match_argument(query_string: &str) -> anyhow::Result<String> {
-    // automatically quote all @ symbols in the query string to avoid problems with FIELD SELECTOR manticore operator
-    let query_string = query_string.trim().replace("@", "\\@");
+    // The search box has no field selector, so every `@` is literal text (`MatchMode::Literal`).
+    let query_string = query_string.trim();
     if query_string.is_empty() {
         return Ok("''".to_string());
     }
     // `Error::from`, not `anyhow!("{e}")`: the concrete `MatchQueryError` is what tells
     // the HTTP layer this is a malformed *request* rather than a failing server, and
     // re-wrapping it as a string throws that away and leaves only a 500.
-    Ok(prepare_match_query(&query_string)
+    Ok(prepare_match_text(query_string, MatchMode::Literal)
         .map_err(anyhow::Error::from)?
         .quoted())
 }

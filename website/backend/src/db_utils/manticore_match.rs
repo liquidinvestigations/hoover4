@@ -358,76 +358,232 @@ fn neutralise_stray_operators(query: &str) -> (String, Vec<String>) {
     (out, repairs)
 }
 
-/// Whether anything in the query can *match*, as opposed to only exclude.
-///
-/// Manticore rejects a query built only from negations: `-zzz` alone is
-/// `query is non-computable (single NOT operator)`, an error rather than an empty
-/// result. A quoted phrase counts as positive, and so does any word not introduced by
-/// `-`/`!`.
-fn has_positive_term(query: &str) -> bool {
-    let mut in_phrase = false;
-    for token in query.split_whitespace().flat_map(split_keeping_quotes) {
-        if token == "\"" {
-            in_phrase = !in_phrase;
-            continue;
-        }
-        if in_phrase {
-            if token.chars().any(|c| c.is_alphanumeric()) {
-                return true;
-            }
-            continue;
-        }
-        if token.starts_with('-') || token.starts_with('!') {
-            continue;
-        }
-        let word = token.trim_matches(|c| "()|/~^=*".contains(c));
-        // `NEAR/3` and `ZONE/2` carry their distance in the token, so compare on the
-        // part before the slash, otherwise the operator itself reads as a search word
-        // and `NEAR/3 -zzz` looks computable when Manticore says it is not.
-        let head = word.split('/').next().unwrap_or(word).to_uppercase();
-        if MATCH_KEYWORDS.contains(&head.as_str()) || word.starts_with('@') {
-            continue;
-        }
-        if word.chars().any(|c| c.is_alphanumeric()) {
-            return true;
-        }
-    }
-    false
+/// How a builder reads `@` and bare words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMode {
+    /// `@field` at the start of a term selects a field. An `@` after a letter or a digit
+    /// stays inside its term, so an address is one term.
+    Fields,
+    /// Every `@` is literal text. The main search box has no field selector.
+    Literal,
+    /// Every `@` is literal text, and a bare word of `min_infix` or more characters gets a
+    /// `*` before and after it, so it matches part of a name. A shorter word matches a
+    /// whole word, because a shorter infix matches nothing.
+    Names { min_infix: usize },
 }
 
-/// Keep an address inside one search term. Manticore otherwise reads the domain after
-/// `@` as a field name. A field prefix at the start of a term keeps its query meaning.
-fn escape_address_at(query: &str) -> String {
-    let mut out = String::with_capacity(query.len());
-    let mut previous_word = false;
-    for c in query.chars() {
-        if c == '@' && previous_word {
-            out.push('\\');
+/// One token of a repaired query. A phrase keeps its quotes and its `~N` or `/N`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Word(String),
+    Phrase(String),
+    Open,
+    Close,
+    Pipe,
+    /// `-` or `!` before a term, a phrase or a group.
+    Not(char),
+}
+
+impl Token {
+    /// The token can end an operand, so a `|` can follow it.
+    fn ends_operand(&self) -> bool {
+        matches!(self, Token::Word(_) | Token::Phrase(_) | Token::Close)
+    }
+
+    /// The token can start an operand, so a `|` can come before it.
+    fn starts_operand(&self) -> bool {
+        matches!(self, Token::Word(_) | Token::Phrase(_) | Token::Open | Token::Not(_))
+    }
+}
+
+/// Split a repaired query into tokens. The quotes are balanced, because
+/// [`balance_quotes`] ran first.
+fn tokens(query: &str) -> Vec<Token> {
+    let chars: Vec<char> = query.chars().collect();
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut Vec<Token>| {
+        if !word.is_empty() {
+            out.push(Token::Word(std::mem::take(word)));
         }
-        out.push(c);
-        previous_word = c.is_alphanumeric() || c == '_';
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                flush(&mut word, &mut out);
+                let mut phrase = String::from('"');
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    phrase.push(chars[i]);
+                    i += 1;
+                }
+                phrase.push('"');
+                // The distance or quorum argument of the phrase, `"a b"~3` or `"a b c"/2`.
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < chars.len() && (chars[j] == '~' || chars[j] == '/') {
+                    phrase.push(chars[j]);
+                    j += 1;
+                    while j < chars.len() && !chars[j].is_whitespace() && !"()|\"".contains(chars[j]) {
+                        phrase.push(chars[j]);
+                        j += 1;
+                    }
+                    i = j - 1;
+                }
+                out.push(Token::Phrase(phrase));
+            }
+            '(' | ')' | '|' => {
+                flush(&mut word, &mut out);
+                out.push(match c {
+                    '(' => Token::Open,
+                    ')' => Token::Close,
+                    _ => Token::Pipe,
+                });
+            }
+            '-' | '!' if word.is_empty() => out.push(Token::Not(c)),
+            c if c.is_whitespace() => flush(&mut word, &mut out),
+            c => word.push(c),
+        }
+        i += 1;
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// Whether a word is a keyword operator of Manticore, for example `NEAR/3` or `MAYBE`.
+fn is_keyword(word: &str) -> bool {
+    let head = word.split('/').next().unwrap_or(word);
+    MATCH_KEYWORDS.contains(&head) || (!word.is_empty() && word.chars().all(|c| c == '<'))
+}
+
+/// Whether a word can match a row: it holds a letter or a digit, and it is not a keyword
+/// operator or, with field selectors, a field name.
+fn word_matches(word: &str, mode: MatchMode) -> bool {
+    let word = word.trim_matches(|c| "/~^=*$".contains(c));
+    let head = word.split('/').next().unwrap_or(word).to_uppercase();
+    if MATCH_KEYWORDS.contains(&head.as_str()) || (mode == MatchMode::Fields && word.starts_with('@')) {
+        return false;
+    }
+    word.chars().any(|c| c.is_alphanumeric())
+}
+
+/// Check the alternatives and the negations of a repaired query.
+///
+/// Every `|` needs an operand on each side. Manticore rejects a query built only from
+/// negations: `-zzz` alone is `query is non-computable (single NOT operator)`, an error
+/// rather than an empty result. A word, or a phrase with a letter or a digit, matches
+/// when no `-` or `!` applies to it or to a group that holds it.
+fn check_operands(tokens: &[Token], mode: MatchMode) -> Result<(), MatchQueryError> {
+    for (i, token) in tokens.iter().enumerate() {
+        if *token == Token::Pipe {
+            let before = i.checked_sub(1).and_then(|k| tokens.get(k)).is_some_and(Token::ends_operand);
+            let after = tokens.get(i + 1).is_some_and(Token::starts_operand);
+            if !before || !after {
+                return Err(MatchQueryError(
+                    "an alternative needs a word on each side of the |, for example 'invoice | report'".to_string(),
+                ));
+            }
+        }
+    }
+    // The negation of each open group, and the negation that waits for the next operand.
+    let mut groups: Vec<bool> = Vec::new();
+    let mut pending = false;
+    let mut matches = false;
+    for token in tokens {
+        let negated = pending || groups.last().copied().unwrap_or(false);
+        match token {
+            Token::Not(_) => {
+                pending = true;
+                continue;
+            }
+            Token::Open => groups.push(negated),
+            Token::Close => {
+                groups.pop();
+            }
+            Token::Pipe => {}
+            Token::Word(word) => matches |= !negated && word_matches(word, mode),
+            Token::Phrase(phrase) => matches |= !negated && phrase.chars().any(|c| c.is_alphanumeric()),
+        }
+        pending = false;
+    }
+    if !matches {
+        return Err(MatchQueryError(
+            "query only excludes terms; Manticore cannot run a search made of \
+             negations alone. Add at least one word to search for, e.g. \
+             'contract -draft' rather than '-draft'."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a name search gives `word` a `*` on each side. A keyword operator, a word of
+/// fewer than `min_infix` characters, and a word with its own wildcard, escape or anchor
+/// stay as written.
+fn takes_infix(word: &str, min_infix: usize) -> bool {
+    !is_keyword(word)
+        && word.chars().count() >= min_infix
+        && !word.contains(['*', '?', '%', '~', '/', '\\'])
+        && !word.starts_with(['=', '^'])
+        && !word.ends_with('$')
+}
+
+/// The text of `tokens` with each bare word of a name search wrapped in `*`.
+fn name_query(tokens: &[Token], min_infix: usize) -> String {
+    let mut out = String::new();
+    let mut glue = true;
+    for token in tokens {
+        if !glue && *token != Token::Close {
+            out.push(' ');
+        }
+        glue = false;
+        match token {
+            Token::Word(word) if takes_infix(word, min_infix) => {
+                out.push('*');
+                out.push_str(word);
+                out.push('*');
+            }
+            Token::Word(text) | Token::Phrase(text) => out.push_str(text),
+            Token::Open => {
+                out.push('(');
+                glue = true;
+            }
+            Token::Close => out.push(')'),
+            Token::Pipe => out.push('|'),
+            Token::Not(c) => {
+                out.push(*c);
+                glue = true;
+            }
+        }
     }
     out
 }
 
-/// Split one whitespace-delimited token into runs of non-quote text and bare `"`
-/// markers, so [`has_positive_term`] can track phrase boundaries mid-token.
-fn split_keeping_quotes(token: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for (i, c) in token.char_indices() {
-        if c == '"' {
-            if i > start {
-                parts.push(&token[start..i]);
+/// Escape each literal `@` once, in phrases too, so Manticore does not read the text after
+/// it as a field name. An `@` after a `\` is escaped already. With field selectors, an `@`
+/// at the start of a term keeps its query meaning, and only an `@` after a letter, a digit
+/// or `_` is escaped.
+fn escape_at(query: &str, mode: MatchMode) -> String {
+    let mut out = String::with_capacity(query.len());
+    let mut previous: Option<char> = None;
+    for c in query.chars() {
+        if c == '@' && previous != Some('\\') {
+            let literal = match mode {
+                MatchMode::Fields => previous.is_some_and(|p| p.is_alphanumeric() || p == '_'),
+                MatchMode::Literal | MatchMode::Names { .. } => true,
+            };
+            if literal {
+                out.push('\\');
             }
-            parts.push(&token[i..i + 1]);
-            start = i + 1;
         }
+        out.push(c);
+        previous = Some(c);
     }
-    if start < token.len() {
-        parts.push(&token[start..]);
-    }
-    parts
+    out
 }
 
 /// Turn caller text into a `MATCH()` expression, repairing what can be repaired.
@@ -451,15 +607,25 @@ fn split_keeping_quotes(token: &str) -> Vec<&str> {
 /// The words `OR`, `AND` and `NOT` are read first, by [`rewrite_boolean_words`], and
 /// each rewrite is one line of `repairs`.
 pub fn prepare_match_query(query: &str) -> Result<PreparedMatch, MatchQueryError> {
+    prepare_match_text(query, MatchMode::Fields)
+}
+
+/// [`prepare_match_query`] with the `@` and word rules of `mode`.
+///
+/// The repairs are the same in every mode. A single `|` at the end, after a complete
+/// operand, is dropped, so `invoice |` searches `invoice`. A `|` without an operand on
+/// each side elsewhere is an error.
+pub fn prepare_match_text(query: &str, mode: MatchMode) -> Result<PreparedMatch, MatchQueryError> {
     if query.trim().is_empty() {
         return Err(MatchQueryError("query is empty".to_string()));
     }
 
     let (cleaned, mut repairs) = rewrite_boolean_words(query);
-    if let Some(notice) = common::search_query::short_infix_notice(query) {
-        repairs.push(notice.to_string());
+    if !matches!(mode, MatchMode::Names { .. }) {
+        if let Some(notice) = common::search_query::short_infix_notice(query) {
+            repairs.push(notice.to_string());
+        }
     }
-    let cleaned = escape_address_at(&cleaned);
     let (cleaned, quote_repairs) = balance_quotes(&cleaned);
     repairs.extend(quote_repairs);
     let (cleaned, paren_repairs) = balance_parens(&cleaned);
@@ -467,19 +633,21 @@ pub fn prepare_match_query(query: &str) -> Result<PreparedMatch, MatchQueryError
     repairs.extend(paren_repairs);
     repairs.extend(operator_repairs);
 
-    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.is_empty() {
+    let mut cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut parts = tokens(&cleaned);
+    if parts.len() >= 2 && parts[parts.len() - 1] == Token::Pipe && parts[parts.len() - 2].ends_operand() {
+        parts.pop();
+        cleaned = cleaned.trim_end().strip_suffix('|').unwrap_or(&cleaned).trim_end().to_string();
+        repairs.push("dropped the | at the end, because an alternative needs a word after it".to_string());
+    }
+    if parts.is_empty() {
         return Err(MatchQueryError("query has no searchable terms".to_string()));
     }
-    if !has_positive_term(&cleaned) {
-        return Err(MatchQueryError(
-            "query only excludes terms; Manticore cannot run a search made of \
-             negations alone. Add at least one word to search for, e.g. \
-             'contract -draft' rather than '-draft'."
-                .to_string(),
-        ));
+    check_operands(&parts, mode)?;
+    if let MatchMode::Names { min_infix } = mode {
+        cleaned = name_query(&parts, min_infix);
     }
-
+    let cleaned = escape_at(&cleaned, mode);
     Ok(PreparedMatch { expr: escape_manticore_string(&cleaned), repairs })
 }
 
@@ -499,8 +667,9 @@ mod tests {
         let raw = prepare_match_query(r"jeff.dasovich\@enron.com").unwrap();
         assert_eq!(raw.expr, r"jeff.dasovich\\@enron.com");
         assert!(raw.repairs.is_empty());
+        // The phrase repair drops the `\`, and the `@` escape after it puts it back once.
         let phrase = prepare_match_query(r#""jeff.dasovich\@enron.com""#).unwrap();
-        assert_eq!(phrase.expr, r#""jeff.dasovich@enron.com""#);
+        assert_eq!(phrase.expr, r#""jeff.dasovich\\@enron.com""#);
         assert_eq!(phrase.repairs, ["neutralised 1 operator character that cannot stand where it was"]);
     }
 
@@ -662,6 +831,21 @@ mod tests {
         assert_eq!(p.expr, "a | b");
         assert_eq!(p.repairs[0], OR_LINE);
         assert_eq!(p.repairs.len(), 2);
+    }
+
+    #[test]
+    fn the_search_box_reads_every_at_as_text_and_checks_alternatives() {
+        let literal = |q: &str| prepare_match_text(q, MatchMode::Literal).map(|p| p.expr);
+        assert_eq!(literal("@foo report").unwrap(), r"\\@foo report");
+        assert_eq!(literal(r#""jeff@enron.com""#).unwrap(), r#""jeff\\@enron.com""#);
+        assert_eq!(literal(r"jeff\@enron.com").unwrap(), r"jeff\\@enron.com");
+        assert_eq!(literal("invoice |").unwrap(), "invoice");
+        assert_eq!(literal("invoice|").unwrap(), "invoice");
+        assert_eq!(literal("(a | b) c").unwrap(), "(a | b) c");
+        for bad in ["| report", "a | | b", "|", r#"-"annual report""#, "-(a | b)", "!(a | b)"] {
+            assert!(literal(bad).is_err(), "should refuse {bad:?}");
+        }
+        assert_eq!(literal("memo -(a | b)").unwrap(), "memo -(a | b)");
     }
 
     #[test]

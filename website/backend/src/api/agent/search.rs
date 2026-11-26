@@ -267,15 +267,16 @@ async fn search_facet_counts(
 }
 
 /// The repairs that the full-text match builder applies to `query`, for example `OR`
-/// read as `|`. The search itself builds the match in `search_sql::match_argument`,
-/// which escapes every `@` first, so the same escape runs here and the notes describe
-/// the query that ran. An empty query is a browse and has no notes.
+/// read as `|`. The search itself builds the match in `search_sql::match_argument` with
+/// `MatchMode::Literal`, so the same mode runs here and the notes describe the query that
+/// ran. An empty query is a browse and has no notes.
 fn query_notes(query: &str) -> Vec<String> {
-    let query = query.trim().replace('@', "\\@");
+    use crate::db_utils::manticore_match::{prepare_match_text, MatchMode};
+    let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
-    crate::db_utils::manticore_match::prepare_match_query(&query).map(|p| p.repairs).unwrap_or_default()
+    prepare_match_text(query, MatchMode::Literal).map(|p| p.repairs).unwrap_or_default()
 }
 
 pub async fn search_results(

@@ -297,6 +297,13 @@ The interface shows 50 matches per page and separates the total from the reachab
 dataset) holding one row per VFS node. It powers the storage sidebar, the filter pane's
 folder picker, and in-folder search.
 
+A name search goes through the shared match builder in `MatchMode::Names`
+([manticore_match.rs](../../website/backend/src/db_utils/manticore_match.rs)). It keeps the
+search syntax and gives each bare word of 3 or more characters a `*` on each side, because
+the table has `min_infix_len='3'`. A shorter word matches a whole word. `invoice | report`
+becomes `*invoice* | *report*`. Only the `name` field is full text, so a name search does not
+match the path.
+
 **Three independent caps bound what it renders**, and they are separate because they
 answer different questions ([website/frontend/src/components/search_components/vfs_tree.rs](../../website/frontend/src/components/search_components/vfs_tree.rs)):
 

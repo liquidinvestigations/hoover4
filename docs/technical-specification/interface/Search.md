@@ -19,7 +19,7 @@ The remembered query is specific to the dataset, container, and folder path.
 | id | control | does | constraint |
 |---|---|---|---|
 | `.query` | query input, submit icon, clear button | sets or clears the words to match | empty is legal and returns the whole collection selection |
-| `.folder.query` | folder search input, submit icon, clear button | searches the selected folder and its descendants | it retains its value during mounted return navigation |
+| `.folder.query` | folder search input, submit icon, clear button | searches the names in the selected folder and its descendants with the search syntax. A malformed query shows an error. | It retains its value during mounted return navigation. It shows only the answer to the newest input in the current folder. |
 | `.folder.open_search` | Open in Search link | opens the folder constraint in Search | it opens a new tab and preserves the folder page |
 | `.collections` | collection selector | which collections and datasets are searched | an empty selection searches nothing and says so, rather than searching everything |
 | `.facet.<name>` | facet chips, collections, file types, file location, entities, email attachments, language, text source, red flags, antivirus | narrow by an indexed value; each carries a live count | a chip commits on click; counts are the count *within the rest of the query*, not the corpus |
