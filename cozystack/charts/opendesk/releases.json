@@ -1,0 +1,272 @@
+{
+ "collabora-online": {
+  "chart": "collabora-online",
+  "version": "1.3.0",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/supplier/collabora/charts-mirror/collabora-online",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "intercom-service",
+   "opendesk-keycloak-bootstrap",
+   "opendesk-setup-users",
+   "ums"
+  ]
+ },
+ "intercom-service": {
+  "chart": "intercom-service",
+  "version": "2.24.10",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/supplier/univention/charts-mirror/intercom-service",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "memcached",
+   "opendesk-static-files",
+   "opendesk-trust",
+   "postgresql",
+   "redis",
+   "seaweedfs",
+   "seaweedfs-config"
+  ]
+ },
+ "jitsi": {
+  "chart": "opendesk-jitsi",
+  "version": "3.12.4",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-jitsi/opendesk-jitsi",
+  "timeout": 1200,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "intercom-service",
+   "opendesk-keycloak-bootstrap",
+   "opendesk-setup-users",
+   "ums"
+  ]
+ },
+ "memcached": {
+  "chart": "memcached",
+  "version": "8.0.0",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/external/charts/bitnami-charts/memcached",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets"
+  ]
+ },
+ "opendesk-keycloak-bootstrap": {
+  "chart": "opendesk-keycloak-bootstrap",
+  "version": "2.9.3",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-keycloak-bootstrap/opendesk-keycloak-bootstrap",
+  "timeout": 300,
+  "needs": [
+   "ums"
+  ],
+  "waitForJobs": false,
+  "dependsOn": [
+   "memcached",
+   "opendesk-setup-login",
+   "opendesk-static-files",
+   "opendesk-trust",
+   "postgresql",
+   "redis",
+   "seaweedfs",
+   "seaweedfs-config",
+   "ums"
+  ]
+ },
+ "opendesk-migrations-post": {
+  "chart": "opendesk-migrations",
+  "version": "1.13.3",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-migrations/opendesk-migrations",
+  "timeout": 3600,
+  "needs": [],
+  "waitForJobs": true,
+  "dependsOn": [
+   "collabora-online",
+   "jitsi",
+   "opendesk-nextcloud",
+   "opendesk-nextcloud-management",
+   "opendesk-nextcloud-notifypush",
+   "xwiki"
+  ]
+ },
+ "opendesk-migrations-pre": {
+  "chart": "opendesk-migrations",
+  "version": "1.13.3",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-migrations/opendesk-migrations",
+  "timeout": 3600,
+  "needs": [
+   "opendesk-secrets"
+  ],
+  "waitForJobs": true,
+  "dependsOn": [
+   "opendesk-secrets"
+  ]
+ },
+ "opendesk-nextcloud": {
+  "chart": "opendesk-nextcloud",
+  "version": "4.11.1",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-nextcloud/opendesk-nextcloud",
+  "timeout": 300,
+  "needs": [
+   "opendesk-nextcloud-management"
+  ],
+  "waitForJobs": false,
+  "dependsOn": [
+   "intercom-service",
+   "opendesk-keycloak-bootstrap",
+   "opendesk-nextcloud-management",
+   "opendesk-setup-users",
+   "ums"
+  ]
+ },
+ "opendesk-nextcloud-management": {
+  "chart": "opendesk-nextcloud-management",
+  "version": "4.11.1",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-nextcloud/opendesk-nextcloud-management",
+  "timeout": 1200,
+  "needs": [],
+  "waitForJobs": true,
+  "dependsOn": [
+   "intercom-service",
+   "opendesk-keycloak-bootstrap",
+   "opendesk-setup-users",
+   "ums"
+  ]
+ },
+ "opendesk-nextcloud-notifypush": {
+  "chart": "opendesk-nextcloud-notifypush",
+  "version": "4.11.1",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-nextcloud/opendesk-nextcloud-notifypush",
+  "timeout": 300,
+  "needs": [
+   "opendesk-nextcloud"
+  ],
+  "waitForJobs": false,
+  "dependsOn": [
+   "intercom-service",
+   "opendesk-keycloak-bootstrap",
+   "opendesk-nextcloud",
+   "opendesk-setup-users",
+   "ums"
+  ]
+ },
+ "opendesk-secrets": {
+  "chart": "opendesk-secrets",
+  "version": "1.0.3",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-secrets/opendesk-secrets",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": true,
+  "dependsOn": []
+ },
+ "opendesk-static-files": {
+  "chart": "opendesk-static-files",
+  "version": "4.2.3",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-static-files/opendesk-static-files",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets"
+  ]
+ },
+ "opendesk-trust": {
+  "chart": "opendesk-trust",
+  "version": "4.0.5",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-certificates/opendesk-trust",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": true,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets"
+  ]
+ },
+ "postgresql": {
+  "chart": "postgresql",
+  "version": "2.1.6",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-postgresql/postgresql",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets"
+  ]
+ },
+ "redis": {
+  "chart": "redis",
+  "version": "23.1.2",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/external/charts/bitnami-charts/redis",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets"
+  ]
+ },
+ "seaweedfs": {
+  "chart": "seaweedfs",
+  "version": "4.22.0",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/community/charts-mirror/seaweedfs",
+  "timeout": 300,
+  "needs": [
+   "seaweedfs-config"
+  ],
+  "waitForJobs": false,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets",
+   "seaweedfs-config"
+  ]
+ },
+ "seaweedfs-config": {
+  "chart": "opendesk-seaweedfs-config",
+  "version": "2.2.2",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/platform-development/charts/opendesk-seaweedfs-config/opendesk-seaweedfs-config",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "opendesk-migrations-pre",
+   "opendesk-secrets"
+  ]
+ },
+ "ums": {
+  "chart": "nubus",
+  "version": "1.23.0",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/supplier/univention/charts-mirror/nubus",
+  "timeout": 300,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "memcached",
+   "opendesk-static-files",
+   "opendesk-trust",
+   "postgresql",
+   "redis",
+   "seaweedfs",
+   "seaweedfs-config"
+  ]
+ },
+ "xwiki": {
+  "chart": "xwiki",
+  "version": "1.7.2",
+  "url": "oci://registry.opencode.de/bmi/opendesk/components/supplier/xwiki/charts-mirror/xwiki",
+  "timeout": 1200,
+  "needs": [],
+  "waitForJobs": false,
+  "dependsOn": [
+   "intercom-service",
+   "opendesk-keycloak-bootstrap",
+   "opendesk-setup-users",
+   "ums"
+  ]
+ }
+}

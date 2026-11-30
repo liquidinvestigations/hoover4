@@ -1,0 +1,455 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: hoover-singletons
+    hoover.dev/part: hoover-singletons
+  name: hoover-singletons
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hoover-singletons
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 16m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 0m
+        hoover.dev/cpu-start-peak: 294m
+        hoover.dev/memory-peak: 593Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: hoover-singletons
+        hoover.dev/part: hoover-singletons
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - /opt/pysetup/.venv/bin/python3
+        - main.py
+        - worker
+        env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLAMAV_ENABLED
+          value: 'true'
+        - name: CLAMAV_URL
+          value: http://hoover4-clamav:8000
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: EMBEDDINGS_URL
+          value: ''
+        - name: GPU_CIRCUIT_BREAK_SECONDS
+          value: '60'
+        - name: GPU_CONNECT_TIMEOUT_MS
+          value: '2000'
+        - name: HOOVER4_AGENT_QUEUE_WAIT_SECONDS
+          value: '5400'
+        - name: HOOVER4_AGENT_TOOL_CONCURRENCY
+          value: '16'
+        - name: HOOVER4_BOARD_REASON_REQUEST_SECONDS
+          value: '600'
+        - name: HOOVER4_CHAT_CONTROL_DIR
+          value: ''
+        - name: HOOVER4_CHAT_LOW_LATENCY_CONCURRENCY
+          value: '4'
+        - name: HOOVER4_CHAT_MODEL_CONCURRENCY
+          value: '3'
+        - name: HOOVER4_CLAMAV_CONCURRENCY
+          value: '4'
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_COMMON_CONCURRENCY
+          value: '1'
+        - name: HOOVER4_COMMON_MAX_CACHED_WORKFLOWS
+          value: '100'
+        - name: HOOVER4_COMMON_WORKERS
+          value: '6'
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_EMBED_CONCURRENCY
+          value: ''
+        - name: HOOVER4_INDEXING_CONCURRENCY
+          value: '1'
+        - name: HOOVER4_INDEXING_WORKERS
+          value: '1'
+        - name: HOOVER4_INTERNET_TOOLS_ENABLED
+          value: 'false'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOOVER4_NLP_CONCURRENCY
+          value: ''
+        - name: HOOVER4_OCR_CONCURRENCY
+          value: ''
+        - name: HOOVER4_OCR_PDF_CONCURRENCY
+          value: '1'
+        - name: HOOVER4_OPERATION_CAPS
+          value: add_dataset=2,rescan_dataset=2,compute_plans=2,execute_plans=2,purge_dataset=2,delete_dataset=2,rerun_ocr=2,reindex_collection=2,refresh_document_locations=2,retry_failed_files=2,ensure_collection=2,drop_collection_database=2,export_collection=2,import_collection=2,purge_unattributed_entities=2,backfill_vectors=2,ingest_upload=2,update_dataset=2,update_collection=2,update_ocr=2,update_ner=2,update_vectors=2,update_main=2
+        - name: HOOVER4_PROCESSING_UPDATES_AUTOMATIC
+          value: 'true'
+        - name: HOOVER4_QPDF_MEM_LIMIT_BYTES
+          value: '4294967296'
+        - name: HOOVER4_SEARCH_TIMEOUT_SECONDS
+          value: ''
+        - name: HOOVER4_TEMPORAL_READY_RS
+          value: /mirror/website-backend-src/temporal_ready.rs
+        - name: HOOVER4_TIKA_CONCURRENCY
+          value: '2'
+        - name: HOOVER4_TITLE_REQUEST_TIMEOUT_SECONDS
+          value: '120'
+        - name: HOOVER4_UPLOAD_ABANDON_HOURS
+          value: '24'
+        - name: HOOVER4_UPLOAD_CHUNK_BYTES
+          value: '786432'
+        - name: HOOVER4_UPLOAD_MAX_BATCH_BYTES
+          value: '10737418240'
+        - name: HOOVER4_UPLOAD_MAX_BATCH_FILES
+          value: '10000'
+        - name: HOOVER4_UPLOAD_MAX_FILE_BYTES
+          value: '10737418240'
+        - name: HOOVER4_WORKER_GRACEFUL_SHUTDOWN_SECONDS
+          value: '60'
+        - name: INTERNAL_SEARCH_AGENT_URL
+          value: http://hoover4-internal-search-agent:8000
+        - name: LLM_API_KEY_FILE
+          value: /run/secrets/llm_api_key
+        - name: LLM_BASE_URL
+          value: ''
+        - name: LLM_MODEL
+          value: ''
+        - name: LLM_PROVIDER_NAME
+          value: ''
+        - name: LLM_REQUEST_TIMEOUT_SECONDS
+          value: '3600'
+        - name: LLM_SEND_TEMPERATURE
+          value: 'false'
+        - name: LLM_VISION_MODELS
+          value: ''
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_MEM_LIMIT_BYTES
+          value: '34359738368'
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: NER_URL
+          value: ''
+        - name: OCR_EASYOCR_URL
+          value: ''
+        - name: OCR_PDF_URL
+          value: http://hoover4-ocr-pdf:8000/ocr-pdf
+        - name: OCR_TESSERACT_URL
+          value: http://hoover4-tesseract-cpu:8000/ocr
+        - name: PATH
+          value: /opt/pysetup/.venv/bin:/usr/local/bin:/usr/bin:/bin
+        - name: PDF_OCR_PROVIDER
+          value: tesseract
+        - name: REGEX_SCANNER_URL
+          value: http://hoover4-regex-entity-scanner:19705
+        - name: RERANK_URL
+          value: ''
+        - name: RESEARCH_AGENT_URL
+          value: http://hoover4-full-research-agent:8000
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        - name: HOOVER4_WORKERS
+          value: index-planner,email-graph,chat
+        image: {{ .Values.image.registry }}/hoover/hoover-processing:22faf293631f44bb
+        imagePullPolicy: IfNotPresent
+        name: hoover-singletons
+        resources:
+          limits:
+            cpu: '2'
+            memory: 3Gi
+          requests:
+            cpu: 80m
+            memory: 16Mi
+        volumeMounts:
+        - mountPath: /root/.EasyOCR
+          name: cache-easyocr-models-cache
+        - mountPath: /run/secrets/llm_api_key
+          name: secret-gpu-token
+          readOnly: true
+          subPath: value
+        - mountPath: /mirror/website-backend-src
+          name: mirror
+          readOnly: true
+        - mountPath: /data/testdata
+          name: data-testdata
+          readOnly: true
+        - mountPath: /data/uploads
+          name: data-uploads
+        - mountPath: /tmp/hoover4
+          name: worker-temp-files
+        workingDir: /app
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - /opt/pysetup/.venv/bin/python3
+        - main.py
+        - migrate
+        env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLAMAV_ENABLED
+          value: 'true'
+        - name: CLAMAV_URL
+          value: http://hoover4-clamav:8000
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: EMBEDDINGS_URL
+          value: ''
+        - name: GPU_CIRCUIT_BREAK_SECONDS
+          value: '60'
+        - name: GPU_CONNECT_TIMEOUT_MS
+          value: '2000'
+        - name: HOOVER4_AGENT_QUEUE_WAIT_SECONDS
+          value: '5400'
+        - name: HOOVER4_AGENT_TOOL_CONCURRENCY
+          value: '16'
+        - name: HOOVER4_BOARD_REASON_REQUEST_SECONDS
+          value: '600'
+        - name: HOOVER4_CHAT_CONTROL_DIR
+          value: ''
+        - name: HOOVER4_CHAT_LOW_LATENCY_CONCURRENCY
+          value: '4'
+        - name: HOOVER4_CHAT_MODEL_CONCURRENCY
+          value: '3'
+        - name: HOOVER4_CLAMAV_CONCURRENCY
+          value: '4'
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_COMMON_CONCURRENCY
+          value: '1'
+        - name: HOOVER4_COMMON_MAX_CACHED_WORKFLOWS
+          value: '100'
+        - name: HOOVER4_COMMON_WORKERS
+          value: '6'
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_EMBED_CONCURRENCY
+          value: ''
+        - name: HOOVER4_INDEXING_CONCURRENCY
+          value: '1'
+        - name: HOOVER4_INDEXING_WORKERS
+          value: '1'
+        - name: HOOVER4_INTERNET_TOOLS_ENABLED
+          value: 'false'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOOVER4_NLP_CONCURRENCY
+          value: ''
+        - name: HOOVER4_OCR_CONCURRENCY
+          value: ''
+        - name: HOOVER4_OCR_PDF_CONCURRENCY
+          value: '1'
+        - name: HOOVER4_OPERATION_CAPS
+          value: add_dataset=2,rescan_dataset=2,compute_plans=2,execute_plans=2,purge_dataset=2,delete_dataset=2,rerun_ocr=2,reindex_collection=2,refresh_document_locations=2,retry_failed_files=2,ensure_collection=2,drop_collection_database=2,export_collection=2,import_collection=2,purge_unattributed_entities=2,backfill_vectors=2,ingest_upload=2,update_dataset=2,update_collection=2,update_ocr=2,update_ner=2,update_vectors=2,update_main=2
+        - name: HOOVER4_PROCESSING_UPDATES_AUTOMATIC
+          value: 'true'
+        - name: HOOVER4_QPDF_MEM_LIMIT_BYTES
+          value: '4294967296'
+        - name: HOOVER4_SEARCH_TIMEOUT_SECONDS
+          value: ''
+        - name: HOOVER4_TEMPORAL_READY_RS
+          value: /mirror/website-backend-src/temporal_ready.rs
+        - name: HOOVER4_TIKA_CONCURRENCY
+          value: '2'
+        - name: HOOVER4_TITLE_REQUEST_TIMEOUT_SECONDS
+          value: '120'
+        - name: HOOVER4_UPLOAD_ABANDON_HOURS
+          value: '24'
+        - name: HOOVER4_UPLOAD_CHUNK_BYTES
+          value: '786432'
+        - name: HOOVER4_UPLOAD_MAX_BATCH_BYTES
+          value: '10737418240'
+        - name: HOOVER4_UPLOAD_MAX_BATCH_FILES
+          value: '10000'
+        - name: HOOVER4_UPLOAD_MAX_FILE_BYTES
+          value: '10737418240'
+        - name: HOOVER4_WORKER_GRACEFUL_SHUTDOWN_SECONDS
+          value: '60'
+        - name: INTERNAL_SEARCH_AGENT_URL
+          value: http://hoover4-internal-search-agent:8000
+        - name: LLM_API_KEY_FILE
+          value: /run/secrets/llm_api_key
+        - name: LLM_BASE_URL
+          value: ''
+        - name: LLM_MODEL
+          value: ''
+        - name: LLM_PROVIDER_NAME
+          value: ''
+        - name: LLM_REQUEST_TIMEOUT_SECONDS
+          value: '3600'
+        - name: LLM_SEND_TEMPERATURE
+          value: 'false'
+        - name: LLM_VISION_MODELS
+          value: ''
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_MEM_LIMIT_BYTES
+          value: '34359738368'
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: NER_URL
+          value: ''
+        - name: OCR_EASYOCR_URL
+          value: ''
+        - name: OCR_PDF_URL
+          value: http://hoover4-ocr-pdf:8000/ocr-pdf
+        - name: OCR_TESSERACT_URL
+          value: http://hoover4-tesseract-cpu:8000/ocr
+        - name: PATH
+          value: /opt/pysetup/.venv/bin:/usr/local/bin:/usr/bin:/bin
+        - name: PDF_OCR_PROVIDER
+          value: tesseract
+        - name: REGEX_SCANNER_URL
+          value: http://hoover4-regex-entity-scanner:19705
+        - name: RERANK_URL
+          value: ''
+        - name: RESEARCH_AGENT_URL
+          value: http://hoover4-full-research-agent:8000
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-processing:22faf293631f44bb
+        imagePullPolicy: IfNotPresent
+        name: migrate
+        resources:
+          limits:
+            memory: 1Gi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        volumeMounts:
+        - mountPath: /root/.EasyOCR
+          name: cache-easyocr-models-cache
+        - mountPath: /run/secrets/llm_api_key
+          name: secret-gpu-token
+          readOnly: true
+          subPath: value
+        - mountPath: /mirror/website-backend-src
+          name: mirror
+          readOnly: true
+        - mountPath: /data/testdata
+          name: data-testdata
+          readOnly: true
+        - mountPath: /data/uploads
+          name: data-uploads
+        workingDir: /app
+      {{- with .Values.runtimeClass.untrusted }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: 90
+      volumes:
+      - emptyDir: {}
+        name: cache-easyocr-models-cache
+      - name: secret-gpu-token
+        secret:
+          items:
+          - key: gpu-token
+            path: value
+          secretName: hoover-runtime
+      - configMap:
+          name: mirror
+        name: mirror
+      - name: data-testdata
+        persistentVolumeClaim:
+          claimName: hoover-dataset-testdata
+          readOnly: true
+      - name: data-uploads
+        persistentVolumeClaim:
+          claimName: hoover-dataset-uploads
+          readOnly: false
+      - emptyDir: {}
+        name: worker-temp-files

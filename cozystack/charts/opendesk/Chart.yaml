@@ -1,0 +1,6 @@
+apiVersion: v2
+name: opendesk
+version: 0.1.8
+appVersion: 1.19.1
+description: 'openDesk of one zone: Nubus, Nextcloud, Collabora, XWiki and Jitsi as
+  Flux HelmReleases.'

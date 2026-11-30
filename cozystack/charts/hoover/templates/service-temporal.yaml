@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal
+spec:
+  ports:
+  - name: p7233
+    port: 7233
+    targetPort: 7233
+  - name: p7243
+    port: 7243
+    targetPort: 7243
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: temporal

@@ -1,0 +1,162 @@
+{
+  "type": "object",
+  "properties": {
+    "storageId": {
+      "type": "string",
+      "default": ""
+    },
+    "host": {
+      "type": "string",
+      "default": ""
+    },
+    "image": {
+      "type": "object",
+      "properties": {
+        "registry": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "storageClass": {
+      "type": "string",
+      "default": "local"
+    },
+    "datasetStorageClass": {
+      "type": "string",
+      "default": "replicated"
+    },
+    "runtimeClass": {
+      "type": "object",
+      "properties": {
+        "untrusted": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "className": {
+          "type": "string",
+          "default": ""
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      }
+    },
+    "oidc": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "default": ""
+        },
+        "egressCidr": {
+          "type": "string",
+          "default": ""
+        },
+        "realm": {
+          "type": "string",
+          "default": "opendesk"
+        },
+        "clientId": {
+          "type": "string",
+          "default": "opendesk-hoover"
+        },
+        "userIdClaim": {
+          "type": "string",
+          "default": "opendesk_username"
+        },
+        "allowedGroups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "clientSecretRef": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "default": "hoover-oidc-client"
+            },
+            "key": {
+              "type": "string",
+              "default": "client-secret"
+            }
+          }
+        },
+        "siteKeycloakClient": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false
+            },
+            "realmRef": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "default": "ClusterKeycloakRealm"
+                },
+                "name": {
+                  "type": "string",
+                  "default": ""
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "gpu": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "datasets": {
+      "type": "object",
+      "properties": {
+        "testdata": {
+          "type": "object",
+          "properties": {
+            "readOnly": {
+              "type": "boolean",
+              "default": true
+            },
+            "size": {
+              "type": "string",
+              "default": "10Gi"
+            }
+          }
+        },
+        "uploads": {
+          "type": "object",
+          "properties": {
+            "readOnly": {
+              "type": "boolean",
+              "default": false
+            },
+            "size": {
+              "type": "string",
+              "default": "10Gi"
+            }
+          }
+        }
+      }
+    }
+  }
+}

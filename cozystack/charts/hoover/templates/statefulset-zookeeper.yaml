@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: zookeeper
+    hoover.dev/part: zookeeper
+  name: zookeeper
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zookeeper
+  serviceName: zookeeper
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 1m
+      labels:
+        app.kubernetes.io/name: zookeeper
+        hoover.dev/part: zookeeper
+        hoover.dev/store: zookeeper
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env: []
+        image: docker.io/library/zookeeper:3.9
+        imagePullPolicy: IfNotPresent
+        name: zookeeper
+        ports:
+        - containerPort: 2181
+          name: p2181
+        resources:
+          limits:
+            memory: 6000Mi
+          requests:
+            cpu: 51m
+            memory: 128Mi
+        volumeMounts: []
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30

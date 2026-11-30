@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-cassandra
+spec:
+  ports:
+  - name: p9042
+    port: 9042
+    targetPort: 9042
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: temporal-cassandra

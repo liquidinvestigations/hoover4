@@ -1,0 +1,136 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: hoover4-mcp-todo
+    hoover.dev/part: hoover4-mcp-todo
+  name: hoover4-mcp-todo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hoover4-mcp-todo
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 79m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 1m
+        hoover.dev/cpu-start-peak: 209m
+        hoover.dev/memory-peak: 79Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: hoover4-mcp-todo
+        hoover.dev/part: hoover4-mcp-todo
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOST
+          value: 0.0.0.0
+        - name: LOG_LEVEL
+          value: INFO
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: MCP_SHARED_SECRET_FILE
+          value: /run/secrets/mcp_shared_secret
+        - name: PORT
+          value: '8088'
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: SERVER_NAME
+          value: hoover4_todo
+        - name: TEMPORAL_ADDRESS
+          value: temporal:7233
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-mcp-todo:fc56d3766efc49cb
+        imagePullPolicy: IfNotPresent
+        name: hoover4-mcp-todo
+        ports:
+        - containerPort: 8088
+          name: p8088
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: 8088
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 111m
+            memory: 96Mi
+        volumeMounts:
+        - mountPath: /run/secrets/mcp_shared_secret
+          name: secret-mcp-shared-secret
+          readOnly: true
+          subPath: value
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: secret-mcp-shared-secret
+        secret:
+          items:
+          - key: mcp-shared-secret
+            path: value
+          secretName: hoover-runtime

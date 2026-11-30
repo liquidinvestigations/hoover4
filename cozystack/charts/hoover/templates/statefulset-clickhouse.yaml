@@ -1,0 +1,120 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: clickhouse
+    hoover.dev/part: clickhouse
+  name: clickhouse
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: clickhouse
+  serviceName: clickhouse
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 1m
+      labels:
+        app.kubernetes.io/name: clickhouse
+        hoover.dev/part: clickhouse
+        hoover.dev/store: clickhouse
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: CLICKHOUSE_DB
+          value: hoover4
+        - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+          value: '1'
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        image: docker.io/clickhouse/clickhouse-server:25.8
+        imagePullPolicy: IfNotPresent
+        name: clickhouse
+        ports:
+        - containerPort: 8123
+          name: p8123
+        - containerPort: 9000
+          name: p9000
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /ping
+            port: 8123
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            memory: 19000Mi
+          requests:
+            cpu: 51m
+            memory: 640Mi
+        securityContext:
+          capabilities:
+            add:
+            - IPC_LOCK
+            - NET_ADMIN
+            - SYS_NICE
+        volumeMounts:
+        - mountPath: /var/lib/clickhouse
+          name: clickhouse-data
+        - mountPath: /var/lib/clickhouse/backups
+          name: ops-backups
+        - mountPath: /etc/clickhouse-server/config.d/clickhouse-server-config-override.xml
+          name: clickhouse-config
+          readOnly: true
+          subPath: config-override.xml
+        - mountPath: /etc/clickhouse-server/users.d/clickhouse-users-override.xml
+          name: clickhouse-config
+          readOnly: true
+          subPath: users-override.xml
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - sh
+        - -ec
+        - chown 101:101 /d
+        image: docker.io/clickhouse/clickhouse-server:25.8
+        name: owner
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /d
+          name: clickhouse-data
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: clickhouse-data
+        persistentVolumeClaim:
+          claimName: clickhouse-data
+      - name: ops-backups
+        persistentVolumeClaim:
+          claimName: ops-backups
+      - configMap:
+          name: clickhouse-config
+        name: clickhouse-config

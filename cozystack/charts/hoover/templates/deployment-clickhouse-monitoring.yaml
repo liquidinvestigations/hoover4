@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: clickhouse-monitoring
+    hoover.dev/part: clickhouse-monitoring
+  name: clickhouse-monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: clickhouse-monitoring
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 1m
+      labels:
+        app.kubernetes.io/name: clickhouse-monitoring
+        hoover.dev/part: clickhouse-monitoring
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: CLICKHOUSE_HOST
+          value: http://clickhouse:8123
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        image: ghcr.io/duyet/clickhouse-monitoring:2cc8058
+        imagePullPolicy: IfNotPresent
+        name: clickhouse-monitoring
+        ports:
+        - containerPort: 3000
+          name: p3000
+        resources:
+          limits:
+            memory: 6000Mi
+          requests:
+            cpu: 51m
+            memory: 128Mi
+        volumeMounts:
+        - mountPath: /var/lib/clickhouse-monitoring
+          name: clickhouse-monitoring
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: clickhouse-monitoring
+        persistentVolumeClaim:
+          claimName: clickhouse-monitoring

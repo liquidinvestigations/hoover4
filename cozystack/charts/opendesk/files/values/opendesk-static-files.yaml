@@ -1,0 +1,5 @@
+global:
+  domain: {{ $.zone.domain }}
+ingress:
+  host: static.{{ $.zone.domain }}
+  ingressClassName: {{ $.zone.ingressClass }}

@@ -1,0 +1,39 @@
+configuration:
+  cache:
+    auth:
+      password:
+        value: {{ derivePassword 1 "long" $.zone.master "redis" "password" | sha1sum }}
+  collabora:
+    callbackUrl: http://opendesk-nextcloud-aio.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+    internalWopiUrl: http://collabora.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}:9980
+  database:
+    auth:
+      password:
+        value: {{ derivePassword 1 "long" $.zone.master "postgres" "nextcloud_user" | sha1sum }}
+  ldap:
+    password:
+      value: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_nextcloud" | sha1sum }}
+  objectstore:
+    auth:
+      secretKey:
+        value: {{ derivePassword 1 "long" $.zone.master "minio" "nextcloud_user" | sha1sum }}
+    host: objectstorage.{{ $.zone.domain }}
+  opendeskIntegration:
+    centralNavigation:
+      password:
+        value: {{ derivePassword 1 "long" $.zone.master "centralnavigation" "api_key" | sha1sum }}
+  serverinfo:
+    token:
+      value: {{ derivePassword 1 "long" $.zone.master "nextcloud" "metricsToken" | sha1sum }}
+  smtp:
+    auth:
+      username:
+        value: opendesk-system@{{ $.zone.domain }}
+    host: postfix.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+    mailDomain: {{ $.zone.domain }}
+  trustedDomains: opendesk-nextcloud-aio.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+global:
+  domain: {{ $.zone.domain }}
+theme:
+  urls:
+    main: portal.{{ $.zone.domain }}

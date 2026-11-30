@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-browser-stores
+spec:
+  egress:
+  - ports:
+    - port: 8123
+    to:
+    - podSelector:
+        matchLabels:
+          hoover.dev/store: clickhouse
+  - ports:
+    - port: 3900
+    to:
+    - podSelector:
+        matchLabels:
+          hoover.dev/store: garage
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hoover4-mcp-browser
+  policyTypes:
+  - Egress

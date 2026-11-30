@@ -1,0 +1,41 @@
+config:
+  custom:
+    clients:
+      opendesk-hoover:
+        attributes:
+          frontchannel.logout.url: https://hoover.{{ $.zone.domain }}/oauth2/sign_out
+          post.logout.redirect.uris: https://hoover.{{ $.zone.domain }}/*##https://portal.{{ $.zone.domain }}/*
+        redirectUris:
+        - https://hoover.{{ $.zone.domain }}/oauth2/callback
+  keycloak:
+    admin:
+      values:
+        password: {{ derivePassword 1 "long" $.zone.master "keycloak" "adminPassword" | sha1sum }}
+    intraCluster:
+      internalBaseUrl: http://ums-keycloak.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}:8080
+  opendesk:
+    clients:
+      opendesk-intercom:
+        attributes:
+          backchannel.logout.url: https://ics.{{ $.zone.domain }}/backchannel-logout
+        redirectUris:
+        - https://ics.{{ $.zone.domain }}/callback
+      opendesk-jitsi:
+        redirectUris:
+        - https://meet.{{ $.zone.domain }}/*
+      opendesk-nextcloud:
+        attributes:
+          backchannel.logout.url: https://files.{{ $.zone.domain }}/apps/user_oidc/backchannel-logout/opendesk
+          post.logout.redirect.uris: https://files.{{ $.zone.domain }}/*##https://portal.{{ $.zone.domain }}/*
+        redirectUris:
+        - https://files.{{ $.zone.domain }}/*
+        - https://portal.{{ $.zone.domain }}/*
+      opendesk-xwiki:
+        attributes:
+          backchannel.logout.url: https://wiki.{{ $.zone.domain }}/oidc/authenticator/backchannel_logout
+          post.logout.redirect.uris: https://wiki.{{ $.zone.domain }}/*##https://portal.{{ $.zone.domain }}/*
+        redirectUris:
+        - https://wiki.{{ $.zone.domain }}/*
+        - https://portal.{{ $.zone.domain }}/*
+global:
+  domain: {{ $.zone.domain }}

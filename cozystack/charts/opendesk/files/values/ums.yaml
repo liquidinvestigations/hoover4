@@ -1,0 +1,189 @@
+extraSecrets:
+- name: ums-opendesk-guardian-client-secret
+  stringData:
+    managementApiClientSecret: {{ derivePassword 1 "long" $.zone.master "keycloak" "guardian_client_secret" | sha1sum }}
+- name: ums-keycloak-postgresql-opendesk-credentials
+  stringData:
+    keycloakDatabasePassword: {{ derivePassword 1 "long" $.zone.master "postgres" "keycloak_user" | sha1sum }}
+- name: ums-guardian-postgresql-opendesk-credentials
+  stringData:
+    guardianDatabasePassword: {{ derivePassword 1 "long" $.zone.master "postgres" "guardianmanagementapi_user" | sha1sum }}
+- name: ums-keycloak-extensions-postgresql-opendesk-credentials
+  stringData:
+    umcKeycloakExtensionsDatabasePassword: {{ derivePassword 1 "long" $.zone.master "postgres" "keycloak_extensions_user" | sha1sum }}
+- name: ums-keycloak-extensions-smtp-opendesk-credentials
+  stringData:
+    umcKeycloakExtensionsSmtpPassword: {{ derivePassword 1 "long" $.zone.master "postfix" "opendesk-system" | sha1sum }}
+- name: ums-keycloak-bootstrap-ldap-opendesk-credentials
+  stringData:
+    password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_keycloak" | sha1sum }}
+global:
+  domain: {{ $.zone.domain }}
+  ingressClass: {{ $.zone.ingressClass }}
+  ldap:
+    auth:
+      cnAdmin:
+        password: {{ derivePassword 1 "long" $.zone.master "cn=admin" "ldap" | sha1sum }}
+    domainName: {{ $.zone.domain }}
+  secrets:
+    masterPassword: {{ $.zone.master }}
+nubusKeycloakBootstrap:
+  oidc:
+    rp:
+      umcServer:
+        password: {{ derivePassword 1 "long" $.zone.master "nubus" "portal_client_secret" | sha1sum }}
+nubusKeycloakExtensions:
+  handler:
+    appConfig:
+      mailFrom: no-reply@{{ $.zone.domain }}
+  smtp:
+    auth:
+      password: {{ derivePassword 1 "long" $.zone.master "postfix" "opendesk-system" | sha1sum }}
+      username: opendesk-system@{{ $.zone.domain }}
+    connection:
+      host: postfix.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+nubusLdapServer:
+  ldapServer:
+    auth:
+      password: {{ derivePassword 1 "long" $.zone.master "cn=admin" "ldap" | sha1sum }}
+  persistence:
+    volumes:
+      sharedData:
+        storageClass: {{ $.zone.storageClass }}
+      sharedRun:
+        storageClass: {{ $.zone.storageClass }}
+nubusPortalConsumer:
+  objectStorage:
+    auth:
+      secretAccessKey: {{ derivePassword 1 "long" $.zone.master "minio" "ums_user" | sha1sum }}
+    endpoint: https://objectstorage.{{ $.zone.domain }}
+  persistence:
+    groupMembershipCache:
+      storageClass: {{ $.zone.storageClass }}
+  portalConsumer:
+    assetsBaseUrl: https://portal.{{ $.zone.domain }}/univention/portal
+  provisioningApi:
+    auth:
+      password: {{ derivePassword 1 "long" $.zone.master "portal-consumer" "provisioning-api" | sha1sum }}
+nubusPortalServer:
+  objectStorage:
+    auth:
+      secretAccessKey: {{ derivePassword 1 "long" $.zone.master "minio" "ums_user" | sha1sum }}
+    endpoint: https://objectstorage.{{ $.zone.domain }}
+  portalServer:
+    centralNavigation:
+      auth:
+        sharedSecret: {{ derivePassword 1 "long" $.zone.master "centralnavigation" "api_key" | sha1sum }}
+    newsfeed:
+      feedUrl:
+        de_DE: https://ics.{{ $.zone.domain }}/wiki/bin/get/Blog/BlogRss?xpage=plain&blog=openDesk.Newsfeed.WebHome
+        en_US: https://ics.{{ $.zone.domain }}/wiki/bin/get/Blog/BlogRss?xpage=plain&blog=openDesk.Newsfeed.WebHome
+      homeUrl:
+        de_DE: https://wiki.{{ $.zone.domain }}/bin/view/openDesk/Newsfeed/
+        en_US: https://wiki.{{ $.zone.domain }}/bin/view/openDesk/Newsfeed/
+      icsSilentLoginUrl: https://ics.{{ $.zone.domain }}/silent
+    objectStorageEndpoint: https://objectstorage.{{ $.zone.domain }}
+nubusProvisioning:
+  api:
+    auth:
+      admin:
+        password: {{ derivePassword 1 "long" $.zone.master "api" "admin_api" | sha1sum }}
+      eventsUdm:
+        password: {{ derivePassword 1 "long" $.zone.master "udmproducer" "events_api" | sha1sum }}
+      prefill:
+        password: {{ derivePassword 1 "long" $.zone.master "prefill" "prefill_service" | sha1sum }}
+    nats:
+      auth:
+        password: {{ printf "n%s" (derivePassword 1 "long" $.zone.master "api" "nats" | sha1sum) }}
+  dispatcher:
+    nats:
+      auth:
+        password: {{ printf "n%s" (derivePassword 1 "long" $.zone.master "dispatcher" "nats" | sha1sum) }}
+  nats:
+    config:
+      createUsers:
+        adminUser:
+          auth:
+            password: {{ printf "n%s" (derivePassword 1 "long" $.zone.master "admin" "nats" | sha1sum) }}
+    persistence:
+      storageClassName: {{ $.zone.storageClass }}
+  prefill:
+    nats:
+      auth:
+        password: {{ printf "n%s" (derivePassword 1 "long" $.zone.master "prefill" "nats" | sha1sum) }}
+  udmTransformer:
+    nats:
+      auth:
+        password: {{ printf "n%s" (derivePassword 1 "long" $.zone.master "udmTransformer" "nats" | sha1sum) }}
+nubusSelfServiceConsumer:
+  provisioningApi:
+    auth:
+      password: {{ derivePassword 1 "long" $.zone.master "selfservice-consumer" "provisioning-api" | sha1sum }}
+nubusStackDataUms:
+  nubusPortalConsumer:
+    objectStorage:
+      endpoint: https://objectstorage.{{ $.zone.domain }}
+  nubusPortalServer:
+    objectStorage:
+      endpoint: https://objectstorage.{{ $.zone.domain }}
+  stackDataContext:
+    externalMailDomain: {{ $.zone.domain }}
+    ldapSamlSpUrls: https://portal.{{ $.zone.domain }}/univention/saml/metadata
+    portalFqdn: portal.{{ $.zone.domain }}
+    smtpHost: postfix.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+    smtpUser: opendesk-system@{{ $.zone.domain }}
+  stackDataUms:
+    extraDataFiles:
+      90-hoover-portal.yaml: "---\naction: \"create_or_modify\"\nmodule: \"portals/entry\"\nposition: \"cn=entry,cn=portals,cn=univention,dc=swp-ldap,dc=internal\"\nproperties:\n  name: \"hoover\"\n  displayName:\n    en_US: \"Hoover\"\n    de_DE: \"Hoover\"\n  description:\n    en_US: \"Search documents in this zone.\"\n    de_DE: \"Dokumente in dieser Zone suchen.\"\n  link:\n    - - \"en_US\"\n      - \"https://hoover.{{ $.zone.domain }}\"\n  linkTarget: \"newwindow\"\n  activated: true\n  anonymous: false\n  allowedGroups:\n    - \"cn=Domain Users,cn=groups,dc=swp-ldap,dc=internal\"\n...\n---\naction: \"ensure_list_contains\"\nmodule: \"portals/category\"\nposition: \"cn=od.applications,cn=category,cn=portals,cn=univention,dc=swp-ldap,dc=internal\"\nproperties:\n  entries:\n    - \"cn=hoover,cn=entry,cn=portals,cn=univention,dc=swp-ldap,dc=internal\"\n...\n"
+  templateContext:
+    initialPasswordAdministrator: {{ $.zone.administrator }}
+    ldapSearchUsers:
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_dovecot" | sha1sum }}
+      username: ldapsearch_dovecot
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_keycloak" | sha1sum }}
+      username: ldapsearch_keycloak
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_nextcloud" | sha1sum }}
+      username: ldapsearch_nextcloud
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_openproject" | sha1sum }}
+      username: ldapsearch_openproject
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_ox" | sha1sum }}
+      username: ldapsearch_ox
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_postfix" | sha1sum }}
+      username: ldapsearch_postfix
+    - lastname: LDAP-Search-User
+      password: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_xwiki" | sha1sum }}
+      username: ldapsearch_xwiki
+    oxSystemUserPassword: {{ derivePassword 1 "long" $.zone.master "nubus" "ldapsearch_ox" | sha1sum }}
+    portalFileshareLinkBase: https://files.{{ $.zone.domain }}
+    portalGroupwareLinkBase: https://webmail.{{ $.zone.domain }}
+    portalManagementKnowledgeLinkBase: https://wiki.{{ $.zone.domain }}
+    portalManagementProjectLinkBase: https://projects.{{ $.zone.domain }}
+    portalNotesLinkBase: https://notes.{{ $.zone.domain }}
+    portalOxLinkBase: https://webmail.{{ $.zone.domain }}
+    portalRealtimeCollaborationAdminLinkBase: https://element-admin.{{ $.zone.domain }}
+    portalRealtimeCollaborationLinkBase: https://chat.{{ $.zone.domain }}
+    portalRealtimeVideoconferenceLinkBase: https://meet.{{ $.zone.domain }}
+    portalWhiteboardLinkBase: https://whiteboard.{{ $.zone.domain }}
+nubusUdmListener:
+  nats:
+    auth:
+      password: {{ printf "n%s" (derivePassword 1 "long" $.zone.master "udmListener" "nats" | sha1sum) }}
+  persistence:
+    storageClass: {{ $.zone.storageClass }}
+nubusUmcServer:
+  postgresql:
+    authSession:
+      auth:
+        password: {{ derivePassword 1 "long" $.zone.master "postgres" "authsession_user" | sha1sum }}
+    selfservice:
+      auth:
+        password: {{ derivePassword 1 "long" $.zone.master "postgres" "selfservice_user" | sha1sum }}
+  smtp:
+    auth:
+      password: {{ derivePassword 1 "long" $.zone.master "postfix" "opendesk-system" | sha1sum }}

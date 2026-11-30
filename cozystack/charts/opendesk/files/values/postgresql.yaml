@@ -1,0 +1,42 @@
+job:
+  users:
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "keycloak_user" | sha1sum }}
+    username: keycloak_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "keycloak_extensions_user" | sha1sum }}
+    username: keycloak_extensions_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "matrix_mas_user" | sha1sum }}
+    username: matrix_authentication_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "nextcloud_user" | sha1sum }}
+    username: nextcloud_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "notes_user" | sha1sum }}
+    username: notes_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "openproject_user" | sha1sum }}
+    username: openproject_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "oxconnector_user" | sha1sum }}
+    username: oxconnector_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "matrix_user" | sha1sum }}
+    username: matrix_user
+  - connectionLimit: 10
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "authsession_user" | sha1sum }}
+    username: authsession_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "guardianmanagementapi_user" | sha1sum }}
+    username: guardianmanagementapi_user
+  - connectionLimit: 10
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "selfservice_user" | sha1sum }}
+    username: selfservice_user
+  - connectionLimit: 100
+    password: {{ derivePassword 1 "long" $.zone.master "postgres" "xwiki_user" | sha1sum }}
+    username: xwiki_user
+persistence:
+  storageClass: {{ $.zone.storageClass }}
+postgres:
+  password: {{ derivePassword 1 "long" $.zone.master "postgres" "postgres_user" | sha1sum }}

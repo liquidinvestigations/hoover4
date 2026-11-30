@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-internet-local
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - to:
+    - podSelector:
+        matchExpressions:
+        - key: hoover.dev/store
+          operator: DoesNotExist
+  podSelector:
+    matchLabels:
+      hoover.dev/egress: internet
+  policyTypes:
+  - Egress

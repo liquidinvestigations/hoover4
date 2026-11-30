@@ -1,0 +1,152 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: hoover4-ocr-pdf
+    hoover.dev/part: hoover4-ocr-pdf
+  name: hoover4-ocr-pdf
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hoover4-ocr-pdf
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 22m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 1m
+        hoover.dev/cpu-start-peak: 80m
+        hoover.dev/memory-peak: 166Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: hoover4-ocr-pdf
+        hoover.dev/part: hoover4-ocr-pdf
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_CONFIG_FINGERPRINT
+          value: 871de0efda5b4701
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOST
+          value: 0.0.0.0
+        - name: LLM_API_KEY_FILE
+          value: /run/secrets/llm_api_key
+        - name: LOG_LEVEL
+          value: INFO
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: OCR_EASYOCR_URL
+          value: ''
+        - name: OCR_PDF_CONCURRENCY
+          value: '1'
+        - name: OCR_PDF_DPI
+          value: '200'
+        - name: OCR_PDF_MAX_PAGES
+          value: '2000'
+        - name: OCR_PDF_MAX_PAGE_PIXELS
+          value: '40000000'
+        - name: OCR_PDF_QUEUE_DEPTH
+          value: '1'
+        - name: OCR_PDF_RENDER_TIMEOUT_SECONDS
+          value: '3600'
+        - name: OCR_READ_TIMEOUT_SECONDS
+          value: '600'
+        - name: OCR_TESSERACT_URL
+          value: http://hoover4-tesseract-cpu:8000/ocr
+        - name: PORT
+          value: '8000'
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-ocr-pdf:594beab28aaf612c
+        imagePullPolicy: IfNotPresent
+        name: hoover4-ocr-pdf
+        ports:
+        - containerPort: 8000
+          name: p8000
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            memory: 8000Mi
+          requests:
+            cpu: 41m
+            memory: 192Mi
+        volumeMounts:
+        - mountPath: /run/secrets/llm_api_key
+          name: secret-gpu-token
+          readOnly: true
+          subPath: value
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: secret-gpu-token
+        secret:
+          items:
+          - key: gpu-token
+            path: value
+          secretName: hoover-runtime

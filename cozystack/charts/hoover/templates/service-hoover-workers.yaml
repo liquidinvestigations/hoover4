@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hoover-workers
+spec:
+  clusterIP: None
+  ports: []
+  selector:
+    app.kubernetes.io/name: hoover-workers

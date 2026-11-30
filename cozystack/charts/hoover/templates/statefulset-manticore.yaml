@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: manticore
+    hoover.dev/part: manticore
+  name: manticore
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: manticore
+  serviceName: manticore
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 4m
+      labels:
+        app.kubernetes.io/name: manticore
+        hoover.dev/part: manticore
+        hoover.dev/store: manticore
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: TELEMETRY
+          value: '0'
+        - name: searchd_auth
+          value: '1'
+        - name: searchd_rt_flush_period
+          value: '900'
+        image: docker.io/manticoresearch/manticore:29.9.0@sha256:461b419739a2bbbffb4be0b32db26c41d7b435bf7fd1fce95b414ca5ccbb3775
+        imagePullPolicy: IfNotPresent
+        name: manticore
+        ports:
+        - containerPort: 9306
+          name: p9306
+        - containerPort: 9308
+          name: p9308
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - mysql -h0 -P9306 -umanticore -pmanticore -e 'SELECT 1;' || exit 1
+          failureThreshold: 6
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            memory: 32Gi
+          requests:
+            cpu: 54m
+            memory: 448Mi
+        securityContext:
+          runAsGroup: 999
+          runAsUser: 999
+        volumeMounts:
+        - mountPath: /var/lib/manticore
+          name: manticore-data
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - sh
+        - -ec
+        - if [ ! -e /d/auth.json ]; then cp /seed/auth.json.seed /d/auth.json; fi; chmod 600 /d/auth.json; chown 999:999 /d /d/auth.json
+        image: docker.io/manticoresearch/manticore:29.9.0@sha256:461b419739a2bbbffb4be0b32db26c41d7b435bf7fd1fce95b414ca5ccbb3775
+        name: owner
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /d
+          name: manticore-data
+        - mountPath: /seed
+          name: manticore-seed
+          readOnly: true
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: manticore-data
+        persistentVolumeClaim:
+          claimName: manticore-data
+      - configMap:
+          name: manticore-seed
+        name: manticore-seed

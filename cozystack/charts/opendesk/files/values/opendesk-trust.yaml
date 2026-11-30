@@ -1,0 +1,3 @@
+configuration:
+  secret:
+    keystorePassword: {{ derivePassword 1 "long" $.zone.master "certificates" "password" | sha1sum }}

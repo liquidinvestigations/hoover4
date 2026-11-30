@@ -1,0 +1,15 @@
+{{- range $name, $dataset := .Values.datasets }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hoover-dataset-{{ $name }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: {{ $dataset.storageClass | default $.Values.datasetStorageClass }}
+  resources:
+    requests:
+      storage: {{ $dataset.size | default "10Gi" }}
+{{- end }}

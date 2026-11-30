@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: temporal-ui
+    hoover.dev/part: temporal-ui
+  name: temporal-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: temporal-ui
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 4m
+      labels:
+        app.kubernetes.io/name: temporal-ui
+        hoover.dev/part: temporal-ui
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: TEMPORAL_ADDRESS
+          value: temporal:7233
+        - name: TEMPORAL_CORS_ORIGINS
+          value: http://localhost:3000
+        image: docker.io/temporalio/ui:2.26.2
+        imagePullPolicy: IfNotPresent
+        name: temporal-ui
+        ports:
+        - containerPort: 8080
+          name: p8080
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - curl --silent --fail http://$(hostname -i):8080/api/v1/settings? || exit 1
+          failureThreshold: 6
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            cpu: '4'
+            memory: 6000Mi
+          requests:
+            cpu: 54m
+            memory: 128Mi
+        volumeMounts: []
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30

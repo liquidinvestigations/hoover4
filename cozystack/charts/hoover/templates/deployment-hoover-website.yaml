@@ -1,0 +1,232 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: hoover-website
+    hoover.dev/part: hoover-website
+  name: hoover-website
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hoover-website
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 10m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 1m
+        hoover.dev/cpu-start-peak: 11m
+        hoover.dev/memory-peak: 315Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: hoover-website
+        hoover.dev/part: hoover-website
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - /app/server
+        env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: EMBEDDINGS_URL
+          value: ''
+        - name: HOOVER4_ADMIN_GROUPS
+          value: Domain Admins
+        - name: HOOVER4_BROWSER_MCP_URL
+          value: http://hoover4-mcp-browser:8087
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_CONFIG_FINGERPRINT
+          value: 871de0efda5b4701
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_ERROR_RATE_ALERT_PERCENT
+          value: '5'
+        - name: HOOVER4_INTERNET_TOOLS_ENABLED
+          value: 'false'
+        - name: HOOVER4_MANTICORE_EXPANSION_LIMIT
+          value: '5000'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOOVER4_MAX_HELD_POLLS_PER_USER
+          value: '8'
+        - name: HOOVER4_RATE_CHAT_POLL_PER_MINUTE
+          value: '1800'
+        - name: HOOVER4_SEARCH_MAX_PARALLELISM
+          value: ''
+        - name: HOOVER4_SEARCH_TIMEOUT_SECONDS
+          value: ''
+        - name: HOOVER4_SITE_URL
+          value: https://{{ .Values.host }}
+        - name: HOOVER4_TEMPORAL_READINESS_PY
+          value: /mirror/processing-tasks/temporal_readiness.py
+        - name: HOOVER4_UPLOAD_ABANDON_HOURS
+          value: '24'
+        - name: HOOVER4_UPLOAD_CHUNK_BYTES
+          value: '786432'
+        - name: HOOVER4_UPLOAD_MAX_BATCH_BYTES
+          value: '10737418240'
+        - name: HOOVER4_UPLOAD_MAX_BATCH_FILES
+          value: '10000'
+        - name: HOOVER4_UPLOAD_MAX_FILE_BYTES
+          value: '10737418240'
+        - name: IP
+          value: 0.0.0.0
+        - name: LLM_API_KEY_FILE
+          value: /run/secrets/llm_api_key
+        - name: LLM_BASE_URL
+          value: ''
+        - name: LLM_MODEL
+          value: ''
+        - name: LLM_PROVIDER_NAME
+          value: ''
+        - name: LLM_VISION_MODELS
+          value: ''
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: NER_URL
+          value: ''
+        - name: OCR_EASYOCR_URL
+          value: ''
+        - name: OCR_PDF_URL
+          value: http://hoover4-ocr-pdf:8000/ocr-pdf
+        - name: OCR_TESSERACT_URL
+          value: http://hoover4-tesseract-cpu:8000/ocr
+        - name: PDF_OCR_PROVIDER
+          value: tesseract
+        - name: PDF_SEARCH_ENDPOINT
+          value: http://hoover4-pdf-search:13500
+        - name: PDF_TO_HTML_ENDPOINT
+          value: http://hoover4-processing-pdf-to-html:19027/
+        - name: PORT
+          value: '8080'
+        - name: REGEX_SCANNER_URL
+          value: http://hoover4-regex-entity-scanner:19705
+        - name: RERANK_URL
+          value: ''
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: TEMPORAL_UI_URL
+          value: http://localhost:21909
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        - name: HOOVER4_PROXY_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: proxy-secret
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-website:fe2daef727e81bef
+        imagePullPolicy: IfNotPresent
+        name: hoover-website
+        ports:
+        - containerPort: 8080
+          name: p8080
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 2
+          tcpSocket:
+            port: 8080
+        resources:
+          limits:
+            memory: 9000Mi
+          requests:
+            cpu: 21m
+            memory: 320Mi
+        volumeMounts:
+        - mountPath: /run/secrets/llm_api_key
+          name: secret-gpu-token
+          readOnly: true
+          subPath: value
+        - mountPath: /mirror/processing-tasks
+          name: mirror
+          readOnly: true
+        - mountPath: /upload-tmp
+          name: upload-tmp
+        - mountPath: /data/testdata
+          name: data-testdata
+          readOnly: true
+        - mountPath: /data/uploads
+          name: data-uploads
+        workingDir: /app
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: secret-gpu-token
+        secret:
+          items:
+          - key: gpu-token
+            path: value
+          secretName: hoover-runtime
+      - configMap:
+          name: mirror
+        name: mirror
+      - name: upload-tmp
+        persistentVolumeClaim:
+          claimName: upload-tmp
+      - name: data-testdata
+        persistentVolumeClaim:
+          claimName: hoover-dataset-testdata
+          readOnly: true
+      - name: data-uploads
+        persistentVolumeClaim:
+          claimName: hoover-dataset-uploads
+          readOnly: false

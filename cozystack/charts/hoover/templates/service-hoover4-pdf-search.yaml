@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hoover4-pdf-search
+spec:
+  ports:
+  - name: p13500
+    port: 13500
+    targetPort: 13500
+  selector:
+    app.kubernetes.io/name: hoover4-pdf-search

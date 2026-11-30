@@ -1,0 +1,6 @@
+global:
+  domain: {{ $.zone.domain }}
+migrations:
+  namespace: {{ $.zone.namespace }}
+  objectStore:
+    endpoint: objectstorage.{{ $.zone.domain }}

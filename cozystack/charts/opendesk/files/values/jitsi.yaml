@@ -1,0 +1,21 @@
+global:
+  domain: {{ $.zone.domain }}
+jitsi:
+  global:
+    clusterDomain: {{ $.zone.clusterDomain }}
+  prosody:
+    extraEnvs:
+      JWT_APP_ID: meet.{{ $.zone.domain }}
+      MATRIX_UVS_URL: http://opendesk-matrix-user-verification-service.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+  publicURL: https://meet.{{ $.zone.domain }}
+  web:
+    ingress:
+      hosts:
+      - host: meet.{{ $.zone.domain }}
+        paths:
+        - /
+      ingressClassName: {{ $.zone.ingressClass }}
+      tls:
+      - hosts:
+        - meet.{{ $.zone.domain }}
+        secretName: ''

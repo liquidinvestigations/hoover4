@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: oauth2-proxy
+    hoover.dev/part: oauth2-proxy
+  name: oauth2-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oauth2-proxy
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 3m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 1m
+        hoover.dev/cpu-start-peak: 3m
+        hoover.dev/memory-peak: 116Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: oauth2-proxy
+        hoover.dev/oidc: client
+        hoover.dev/part: oauth2-proxy
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --alpha-config=/config/alpha.yaml
+        - --email-domain=*
+        - --redirect-url=https://{{ .Values.host }}/oauth2/callback
+        - --cookie-secure=true
+        - --cookie-name=_hoover_proxy
+        - --reverse-proxy=true
+        - --skip-provider-button=true
+        - --whitelist-domain={{ .Values.host }}
+        - --silence-ping-logging=true
+        - --cookie-refresh=1m
+        - --cookie-expire=16h
+        env:
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: cookie-secret
+              name: oauth2-proxy
+        image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0@sha256:786bed0f000c0f8a7b31619244ebab02406a8856a4faf3f5fb1df61fbd6c30ed
+        name: oauth2-proxy
+        ports:
+        - containerPort: 4180
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /ping
+            port: 4180
+          periodSeconds: 2
+        resources:
+          limits:
+            cpu: '1'
+            memory: 128Mi
+          requests:
+            cpu: 11m
+            memory: 128Mi
+        volumeMounts:
+        - mountPath: /config
+          name: config
+          readOnly: true
+        - mountPath: /secrets
+          name: secrets
+          readOnly: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          name: oauth2-proxy
+        name: config
+      - name: secrets
+        secret:
+          secretName: oauth2-proxy

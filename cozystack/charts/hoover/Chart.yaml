@@ -1,0 +1,5 @@
+apiVersion: v2
+name: hoover
+version: 0.1.2
+type: application
+description: Hoover of one zone, with its stores, as a Cozystack application.

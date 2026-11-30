@@ -1,0 +1,24 @@
+global:
+  domain: {{ $.zone.domain }}
+ics:
+  default:
+    domain: {{ $.zone.domain }}
+  issuerBaseUrl: https://id.{{ $.zone.domain }}/realms/opendesk
+  matrix:
+    serverName: {{ $.zone.domain }}
+    url: https://matrix.{{ $.zone.domain }}
+  openxchange:
+    url: https://webmail.{{ $.zone.domain }}
+  originRegex: (^|//)[a-z0-9-]+\.{{ $.zone.domain | replace "." "\\." }}$
+  portal:
+    auth:
+      sharedSecret: {{ derivePassword 1 "long" $.zone.master "centralnavigation" "api_key" | sha1sum }}
+  redis:
+    auth:
+      password: {{ derivePassword 1 "long" $.zone.master "redis" "password" | sha1sum }}
+ingress:
+  host: ics.{{ $.zone.domain }}
+  ingressClassName: {{ $.zone.ingressClass }}
+provisioning:
+  config:
+    clientBaseUrl: https://ics.{{ $.zone.domain }}

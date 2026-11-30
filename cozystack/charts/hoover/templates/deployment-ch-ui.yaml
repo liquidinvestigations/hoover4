@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: ch-ui
+    hoover.dev/part: ch-ui
+  name: ch-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ch-ui
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 1m
+      labels:
+        app.kubernetes.io/name: ch-ui
+        hoover.dev/part: ch-ui
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: VITE_CLICKHOUSE_URL
+          value: http://localhost:21900
+        - name: VITE_CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: VITE_CLICKHOUSE_PASS
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        image: ghcr.io/caioricciuti/ch-ui:sha-6227281d8c096e4259a1b96c92aa3f8d784a3c2b
+        imagePullPolicy: IfNotPresent
+        name: ch-ui
+        ports:
+        - containerPort: 5521
+          name: p5521
+        resources:
+          limits:
+            memory: 6000Mi
+          requests:
+            cpu: 51m
+            memory: 128Mi
+        volumeMounts: []
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30

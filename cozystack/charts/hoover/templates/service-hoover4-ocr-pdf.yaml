@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hoover4-ocr-pdf
+spec:
+  ports:
+  - name: p8000
+    port: 8000
+    targetPort: 8000
+  selector:
+    app.kubernetes.io/name: hoover4-ocr-pdf

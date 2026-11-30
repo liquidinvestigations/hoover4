@@ -1,0 +1,6 @@
+apiVersion: v1
+data:
+  tika-config.json: "{\n  \"server\": {\n    \"allowPerRequestConfig\": false\n  },\n  \"pipes\": {\n    \"numClients\": 2,\n    \"forkedJvmArgs\": [\n      \"-Xmx1g\",\n      \"-Djdk.xml.maxGeneralEntitySizeLimit=20000000\",\n      \"-Djdk.xml.totalEntitySizeLimit=20000000\"\n    ],\n    \"maxWaitForClientMillis\": 60000\n  },\n  \"parse-context\": {\n    \"skip-embedded-document-selector\": {},\n    \"timeout-limits\": {\n      \"totalTaskTimeoutMillis\": 300000,\n      \"progressTimeoutMillis\": 60000\n    },\n    \"exception-reporting\": {\n      \"level\": \"FULL\",\n      \"maxLength\": 8000\n    },\n    \"output-limits\": {\n      \"writeLimit\": 20000000,\n      \"throwOnWriteLimit\": true\n    }\n  },\n  \"parsers\": [\n    {\n      \"default-parser\": {}\n    }\n  ]\n}\n"
+kind: ConfigMap
+metadata:
+  name: tika-config

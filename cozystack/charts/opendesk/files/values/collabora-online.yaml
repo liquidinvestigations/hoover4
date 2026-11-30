@@ -1,0 +1,26 @@
+collabora:
+  aliasgroups:
+  - aliases:
+    - http://opendesk-nextcloud-aio.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+    host: https://files.{{ $.zone.domain }}
+  env:
+  - name: POD_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.name
+  - name: content_security_policy
+    value: frame-ancestors 'self' https://files.{{ $.zone.domain }}
+  extra_params: '--o:security.capabilities=false --o:child_root_path=/tmp/coolwsd-child-roots --o:cache_files.path=/tmp/coolwsd-cache --o:logging.disable_server_audit=true --o:ssl.enable=false --o:ssl.termination=true --o:server_name=office.{{ $.zone.domain }} --o:fetch_update_check=0 --o:num_prespawn_children=4 --o:remote_font_config.url=https://files.{{ $.zone.domain }}/apps/richdocuments/settings/fonts.json --o:net.proto=IPv4 --o:net.connection_timeout_secs=60 --o:net.post_allow.host[0]=f[cd][0-9a-f]{2}:.* --o:security.enable_macros_execution=false --o:security.macro_security_level=1 --o:logging.anonymize.anonymize_user_data=true
+
+    '
+ingress:
+  className: {{ $.zone.ingressClass }}
+  hosts:
+  - host: office.{{ $.zone.domain }}
+    paths:
+    - path: /
+      pathType: Prefix
+  tls:
+  - hosts:
+    - office.{{ $.zone.domain }}
+    secretName: ''

@@ -1,0 +1,35 @@
+storageId: ''
+host: ''
+image:
+  registry: ''
+storageClass: local
+datasetStorageClass: replicated
+runtimeClass:
+  untrusted: ''
+ingress:
+  className: ''
+  annotations: {}
+oidc:
+  host: ''
+  egressCidr: ''
+  realm: opendesk
+  clientId: opendesk-hoover
+  userIdClaim: opendesk_username
+  allowedGroups: []
+  clientSecretRef:
+    name: hoover-oidc-client
+    key: client-secret
+  siteKeycloakClient:
+    enabled: false
+    realmRef:
+      kind: ClusterKeycloakRealm
+      name: ''
+gpu:
+  token: ''
+datasets:
+  testdata:
+    readOnly: true
+    size: 10Gi
+  uploads:
+    readOnly: false
+    size: 10Gi

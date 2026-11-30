@@ -1,0 +1,170 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: hoover4-mcp-collections
+    hoover.dev/part: hoover4-mcp-collections
+  name: hoover4-mcp-collections
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hoover4-mcp-collections
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 82m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 1m
+        hoover.dev/cpu-start-peak: 222m
+        hoover.dev/memory-peak: 132Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: hoover4-mcp-collections
+        hoover.dev/part: hoover4-mcp-collections
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: COLLECTION_SEARCH_MAX_PER_KIND
+          value: '15'
+        - name: COLLECTION_SEARCH_MIN_PER_KIND
+          value: '3'
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: EMBEDDINGS_URL
+          value: ''
+        - name: GPU_CIRCUIT_BREAK_SECONDS
+          value: '60'
+        - name: GPU_CONNECT_TIMEOUT_MS
+          value: '2000'
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_MANTICORE_EXPANSION_LIMIT
+          value: '5000'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOOVER4_SEARCH_TIMEOUT_SECONDS
+          value: '30'
+        - name: HOST
+          value: 0.0.0.0
+        - name: LLM_API_KEY_FILE
+          value: /run/secrets/llm_api_key
+        - name: LOG_LEVEL
+          value: INFO
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: MCP_SHARED_SECRET_FILE
+          value: /run/secrets/mcp_shared_secret
+        - name: PORT
+          value: '8085'
+        - name: RERANK_URL
+          value: ''
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: SEARCH_MAX_ALLOWED_RESULTS
+          value: '15'
+        - name: SEARCH_MAX_QUERIES
+          value: '12'
+        - name: SEARCH_MAX_RESULTS
+          value: '15'
+        - name: SEARCH_ROWS_PER_FORM
+          value: '15'
+        - name: SEARCH_SNIPPET_CHARS
+          value: '350'
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-mcp-collections:e6b73322a1b9251b
+        imagePullPolicy: IfNotPresent
+        name: hoover4-mcp-collections
+        ports:
+        - containerPort: 8085
+          name: p8085
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: 8085
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            memory: 768Mi
+          requests:
+            cpu: 111m
+            memory: 160Mi
+        volumeMounts:
+        - mountPath: /run/secrets/mcp_shared_secret
+          name: secret-mcp-shared-secret
+          readOnly: true
+          subPath: value
+        - mountPath: /run/secrets/llm_api_key
+          name: secret-gpu-token
+          readOnly: true
+          subPath: value
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: secret-mcp-shared-secret
+        secret:
+          items:
+          - key: mcp-shared-secret
+            path: value
+          secretName: hoover-runtime
+      - name: secret-gpu-token
+        secret:
+          items:
+          - key: gpu-token
+            path: value
+          secretName: hoover-runtime

@@ -1,0 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: hoover4-tesseract-cpu
+    hoover.dev/part: hoover4-tesseract-cpu
+  name: hoover4-tesseract-cpu
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hoover4-tesseract-cpu
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-baseline: 23m
+        hoover.dev/cpu-request-basis: baseline + 0.2 x (start peak - baseline), zone create of 2026-11-14
+        hoover.dev/cpu-runtime: 1m
+        hoover.dev/cpu-start-peak: 87m
+        hoover.dev/memory-peak: 600Mi
+        hoover.dev/memory-request-basis: 1.0 x peak of the pod, load of 2026-11-16
+      labels:
+        app.kubernetes.io/name: hoover4-tesseract-cpu
+        hoover.dev/part: hoover4-tesseract-cpu
+        hoover.dev/app: hoover
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - sh
+        - -c
+        - if [ -n "${TESSERACT_THREADS_PER_PAGE}" ]; then export OMP_THREAD_LIMIT="${TESSERACT_THREADS_PER_PAGE}"; fi; exec uvicorn ocr_tesseract:app --host "${HOST}" --port "${PORT}" --workers 1
+        env:
+        - name: AGENT_API_BASE_URL
+          value: http://hoover-website:8080
+        - name: CLICKHOUSE_DATABASE
+          value: zone_alpha_Processing
+        - name: CLICKHOUSE_URL
+          value: http://clickhouse:8123
+        - name: DATASETS_MOUNT_PATH
+          value: /data/testdata
+        - name: HOOVER4_CLICKHOUSE_DB_PREFIX
+          value: zone_alpha
+        - name: HOOVER4_CONFIG_FINGERPRINT
+          value: 871de0efda5b4701
+        - name: HOOVER4_DATASET_MOUNTS
+          value: '[{"name":"testdata","path":"/data/testdata","writable":false},{"name":"uploads","path":"/data/uploads","writable":true}]'
+        - name: HOOVER4_MANTICORE_TABLE_PREFIX
+          value: zone_alpha_
+        - name: HOST
+          value: 0.0.0.0
+        - name: LOG_LEVEL
+          value: INFO
+        - name: MANTICORE_HOST
+          value: manticore
+        - name: MANTICORE_URL
+          value: http://manticore:9308
+        - name: MANTICORE_VECTORS_HOST
+          value: manticore-vectors
+        - name: MANTICORE_VECTORS_URL
+          value: http://manticore-vectors:9308
+        - name: OCR_CONCURRENCY
+          value: '2'
+        - name: OCR_QUEUE_DEPTH
+          value: '8'
+        - name: OCR_SUBPROCESS_TIMEOUT_S
+          value: '300'
+        - name: PORT
+          value: '8000'
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: {{ .Values.storageId }}-c-
+        - name: S3_ENDPOINT
+          value: http://garage:3900
+        - name: S3_SYSTEM_BUCKET
+          value: {{ .Values.storageId }}-system
+        - name: TEMPORAL_HTTP_URL
+          value: http://temporal:7243
+        - name: TESSERACT_THREADS_PER_PAGE
+          value: ''
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-user
+              name: hoover-runtime
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: hoover-runtime
+        - name: MANTICORE_USER
+          valueFrom:
+            secretKeyRef:
+              key: manticore-user
+              name: hoover-runtime
+        - name: MANTICORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: manticore-password
+              name: hoover-runtime
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-tesseract:659cdf46623fc6b1
+        imagePullPolicy: IfNotPresent
+        name: hoover4-tesseract-cpu
+        ports:
+        - containerPort: 8000
+          name: p8000
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            cpu: '2'
+            memory: 6144Mi
+          requests:
+            cpu: 41m
+            memory: 608Mi
+        volumeMounts: []
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30

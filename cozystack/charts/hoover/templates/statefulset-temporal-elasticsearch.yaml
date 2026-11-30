@@ -1,0 +1,99 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: temporal-elasticsearch
+    hoover.dev/part: temporal-elasticsearch
+  name: temporal-elasticsearch
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: temporal-elasticsearch
+  serviceName: temporal-elasticsearch
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 4m
+      labels:
+        app.kubernetes.io/name: temporal-elasticsearch
+        hoover.dev/part: temporal-elasticsearch
+        hoover.dev/store: temporal-elasticsearch
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: ES_JAVA_OPTS
+          value: -Xms1536m -Xmx1536m
+        - name: cluster.routing.allocation.disk.threshold_enabled
+          value: 'true'
+        - name: cluster.routing.allocation.disk.watermark.flood_stage
+          value: 128mb
+        - name: cluster.routing.allocation.disk.watermark.high
+          value: 256mb
+        - name: cluster.routing.allocation.disk.watermark.low
+          value: 512mb
+        - name: discovery.type
+          value: single-node
+        - name: xpack.security.enabled
+          value: 'false'
+        image: docker.io/library/elasticsearch:7.17.27
+        imagePullPolicy: IfNotPresent
+        name: temporal-elasticsearch
+        ports:
+        - containerPort: 9200
+          name: p9200
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - curl --silent --fail localhost:9200/_cluster/health || exit 1
+          failureThreshold: 6
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            cpu: '4'
+            memory: 3584Mi
+          requests:
+            cpu: 54m
+            memory: 1024Mi
+        volumeMounts:
+        - mountPath: /usr/share/elasticsearch/data
+          name: temporal-elasticsearch
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - sh
+        - -ec
+        - chown 1000:0 /d
+        image: docker.io/library/elasticsearch:7.17.27
+        name: owner
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /d
+          name: temporal-elasticsearch
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: temporal-elasticsearch
+        persistentVolumeClaim:
+          claimName: temporal-elasticsearch

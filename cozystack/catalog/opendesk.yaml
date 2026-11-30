@@ -1,0 +1,50 @@
+apiVersion: cozystack.io/v1alpha1
+kind: ApplicationDefinition
+metadata:
+  name: opendesk
+spec:
+  application:
+    kind: OpenDesk
+    singular: opendesk
+    plural: opendesks
+    openAPISchema: '{"title":"Chart Values","type":"object","properties":{"domain":{"type":"string","default":"","description":"The domain of the zone. Each application has a host below it, for example portal.<domain>."},"storageClass":{"type":"string","default":"","description":"The StorageClass of the volumes of the applications."},"clusterDomain":{"type":"string","default":"cluster.local","description":"The DNS domain of the Services of the cluster."},"ingress":{"type":"object","properties":{"className":{"type":"string","default":"tenant-root"}}},"static":{"type":"object","properties":{"url":{"type":"string","default":"","description":"The OCI artifact of the static values, for example oci://<registry>/<project>/opendesk-static."},"tag":{"type":"string","default":""}}}}}'
+  dashboard:
+    category: Investigation
+    singular: OpenDesk
+    plural: OpenDesk
+    description: Files, documents, wiki and calls of a zone, with its sign-in service
+    tags:
+    - office
+    - identity
+    keysOrder:
+    - - apiVersion
+    - - kind
+    - - metadata
+    - - metadata
+      - name
+    - - spec
+      - domain
+    - - spec
+      - storageClass
+    - - spec
+      - clusterDomain
+    - - spec
+      - ingress
+    - - spec
+      - static
+  release:
+    chartRef:
+      kind: OCIRepository
+      name: opendesk-chart
+      namespace: cozy-system
+    labels:
+      sharding.fluxcd.io/key: tenants
+    prefix: opendesk-
+  secrets:
+    exclude: []
+    include:
+    - resourceNames:
+      - opendesk-zone
+  services:
+    exclude: []
+    include: []

@@ -1,0 +1,13 @@
+allInOne:
+  data:
+    storageClass: {{ $.zone.storageClass }}
+  podAnnotations:
+    checksum/s3-config: {{ print "{\"admin\":{\"accessKey\":\"admin\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "root_password" | sha1sum) "\"},\"identities\":[{\"actions\":[\"Admin:migrations\",\"Read:migrations\",\"Write:migrations\",\"List:migrations\"],\"credentials\":[{\"accessKey\":\"migration_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "migrations_user" | sha1sum) "\"}],\"name\":\"migrations\"},{\"actions\":[\"Admin:nextcloud\",\"Read:nextcloud\",\"Write:nextcloud\",\"List:nextcloud\"],\"credentials\":[{\"accessKey\":\"nextcloud_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "nextcloud_user" | sha1sum) "\"}],\"name\":\"nextcloud\"},{\"actions\":[\"Admin:notes\",\"Read:notes\",\"Write:notes\",\"List:notes\"],\"credentials\":[{\"accessKey\":\"notes_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "notes_user" | sha1sum) "\"}],\"name\":\"notes\"},{\"actions\":[\"Admin:ums\",\"Read:ums\",\"Write:ums\",\"List:ums\"],\"credentials\":[{\"accessKey\":\"ums_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "ums_user" | sha1sum) "\"}],\"name\":\"nubus\"},{\"actions\":[\"Admin:openproject\",\"Read:openproject\",\"Write:openproject\",\"List:openproject\"],\"credentials\":[{\"accessKey\":\"openproject_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "openproject_user" | sha1sum) "\"}],\"name\":\"openproject\"},{\"actions\":[\"Admin:openxchange\",\"Read:openxchange\",\"Write:openxchange\",\"List:openxchange\"],\"credentials\":[{\"accessKey\":\"openxchange_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "openxchange_user" | sha1sum) "\"}],\"name\":\"openxchange\"},{\"actions\":[\"Admin:synapse\",\"Read:synapse\",\"Write:synapse\",\"List:synapse\"],\"credentials\":[{\"accessKey\":\"synapse_user\",\"secretKey\":\"" (derivePassword 1 "long" $.zone.master "minio" "synapse_user" | sha1sum) "\"}],\"name\":\"synapse\"}]}" | sha256sum }}
+s3:
+  ingress:
+    className: {{ $.zone.ingressClass }}
+    host: objectstorage.{{ $.zone.domain }}
+    tls:
+    - hosts:
+      - objectstorage.{{ $.zone.domain }}
+      secretName: ''

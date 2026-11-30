@@ -1,0 +1,65 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    app.kubernetes.io/name: garage-init
+    hoover.dev/part: garage-init
+  name: garage-init-0f9240dfcecf-0dbc7ac5
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: garage-init
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: GARAGE_CAPACITY
+          value: 20G
+        - name: S3_COLLECTION_BUCKET_PREFIX
+          value: hoover4-c-
+        - name: S3_SYSTEM_BUCKET
+          value: hoover4-system
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: hoover-runtime
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: hoover-runtime
+        - name: GARAGE_RPC_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: garage-rpc-secret
+              name: hoover-runtime
+        - name: GARAGE_ADMIN_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: garage-admin-token
+              name: hoover-runtime
+        image: {{ .Values.image.registry }}/hoover/hoover-garage-init:0f9240dfcecfdaa8
+        imagePullPolicy: IfNotPresent
+        name: garage-init
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        volumeMounts: []
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 30
+  ttlSecondsAfterFinished: 86400

@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: garage
+    hoover.dev/part: garage
+  name: garage
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: garage
+  serviceName: garage
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 4m
+      labels:
+        app.kubernetes.io/name: garage
+        hoover.dev/part: garage
+        hoover.dev/store: garage
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: GARAGE_RPC_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: garage-rpc-secret
+              name: hoover-runtime
+        - name: GARAGE_ADMIN_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: garage-admin-token
+              name: hoover-runtime
+        image: docker.io/dxflrs/garage:v2.3.0@sha256:866bd13ed2038ba7e7190e840482bc27234c4afaf77be8cfa439ae088c1e4690
+        imagePullPolicy: IfNotPresent
+        name: garage
+        ports:
+        - containerPort: 3900
+          name: p3900
+        - containerPort: 3901
+          name: p3901
+        - containerPort: 3903
+          name: p3903
+        readinessProbe:
+          exec:
+            command:
+            - /garage
+            - status
+          failureThreshold: 6
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            memory: 4000Mi
+          requests:
+            cpu: 54m
+            memory: 128Mi
+        volumeMounts:
+        - mountPath: /etc/garage.toml
+          name: garage-config
+          readOnly: true
+          subPath: garage.toml
+        - mountPath: /var/lib/garage/meta
+          name: garage-meta
+        - mountPath: /var/lib/garage/data
+          name: garage-data
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          name: garage-config
+        name: garage-config
+      - name: garage-meta
+        persistentVolumeClaim:
+          claimName: garage-meta
+      - name: garage-data
+        persistentVolumeClaim:
+          claimName: garage-data

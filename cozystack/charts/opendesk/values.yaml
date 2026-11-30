@@ -1,0 +1,20 @@
+# The domain of the zone. Each application has a host below it, for example portal.<domain>.
+domain: ""
+# The DNS domain of the Services of the cluster (cluster-domain of k3s).
+clusterDomain: cluster.local
+# The StorageClass of the volumes of the applications. Empty uses the default class.
+storageClass: ""
+ingress:
+  className: tenant-root
+# The OCI artifact of the static values (../opendesk-static). The tag defaults to the chart version.
+static:
+  url: ""
+  tag: ""
+# The setup releases use this chart with a phase.
+setup:
+  phase: ""
+  chartRef: {kind: OCIRepository, name: opendesk-chart, namespace: cozy-system}
+  images:
+    keycloak: registry.opencode.de/bmi/opendesk/components/supplier/univention/images-mirror/keycloak:26.7.2-nubus4@sha256:9f143fbbbc6514dd017f5791612a326affc20e077dd035b241e51bdd72ac6661
+    udm: registry.opencode.de/bmi/opendesk/components/supplier/univention/images-mirror/udm-rest-api:0.46.5@sha256:5df2b033a2faaf2ed9cb2d87dd347ceea5eb5b5c460a08317c45523df4f04af5
+    kubectl: docker.io/rancher/kubectl:v1.36.2

@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  entrypoint.sh: "#!/bin/sh\n# Entrypoint of temporal-cassandra. It writes the chunk cache size into cassandra.yaml\n# and then runs the image's own entrypoint.\n#\n# Cassandra 3.11 reads file_cache_size_in_mb only from cassandra.yaml, and no\n# environment variable of the image sets it. The file is inside the image and not in\n# the data volume, so this edit runs again at each container start.\n#\n# The edit writes with sed to a temporary file and copies it back with cat, as the\n# image's own _sed-in-place does. The pattern matches the commented or the active\n# setting line only. A comment further down names the key followed by a comma.\nset -eu\n\nconf=\"${CASSANDRA_CONF:-/etc/cassandra}/cassandra.yaml\"\ncache_mb=\"${CASSANDRA_CHUNK_CACHE_MB:-}\"\n\nif [ -n \"$cache_mb\" ]; then\n    case \"$cache_mb\" in\n        *[!0-9]*)\n            echo \"hoover4-cassandra-entrypoint: CASSANDRA_CHUNK_CACHE_MB is not a whole number: $cache_mb\" >&2\n            exit 1\n            ;;\n    esac\n\
+    \    tmp=\"$(mktemp)\"\n    sed \"s/^#\\? *file_cache_size_in_mb:.*/file_cache_size_in_mb: ${cache_mb}/\" \"$conf\" > \"$tmp\"\n    cat \"$tmp\" > \"$conf\"\n    rm -f \"$tmp\"\n    if ! grep -q \"^file_cache_size_in_mb: ${cache_mb}\\$\" \"$conf\"; then\n        echo \"hoover4-cassandra-entrypoint: no file_cache_size_in_mb line in $conf\" >&2\n        exit 1\n    fi\nfi\n\nexec docker-entrypoint.sh cassandra -f\n"
+kind: ConfigMap
+metadata:
+  name: cassandra-entrypoint

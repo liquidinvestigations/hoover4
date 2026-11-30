@@ -1,0 +1,7 @@
+{{- /* The values that each zone sets. An empty value stops the render. */}}
+{{- $_ := required "storageId: the storage name of the zone" .Values.storageId }}
+{{- $_ := required "host: the host name of the Hoover website" .Values.host }}
+{{- $_ := required "image.registry: the registry of the Hoover images" .Values.image.registry }}
+{{- $_ := required "ingress.className: the ingress class of the tenant" .Values.ingress.className }}
+{{- $_ := required "oidc.host: the host of the identity service of the zone" .Values.oidc.host }}
+{{- $_ := required "oidc.egressCidr: the address range of the identity service" .Values.oidc.egressCidr }}

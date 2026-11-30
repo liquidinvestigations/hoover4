@@ -1,0 +1,31 @@
+customConfigs:
+  xwiki.properties:
+    oidc.provider: https://id.{{ $.zone.domain }}/realms/opendesk
+    url.trustedDomains: id.{{ $.zone.domain }}
+    wikiInitializer.initialRequest.xwiki.remoteAddress: wiki.{{ $.zone.domain }}
+    wikiInitializer.initialRequest.xwiki.url: https://wiki.{{ $.zone.domain }}/distribution/
+    workplaceServices.base: https://portal.{{ $.zone.domain }}
+    workplaceServices.navigationEndpoint: https://portal.{{ $.zone.domain }}/univention/portal/navigation.json
+externalDB:
+  password: {{ derivePassword 1 "long" $.zone.master "postgres" "xwiki_user" | sha1sum }}
+ingress:
+  annotations:
+    haproxy-ingress.github.io/headers: X-Forwarded-Host wiki.{{ $.zone.domain }}
+  className: {{ $.zone.ingressClass }}
+  hosts:
+  - host: wiki.{{ $.zone.domain }}
+    paths:
+    - path: /
+      pathType: ImplementationSpecific
+  tls:
+  - hosts:
+    - wiki.{{ $.zone.domain }}
+    secretName: ''
+persistence:
+  storageClass: {{ $.zone.storageClass }}
+properties:
+  property:xwiki:LDAPUserImport.WebHome^LDAPUserImport.LDAPUserImportConfigClass.OIDCIssuer: https://id.{{ $.zone.domain }}/realms/opendesk
+  property:xwiki:Mail.MailConfig^Mail.SendMailConfigClass.from: no-reply@{{ $.zone.domain }}
+  property:xwiki:Mail.MailConfig^Mail.SendMailConfigClass.host: postfix.{{ $.zone.namespace }}.svc.{{ $.zone.clusterDomain }}
+  property:xwiki:Mail.MailConfig^Mail.SendMailConfigClass.username: opendesk-system@{{ $.zone.domain }}
+  property:xwiki:XWiki.XWikiServerXwiki^XWiki.XWikiServerClass.server: wiki.{{ $.zone.domain }}

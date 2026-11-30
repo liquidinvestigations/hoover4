@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: website-from-proxy
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: oauth2-proxy
+    - podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values:
+          - hoover-workers
+          - hoover-singletons
+          - hoover-operations
+          - hoover4-mcp-collections
+          - hoover4-full-research-agent
+          - hoover4-internal-search-agent
+    ports:
+    - port: 8080
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hoover-website
+  policyTypes:
+  - Ingress

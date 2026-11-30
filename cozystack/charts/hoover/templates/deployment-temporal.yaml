@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: temporal
+    hoover.dev/part: temporal
+  name: temporal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        hoover.dev/config: ff454911ae7d
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 4m
+      labels:
+        app.kubernetes.io/name: temporal
+        hoover.dev/part: temporal
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: CASSANDRA_SEEDS
+          value: temporal-cassandra
+        - name: DEFAULT_NAMESPACE_RETENTION
+          value: 168h
+        - name: DYNAMIC_CONFIG_FILE_PATH
+          value: /etc/temporal/config/dynamicconfig/generated.yaml
+        - name: ENABLE_ES
+          value: 'true'
+        - name: ES_SEEDS
+          value: temporal-elasticsearch
+        - name: ES_VERSION
+          value: v7
+        - name: NUM_HISTORY_SHARDS
+          value: '128'
+        image: docker.io/temporalio/auto-setup:1.23.1
+        imagePullPolicy: IfNotPresent
+        name: temporal
+        ports:
+        - containerPort: 7233
+          name: p7233
+        - containerPort: 7243
+          name: p7243
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - tctl --address $(hostname -i):7233 workflow list --pagesize 1
+          failureThreshold: 6
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            cpu: '8'
+            memory: 8000Mi
+          requests:
+            cpu: 54m
+            memory: 448Mi
+        volumeMounts:
+        - mountPath: /etc/temporal/config/dynamicconfig
+          name: temporal-dynamicconfig
+          readOnly: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          name: temporal-dynamicconfig
+        name: temporal-dynamicconfig

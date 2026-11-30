@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- collabora-online.yaml
+- intercom-service.yaml
+- jitsi.yaml
+- memcached.yaml
+- opendesk-keycloak-bootstrap.yaml
+- opendesk-migrations-post.yaml
+- opendesk-migrations-pre.yaml
+- opendesk-nextcloud.yaml
+- opendesk-nextcloud-management.yaml
+- opendesk-nextcloud-notifypush.yaml
+- opendesk-secrets.yaml
+- opendesk-static-files.yaml
+- opendesk-trust.yaml
+- postgresql.yaml
+- redis.yaml
+- seaweedfs.yaml
+- seaweedfs-config.yaml
+- ums.yaml
+- xwiki.yaml

@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: temporal-cassandra
+    hoover.dev/part: temporal-cassandra
+  name: temporal-cassandra
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: temporal-cassandra
+  serviceName: temporal-cassandra
+  template:
+    metadata:
+      annotations:
+        hoover.dev/cpu-request-basis: 'no measurement: the request of the CPU policy'
+        hoover.dev/cpu-runtime: 4m
+      labels:
+        app.kubernetes.io/name: temporal-cassandra
+        hoover.dev/part: temporal-cassandra
+        hoover.dev/store: temporal-cassandra
+        hoover.dev/volumes: local
+        hoover.dev/app: hoover
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                hoover.dev/volumes: local
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - sh
+        - /usr/local/bin/hoover4-cassandra-entrypoint.sh
+        env:
+        - name: CASSANDRA_CHUNK_CACHE_MB
+          value: '512'
+        - name: HEAP_NEWSIZE
+          value: 800M
+        - name: JVM_EXTRA_OPTS
+          value: -XX:MaxDirectMemorySize=2G
+        - name: MALLOC_ARENA_MAX
+          value: ''
+        - name: MAX_HEAP_SIZE
+          value: 6G
+        image: docker.io/library/cassandra:3.11.9
+        imagePullPolicy: IfNotPresent
+        name: temporal-cassandra
+        ports:
+        - containerPort: 9042
+          name: p9042
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - cqlsh -u cassandra -p cassandra -e 'describe cluster'
+          failureThreshold: 6
+          periodSeconds: 15
+          timeoutSeconds: 13
+        resources:
+          limits:
+            cpu: '8'
+            memory: 13312Mi
+          requests:
+            cpu: 54m
+            memory: 3264Mi
+        securityContext:
+          capabilities:
+            add:
+            - SYS_NICE
+        volumeMounts:
+        - mountPath: /var/lib/cassandra
+          name: temporal-cassandra
+        - mountPath: /usr/local/bin/hoover4-cassandra-entrypoint.sh
+          name: cassandra-entrypoint
+          readOnly: true
+          subPath: entrypoint.sh
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - sh
+        - -ec
+        - chown 999:999 /d
+        image: docker.io/library/cassandra:3.11.9
+        name: owner
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /d
+          name: temporal-cassandra
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: temporal-cassandra
+        persistentVolumeClaim:
+          claimName: temporal-cassandra
+      - configMap:
+          name: cassandra-entrypoint
+        name: cassandra-entrypoint

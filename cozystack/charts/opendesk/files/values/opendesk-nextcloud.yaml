@@ -1,0 +1,13 @@
+aio:
+  configuration:
+    cache:
+      auth:
+        password:
+          value: {{ derivePassword 1 "long" $.zone.master "redis" "password" | sha1sum }}
+    database:
+      auth:
+        password:
+          value: {{ derivePassword 1 "long" $.zone.master "postgres" "nextcloud_user" | sha1sum }}
+  ingress:
+    host: files.{{ $.zone.domain }}
+    ingressClassName: {{ $.zone.ingressClass }}

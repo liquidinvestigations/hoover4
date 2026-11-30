@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: manticore
+spec:
+  ports:
+  - name: p9306
+    port: 9306
+    targetPort: 9306
+  - name: p9308
+    port: 9308
+    targetPort: 9308
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: manticore
