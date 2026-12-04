@@ -190,7 +190,17 @@ room for `hoover4-ai-server` and GPU EasyOCR at their highest use.
 
 ### Speed
 
-SPEED_PLACEHOLDER
+Measured on two GB10 ranks with thinking off and 512 output tokens a request. A short prompt
+has about 100 tokens, and a medium prompt about 8,200. Each value is output tokens a second
+for all requests together, with the median time to the first token in brackets.
+
+| requests at once | prose, short | prose, medium | code, short | code, medium |
+|---:|---:|---:|---:|---:|
+| 1 | 57 (0.2 s) | 52 (2.3 s) | 70 (0.2 s) | 60 (1.6 s) |
+| 8 | 243 (1.5 s) | 160 (6.6 s) | 309 (0.4 s) | 170 (6.9 s) |
+| 32 | 491 (0.9 s) | 216 (24 s) | 591 (0.8 s) | 224 (25 s) |
+
+The MTP layer adds about 1.0 accepted token a step for prose and about 1.6 for code.
 
 The templates set the limits of `[main_services]` below. Each is a time that a person
 waits, and neither is a bound of the model.
