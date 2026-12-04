@@ -7,7 +7,7 @@ One overlay per service in the standalone GPU tier. [deploy.py](../../deploy.py)
 |---|---|
 | [ai-server.yaml](ai-server.yaml) | embeddings, reranking and NER |
 | [easyocr.yaml](easyocr.yaml) | GPU OCR |
-| [vllm.yaml](vllm.yaml) | the language model, Qwen Flash on vLLM |
+| [vllm.yaml](vllm.yaml) | the language model, Qwen4 on vLLM |
 | [ai-server-after-llm.yaml](ai-server-after-llm.yaml) | `hoover4-ai-server` waits for the healthy model server |
 | [easyocr-after-llm.yaml](easyocr-after-llm.yaml) | `hoover4-easyocr-gpu` waits for the healthy model server |
 

@@ -308,8 +308,8 @@ The admin switch "Thinking" on `/admin/llm` decides the value. It is the `server
 row `llm_thinking`, and an absent row is on. The worker reads the row before each model
 call and sends `thinking`, a required boolean of `POST /model_step`. The service sends it as
 `chat_template_kwargs.enable_thinking` in the request body, in both modes (`thinking.py`).
-With thinking on, it also sends `reasoning_effort: xhigh`, the default of the pinned checkpoint template.
-The model server sets `medium` as its default template value, and a request value overrides it.
+With thinking on, it also sends `reasoning_effort: xhigh`, the highest effort of Qwen4.
+The model server sets no default effort, because Qwen4 refuses `enable_thinking: false` together with any effort except `off`.
 The title call and the compaction summary send `enable_thinking: false` of their own. The output cap `AGENT_MAX_OUTPUT_TOKENS` bounds a request with thinking on.
 
 The thinking text arrives in the delta field `reasoning` from vLLM, and in

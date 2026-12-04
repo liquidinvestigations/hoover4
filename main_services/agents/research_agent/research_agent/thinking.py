@@ -10,9 +10,9 @@ each agent model step. The worker reads the setting before each model call and s
 `thinking` in the step request. The title call and the compaction summary send
 `enable_thinking: false` of their own.
 
-Thinking requests send `reasoning_effort: xhigh`. That is the default of the pinned checkpoint
-template. The model server sets `medium` as its default template value, and a request value
-overrides that default, so the agent sends the checkpoint default explicitly. The value guides
+Thinking requests send `reasoning_effort: xhigh`, the highest effort of Qwen4. Without a value
+the checkpoint template uses `high`. The model server sets no default value, because Qwen4
+refuses `enable_thinking: false` together with any effort except `off`. The value guides
 reasoning length and sets no token limit.
 """
 
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-#: The effort of the pinned checkpoint template when the request omits it.
+#: The effort of every thinking request.
 REASONING_EFFORT = "xhigh"
 
 

@@ -482,7 +482,8 @@ Workers are split into dedicated queues to control throughput and resource usage
   rows that are older than its own start. Two runs at once can delete each other's rows.
 - `chat-queue` runs `AgentRun`, run state activities, citation verification, and session titles.
 - `chat-model-queue`, `model_step` for chat turns
-  (`chat_model_concurrency`, 3 slots). A slot is one model call in flight.
+  (`chat_model_concurrency`, 3 slots). A slot is one model call in flight. With the
+  self-hosted model server, `./deploy` renders 16 slots on one GPU and 32 on two.
 
 - `agent-tool-queue`, `tool_call` of every agent run (`agent_tool_concurrency`, 16 slots).
   A slot is one tool call in flight. A section dispatch takes no tool slot.

@@ -4,7 +4,7 @@ services:
     devices:
       - /dev/infiniband:/dev/infiniband
     volumes:
-      - ${HOOVER4_REPO_ROOT}/ai_services/qwen_flash/distributed.py:/opt/distributed.py:ro
+      - ${HOOVER4_REPO_ROOT}/ai_services/qwen/distributed.py:/opt/distributed.py:ro
     entrypoint: ["python3", "/opt/distributed.py"]
     environment:
       QWEN_RANK_ADDRESSES: ${QWEN_RANK_ADDRESSES}

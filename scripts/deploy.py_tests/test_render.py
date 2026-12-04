@@ -139,7 +139,7 @@ def _render(fixture_name):
             "llm-selfhosted-tier.ini",
             {
                 "LLM_BASE_URL": "http://127.0.0.1:21960/v1",
-                "LLM_MODEL": "qwen3.8-flash-next",
+                "LLM_MODEL": "qwen4-35b-a3b",
                 "LLM_PROVIDER_NAME": "selfhosted",
             },
             id="llm-selfhosted-tier",
@@ -845,7 +845,7 @@ def test_elasticsearch_folder_is_where_the_process_writes():
 
 def _class_before_folders(name):
     """The class each volume had under the volume-removing reset code."""
-    if name in ("ai_models_cache", "qwen_flash_hf", "qwen_flash_cache", "easyocr_models_cache"):
+    if name in ("ai_models_cache", "qwen4_hf", "qwen4_cache", "easyocr_models_cache"):
         return "cache"
     if name in ("temporal_cassandra", "temporal_elasticsearch"):
         return "temporal"
@@ -1140,9 +1140,9 @@ def test_llm_streaming_renders_true_unless_turned_off(value, rendered):
 LLM_ENABLED_ENV = {
     "LLM_PROVIDER_NAME": "selfhosted",
     "LLM_BASE_URL": "http://10.9.9.9:21960/v1",
-    "LLM_MODEL": "qwen3.8-flash-next",
+    "LLM_MODEL": "qwen4-35b-a3b",
     "LLM_SEND_TEMPERATURE": "false",
-    "LLM_VISION_MODELS": "qwen3.8-flash-next",
+    "LLM_VISION_MODELS": "qwen4-35b-a3b",
     "LLM_API_KEY_FILE_HOST": "/srv/keys/vllm",
 }
 
@@ -1355,7 +1355,7 @@ def test_the_templates_carry_the_slots_and_the_provider_temperature_rule(templat
     cfg = _template(template_name)
     main = cfg.values["main_services"]
     assert [main[f"{tier}_concurrency"] for tier in
-            ("chat_model", "chat_low_latency", "agent_tool")] == ["3", "4", "16"]
+            ("chat_model", "chat_low_latency", "agent_tool")] == ["", "4", "16"]
     assert "research_concurrency" not in main
     assert main["agent_queue_wait_seconds"] == "5400"
     assert main["llm_request_timeout_seconds"] == "3600"
@@ -1384,14 +1384,16 @@ def test_the_worker_and_both_agents_receive_the_model_variables():
 
 # ---- the model server ---------------------------------------------------------------
 
-QWEN_FLASH_DEFAULT_ENV = {
-    "LLM_SERVED_NAME": "qwen3.8-flash-next",
+QWEN_DEFAULT_ENV = {
+    "LLM_SERVED_NAME": "qwen4-35b-a3b",
     "VLLM_PORT": "21960",
-    "QWEN_FLASH_CHECKPOINT": "nvidia/Qwen3.8-Flash-Next-FP4-Local",
-    "QWEN_FLASH_REVISION": "b9ce18a6887e18c089fdea8509a33e63429a3300",
-    "QWEN_FLASH_IMAGE": "hoover4-qwen-flash:b12x-03a95654",
-    "QWEN_FLASH_BASE_IMAGE": ("eugr/spark-vllm-b12x@sha256:"
-                              "03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595"),
+    "QWEN_CHECKPOINT": "RadixArk/Qwen4-35B-A3B-NVFP4",
+    "QWEN_REVISION": "7d83fac3c8f038eebf69d6373e332853fb5001a7",
+    "QWEN_IMAGE": "hoover4-qwen4:vllm-63a160da",
+    "QWEN_BASE_IMAGE": ("vllm/vllm-openai@sha256:"
+                        "63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"),
+    "QWEN_MAX_NUM_SEQS": "16",
+    "QWEN_KV_BYTES": str(deploy.QWEN_KV_BYTES[False]),
 }
 
 
@@ -1401,23 +1403,23 @@ def test_the_model_server_keys_render_their_defaults(source):
     cfg = (deploy.Config(FIXTURES / source) if source == "settings-defaults.ini"
            else _template(source))
     env = deploy.render_ai_env(cfg)
-    assert {key: env[key] for key in QWEN_FLASH_DEFAULT_ENV} == QWEN_FLASH_DEFAULT_ENV
+    assert {key: env[key] for key in QWEN_DEFAULT_ENV} == QWEN_DEFAULT_ENV
     assert not any(key.startswith(("CHAT_VLLM_", "VLLM_STRUCTURED", "VLLM_BUILD")) for key in env)
 
 
 def test_the_model_server_values_render_whether_or_not_the_server_is_enabled():
     on = _llm_cfg("true", "true")
     off = _llm_cfg("false", "false")
-    assert {key: deploy.render_ai_env(on)[key] for key in QWEN_FLASH_DEFAULT_ENV} == \
-        {key: deploy.render_ai_env(off)[key] for key in QWEN_FLASH_DEFAULT_ENV} == \
-        QWEN_FLASH_DEFAULT_ENV
+    assert {key: deploy.render_ai_env(on)[key] for key in QWEN_DEFAULT_ENV} == \
+        {key: deploy.render_ai_env(off)[key] for key in QWEN_DEFAULT_ENV} == \
+        QWEN_DEFAULT_ENV
     assert deploy.render_ai_env(on)["GPU_API_KEY_FILE_HOST"] == "/srv/keys/vllm"
 
 
 def test_the_fingerprint_changes_with_a_fixed_model_value(monkeypatch):
     cfg = _config("settings-defaults.ini")
     before = cfg.ai_fingerprint()
-    monkeypatch.setitem(deploy.QWEN_FLASH_ENV, "QWEN_FLASH_REVISION", "0" * 40)
+    monkeypatch.setitem(deploy.QWEN_ENV, "QWEN_REVISION", "0" * 40)
     assert cfg.ai_fingerprint() != before
 
 
@@ -1433,9 +1435,9 @@ def test_the_fingerprint_holds_no_key_file_path():
 
 def test_the_model_server_folders_hold_its_caches():
     rows = {row.name: row for row in deploy.VOLUMES if row.image_service == "hoover4-vllm"}
-    assert sorted(rows) == ["qwen_flash_cache", "qwen_flash_hf"]
+    assert sorted(rows) == ["qwen4_cache", "qwen4_hf"]
     assert all(row.reset_class == "cache" for row in rows.values())
-    assert all(row.image == "${QWEN_FLASH_IMAGE}" for row in rows.values())
+    assert all(row.image == "${QWEN_IMAGE}" for row in rows.values())
 
 
 def test_the_model_server_publishes_one_port():
@@ -1457,18 +1459,21 @@ def test_the_model_server_service_reads_the_rendered_names():
     used = set(re.findall(r"(?<!\$)\$\{([A-Z0-9_]+)", str(service)))
     optional = {"AI_BIND_IP"}
     assert used - optional <= set(env), sorted(used - optional - set(env))
-    assert service["image"] == "${QWEN_FLASH_IMAGE}"
-    assert service["build"]["context"] == "${HOOVER4_REPO_ROOT}/ai_services/qwen_flash"
-    assert service["build"]["args"] == {"BASE_IMAGE": "${QWEN_FLASH_BASE_IMAGE}"}
+    assert service["image"] == "${QWEN_IMAGE}"
+    assert service["build"]["context"] == "${HOOVER4_REPO_ROOT}/ai_services/qwen"
+    assert service["build"]["args"] == {"BASE_IMAGE": "${QWEN_BASE_IMAGE}"}
     command = service["command"]
-    assert command[:3] == ["${QWEN_FLASH_CHECKPOINT}", "--revision", "${QWEN_FLASH_REVISION}"]
+    assert command[:3] == ["${QWEN_CHECKPOINT}", "--revision", "${QWEN_REVISION}"]
+    assert command[command.index("--max-num-seqs") + 1] == "${QWEN_MAX_NUM_SEQS}"
+    assert command[command.index("--kv-cache-memory-bytes") + 1] == "${QWEN_KV_BYTES}"
+    assert command[command.index("--engram-config") + 1] == '{"disk_offload":true}'
     assert command[command.index("--served-model-name") + 1] == "${LLM_SERVED_NAME}"
     assert "--enable-prefix-caching" in command
     assert "healthcheck" in service
 
 
 def test_the_model_server_image_patch_is_in_the_build_folder():
-    folder = deploy.REPO_ROOT / "ai_services" / "qwen_flash"
+    folder = deploy.REPO_ROOT / "ai_services" / "qwen"
     dockerfile = (folder / "Dockerfile").read_text()
     assert "FROM ${BASE_IMAGE}" in dockerfile
     for line in dockerfile.splitlines():
@@ -2262,7 +2267,6 @@ SAMPLE_VALUES_OVER_DEFAULTS = {
     ("main_services", "manticore_mem_limit"): "32G",
     ("main_services", "manticore_vectors_mem_limit"): "32G",
     ("main_services", "indexing_workers"): "8",
-    ("main_services", "chat_model_concurrency"): "3",
     ("main_services", "chat_low_latency_concurrency"): "4",
     ("main_services", "agent_tool_concurrency"): "16",
     ("main_services", "agent_queue_wait_seconds"): "5400",
@@ -2577,6 +2581,15 @@ def test_a_named_key_file_must_exist_and_hold_a_key(tmp_path):
     assert not (tmp_path / "missing").exists()
 
 
+def test_the_chat_model_slots_follow_the_model_server():
+    cfg = _config("settings-defaults.ini")
+    assert "HOOVER4_CHAT_MODEL_CONCURRENCY" not in deploy.render_main_env(cfg)
+    cfg.values["ai_services"].update(enabled="true", llm_enabled="true")
+    assert deploy.render_main_env(cfg)["HOOVER4_CHAT_MODEL_CONCURRENCY"] == "16"
+    assert deploy.render_ai_env(cfg)["QWEN_MAX_NUM_SEQS"] == "16"
+    assert deploy.render_ai_env(cfg)["QWEN_KV_BYTES"] == str(deploy.QWEN_KV_BYTES[False])
+
+
 def test_two_rank_model_render():
     cfg = _config("settings-defaults.ini")
     ai = cfg.values["ai_services"]
@@ -2584,10 +2597,11 @@ def test_two_rank_model_render():
               llm_rank_addresses="192.0.2.1, 192.0.2.2")
     env = deploy.render_ai_env(cfg)
     assert env["QWEN_RANK_ADDRESSES"] == "192.0.2.1,192.0.2.2"
-    assert env["QWEN_KV_BYTES"] == str(15 * 1024**3)
+    assert env["QWEN_KV_BYTES"] == str(deploy.QWEN_KV_BYTES[True])
+    assert env["QWEN_MAX_NUM_SEQS"] == "32"
     assert "compose/vllm-distributed.yaml" in deploy.selected_overlays(cfg, "ai")
     assert "compose/vllm-standalone.yaml" not in deploy.selected_overlays(cfg, "ai")
-    assert deploy.render_main_env(cfg)["HOOVER4_CHAT_MODEL_CONCURRENCY"] == "8"
+    assert deploy.render_main_env(cfg)["HOOVER4_CHAT_MODEL_CONCURRENCY"] == "32"
     cfg.values["main_services"]["chat_model_concurrency"] = "4"
     assert deploy.render_main_env(cfg)["HOOVER4_CHAT_MODEL_CONCURRENCY"] == "4"
     ai["llm_rank_addresses"] = "192.0.2.1,192.0.2.1"

@@ -14,7 +14,7 @@ Usage: build-hoover.py [--revision REV] [name ...]    Without names it builds ev
        build-hoover.py --gpu [--revision REV] [--builder NODE] [name ...]
                                                       Builds the images of compose.GPU_IMAGES for the architecture
                                                       of the GPU nodes of the site file. The model server image gets
-                                                      the base image of deploy.py (QWEN_FLASH_BASE_IMAGE).
+                                                      the base image of deploy.py (QWEN_BASE_IMAGE).
                                                       --builder builds on a node of that architecture over SSH: the
                                                       tree of the commit goes to ~/hoover4-build/<commit> of the node,
                                                       the node builds with its Docker or Podman, and the image comes
@@ -106,7 +106,7 @@ def build(args, sha, tree, names, tags):
             raise SystemExit(f'the GPU nodes have the architectures {sorted(architectures)}. Build each architecture on its own site.')
         env['PLATFORM'] = f'linux/{architectures.pop()}'
         deploy = compose.deploy_module(tree)
-        base = deploy.QWEN_FLASH_BASE_IMAGE
+        base = deploy.QWEN_BASE_IMAGE
     def one(name):
         dockerfile, context = images[name]
         step_env = dict(env)

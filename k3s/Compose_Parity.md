@@ -77,8 +77,8 @@ The operator settings `volume.<claim>` hold the claim sizes.
 | `easyocr_models_cache` | EasyOCR models of the worker, and of the GPU side | emptyDir, a cache |
 | `hoover4-upload-tmp` | Upload space of the website | Claim `upload-tmp` |
 | `ai_models_cache` | Models of the GPU AI server | GPU pool |
-| `qwen_flash_hf` | Checkpoint of the model server | GPU pool |
-| `qwen_flash_cache` | Compile caches of the model server | GPU pool |
+| `qwen4_hf` | Checkpoint of the model server | GPU pool |
+| `qwen4_cache` | Compile caches of the model server | GPU pool |
 
 ## Other mounts
 

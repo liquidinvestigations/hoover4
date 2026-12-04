@@ -25,7 +25,7 @@ Every service is an optional overlay under [compose/](compose), selected by `hoo
 | Overlay | Service | Port (ini key) | Enabled by | Purpose |
 |---|---|---|---|---|
 | [compose/ai-server.yaml](compose/ai-server.yaml) | `hoover4-ai-server` | 21961 (`ai_server_port`) | `ai_server_enabled` | Embeddings, reranking, NER. Also serves the pipeline's P4 stage (`NER_URL`). |
-| [compose/vllm.yaml](compose/vllm.yaml) | `hoover4-vllm` | 21960 (`vllm_port`) | `llm_enabled` | The language model (**Qwen3.8 Flash Next**, FP4) on vLLM, OpenAI-compatible. It serves agent turns and every short call. The switch is off by default, and the stack then has no language model. See [The model server](#the-model-server). |
+| [compose/vllm.yaml](compose/vllm.yaml) | `hoover4-vllm` | 21960 (`vllm_port`) | `llm_enabled` | The language model (**Qwen4-35B-A3B**, NVFP4) on vLLM, OpenAI-compatible. It serves agent turns and every short call. The switch is off by default, and the stack then has no language model. See [The model server](#the-model-server). |
 | [compose/easyocr.yaml](compose/easyocr.yaml) | `hoover4-easyocr-gpu` | 21962 (`easyocr_port`) | `easyocr_enabled` | GPU OCR over HTTP ([`easyocr_server/`](easyocr_server/README.md)). Speaks the same request contract as the CPU twin `main_services/ocr_tesseract`, so [tasks/ocr_client.py](../main_services/processing/tasks/ocr_client.py) posts one request shape to either. |
 
 ## Deploy
@@ -124,72 +124,73 @@ network as above, or at a remote GPU host.
 
 ## The model server
 
-hoover4 supports one language model on the Spark (GB10): Qwen3.8 Flash Next, served by vLLM
-in `hoover4-vllm`. `[ai_services] llm_enabled` starts it. It serves agent turns and every
-short call. `QWEN_FLASH_ENV` in [deploy.py](../deploy.py) holds the identity of the model, and the engine
+hoover4 supports one language model on the Spark (GB10): Qwen4-35B-A3B at NVFP4, served by
+vLLM in `hoover4-vllm`. `[ai_services] llm_enabled` starts it. It serves agent turns and every
+short call. `QWEN_ENV` in [deploy.py](../deploy.py) holds the identity of the model, and the engine
 arguments are literals of [compose/vllm.yaml](compose/vllm.yaml). A change of either is a code change.
 
 | value | |
 |---|---|
-| checkpoint | `nvidia/Qwen3.8-Flash-Next-FP4-Local` |
-| checkpoint commit | `b9ce18a6887e18c089fdea8509a33e63429a3300` |
-| served name | `qwen3.8-flash-next` |
-| base image | `eugr/spark-vllm-b12x`, pinned by digest |
-| image | `hoover4-qwen-flash:b12x-03a95654` |
-| context, sequences | 262,144 tokens, 8 |
-| KV pool | 9 GB at fp8 (`--kv-cache-memory-bytes`) |
+| checkpoint | `RadixArk/Qwen4-35B-A3B-NVFP4` (NVFP4 experts, FP8 n-gram table) |
+| checkpoint commit | `7d83fac3c8f038eebf69d6373e332853fb5001a7` |
+| served name | `qwen4-35b-a3b` |
+| base image | `vllm/vllm-openai:qwen4`, pinned by digest |
+| image | `hoover4-qwen4:vllm-63a160da` |
+| context | 262,144 tokens |
+| sequences | 16 on one GPU, 32 on two |
+| KV pool | FP8, 54 GiB on one GPU, 58 GiB on each of two (`--kv-cache-memory-bytes`) |
+| speculative decoding | the MTP layer of the checkpoint, 3 tokens |
 | container memory limit | 90g |
 
-`QWEN_FLASH_ENV` is part of `HOOVER4_CONFIG_FINGERPRINT`, so two hosts with different
+`QWEN_ENV` is part of `HOOVER4_CONFIG_FINGERPRINT`, so two hosts with different
 [deploy.py](../deploy.py) revisions report different fingerprints.
 
 ### The image
 
-The recipe is github.com/devopsfortunato/Qwen3.8-Flash-Next-FP4-Local-DGX-Spark at `6aab1a5`
-(MIT). The compose build of `hoover4-vllm` starts from the base image of the recipe and
-applies [qwen_flash/ple_queue_depth.py](qwen_flash/ple_queue_depth.py). The patch lets `PLE_QUEUE_DEPTH` set the
-queue depth of the PLE table reads from NVMe, and the compose file sets 256. The build stops
-when the patched FlashInfer file has another sha256 than the one that the patch is made
-against. To move the build, change `QWEN_FLASH_BASE_IMAGE` and `QWEN_FLASH_IMAGE` in
-[deploy.py](../deploy.py), make the patch again against the new base, and run
-`./deploy --ai-services --build`.
+[qwen/Dockerfile](qwen/Dockerfile) starts from `vllm/vllm-openai:qwen4` and adds a label. The
+upstream image carries the Qwen4 model, its `qwen4` reasoning and tool parsers, and kernels
+for GB10. To move the build, change `QWEN_BASE_IMAGE` and `QWEN_IMAGE` in
+[deploy.py](../deploy.py), and run `./deploy --ai-services --build`.
 
-The PLE table is read from NVMe with `io_uring`, which the default seccomp profile refuses.
-The service therefore runs with `seccomp=unconfined` and `apparmor=unconfined`.
+### The n-gram table
+
+The checkpoint holds an n-gram embedding table of 20B parameters at FP8.
+`--engram-config '{"disk_offload":true}'` keeps the table in the checkpoint files on NVMe.
+The engine reads the rows of each step from those files and allocates no table in memory.
+The reads use `io_uring`, which the default seccomp profile refuses. The service therefore
+runs with `seccomp=unconfined` and `apparmor=unconfined`.
 
 ### The weights and the caches
 
-The engine downloads the checkpoint at the pinned commit into the folder `qwen_flash_hf`
-under `[storage] volumes_path` on its first start, about 96 GiB. It compiles its kernels into
-the folder `qwen_flash_cache`, which holds the vLLM, FlashInfer, b12x and Triton caches. A
-first start takes about 30 minutes, so the health check allows 3,600 s for the start.
+The engine downloads the checkpoint at the pinned commit into the folder `qwen4_hf` under
+`[storage] volumes_path` on its first start, about 44 GiB. It compiles its kernels into the
+folder `qwen4_cache`. `VLLM_ENGINE_READY_TIMEOUT_S` allows 3,600 s for a first start.
 
 ### The KV cache
 
-vLLM keeps one paged KV pool for every request. `--enable-prefix-caching` with
-`--mamba-cache-mode align` caches the state of the hybrid layers at block boundaries. A short
-call, such as a title or a board label, uses a few blocks and does not remove the cached
-prefix of a conversation. The oldest free blocks go first when the pool is full.
+vLLM keeps one paged KV pool for every request. `--enable-prefix-caching` keeps the cached
+prefix of a conversation. A short call, such as a title or a board label, uses a few blocks
+and does not remove the cached prefix of a conversation. The oldest free blocks go first when
+the pool is full.
 
-A measurement on one GB10 with a 20 GB pool sent the first turn of 4 conversations of about
-55,700 tokens, then 20 short calls of about 2,000 tokens, then a second turn of each
-conversation. Each second turn read 55,659 to 55,722 cached tokens and gave its first token
-in 0.44 s. Each first turn gave its first token in 24 s. The pool holds about 50,570 tokens
-for each GB, so 9 GB holds about 455,000 tokens.
+10 of the 40 layers use full attention with 2 KV heads, and the other 30 use linear
+attention. The KV cache and the indexer cache of the sparse attention are FP8. On two GPUs
+each rank holds one KV head. A rank measured 7,253 bytes a token: a pool of 56 GiB held
+8,289,855 tokens, 31.6 sequences at the full context. The pool of 58 GiB holds every one of
+the 32 sequences at 262,144 tokens. The pool of 54 GiB on one GPU is an estimate for 16
+sequences at the full context, because no one-GPU start measured it.
 
 ### Memory
 
 On GB10 the GPU allocations come from host memory, and they cannot go to swap. A GPU
 allocation fails before the kernel stops a process. `mem_limit` bounds only the host pages
-of the container, so it does not cap the GPU memory of the engine. The engine holds about
-74.5 GiB beside the KV pool, and `--kv-cache-memory-bytes` sets the pool. The pool size
-leaves room for `hoover4-ai-server` and GPU EasyOCR at their highest use. A start needs about
-90 GiB of available memory, mostly for the page cache of the weight files.
+of the container, so it does not cap the GPU memory of the engine. On two GPUs the weights
+take 13.4 GiB on each rank. `--kv-cache-memory-bytes` sets the pool. The pool size leaves
+room for `hoover4-ai-server` and GPU EasyOCR at their highest use.
 
 ### Speed
 
-With thinking off and outputs of 256 tokens, one request decodes about 35 tokens a second,
-and 8 requests decode about 102 tokens a second together.
+SPEED_PLACEHOLDER
 
 The templates set the limits of `[main_services]` below. Each is a time that a person
 waits, and neither is a bound of the model.
@@ -217,9 +218,11 @@ the cluster needs that key in its key file.
 
 ### Requests
 
-The server parses reasoning with the `qwen3` parser and tool calls with the `qwen3_xml`
-parser. A request can send `chat_template_kwargs` with `enable_thinking` false to turn
-thinking off. `LLM_SEND_TEMPERATURE = false`, which [deploy.py](../deploy.py) always renders, makes the
+The server parses reasoning and tool calls with the `qwen4` parsers. A request can send
+`chat_template_kwargs` with `enable_thinking` false to turn thinking off. Qwen4 accepts the
+reasoning efforts `xhigh`, `high`, `low` and `off`, and uses `high` when a request sends none.
+It refuses `enable_thinking` false together with any effort except `off`, so the server sets
+no default effort. `LLM_SEND_TEMPERATURE = false`, which [deploy.py](../deploy.py) always renders, makes the
 agents, their compaction summary and the title call leave `temperature` out. The server then
 applies the sampling values of the checkpoint's `generation_config.json`: temperature 1.0,
 top_k 20 and top_p 0.95. The model reads images.
@@ -237,11 +240,10 @@ Set `llm_distributed = true` in the AI services section on the main host and bot
 Set `llm_rank_addresses` to the head and worker addresses on the direct RoCE link, in that order.
 Restrict distributed traffic to the trusted peers. Use each Spark's private API interface for `bind_ip`.
 Set `host` to the head's API address on all three hosts.
-Keep a local checkpoint and an NVMe table cache on each Spark.
+Keep a local copy of the checkpoint on each Spark. Each rank reads its n-gram rows from it.
 Start both AI deployments together. Each rank waits for its peer.
 The head serves the authenticated API. Both ranks use the head's health endpoint.
 
-Each rank defaults to 15 GiB of FP8 KV. Set `llm_kv_cache_bytes_per_gpu` to override this capacity.
-An empty main-service `chat_model_concurrency` selects eight slots in distributed mode.
-An explicit setting takes precedence. The engine admits eight sequences across both ranks.
-Qwen defaults to medium reasoning effort. Requests can still disable thinking.
+Each rank defaults to 58 GiB of FP8 KV. Set `llm_kv_cache_bytes_per_gpu` to override this capacity.
+An empty main-service `chat_model_concurrency` selects 32 slots in distributed mode and 16 on
+one GPU. An explicit setting takes precedence. The engine admits 32 sequences across both ranks.

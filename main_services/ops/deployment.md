@@ -152,7 +152,7 @@ vllm_api_key_file  = <secrets-dir>/vllm-key.txt
 pdf_ocr_provider      = tesseract
 ```
 
-`llm_enabled = true` starts the Qwen Flash model server on the GPU host, and on this host
+`llm_enabled = true` starts the Qwen4 model server on the GPU host, and on this host
 it renders its endpoint from `host` and `vllm_port`. The model and its capacity are
 constants of [deploy.py](../../deploy.py), so both hosts serve the same model. Copy the same
 `[ai_services]` section to both hosts.
@@ -165,7 +165,7 @@ same key file to both hosts.
 ./deploy --print-env | grep '^LLM_'
 ```
 
-`LLM_BASE_URL` must name the GPU box and `LLM_MODEL` the served name `qwen3.8-flash-next`.
+`LLM_BASE_URL` must name the GPU box and `LLM_MODEL` the served name `qwen4-35b-a3b`.
 Once the stack is up, `/admin/ai_status` reports the same pair from the running website,
 with the result of a live probe of the endpoint.
 

@@ -356,8 +356,9 @@ means the default, except the three agent keys, which are set. `ocr_concurrency`
 image OCR on `processing-ocr-queue`. `ocr_pdf_concurrency` sizes the builder and the
 worker slots of `processing-ocr-pdf-queue` together. A slot of
 `chat_model_concurrency` is one model call in flight, and a slot
-of `agent_tool_concurrency` is one tool call in flight. The samples set 3, 4 and 16.
-An empty key gives 3 for `chat_model_concurrency` and 8 for
+of `agent_tool_concurrency` is one tool call in flight. The samples set 4 and 16.
+An empty `chat_model_concurrency` gives the sequences of the self-hosted model server,
+16 on one GPU and 32 on two, or 3 when `llm_enabled` is false. An empty key gives 8 for
 `chat_low_latency_concurrency` and 16 for `agent_tool_concurrency`.
 
 `common_max_cached_workflows` (default `100`) is the number of workflow runs that each
@@ -655,13 +656,13 @@ No batch above 1,000 files or 512 MiB was measured.
 ## Model endpoints
 
 hoover4 uses only its self-hosted model server on the GPU tier. `[ai_services] llm_enabled`
-starts `hoover4-vllm`, which serves Qwen3.8 Flash Next with vLLM. [deploy.py](../../deploy.py) refuses
+starts `hoover4-vllm`, which serves Qwen4-35B-A3B with vLLM. [deploy.py](../../deploy.py) refuses
 `llm_enabled = true` with `[ai_services] enabled = false`. The model, its Hugging Face
 checkpoint commit, its image and its served name are constants of [deploy.py](../../deploy.py)
-(`QWEN_FLASH_ENV`). The engine arguments are literals of
+(`QWEN_ENV`). The engine arguments are literals of
 [ai_services/compose/vllm.yaml](../../ai_services/compose/vllm.yaml), so a change of the model is a code change.
 [The model server](../../ai_services/README.md) describes it. The engine downloads the checkpoint at
-its pinned commit into the `qwen_flash_hf` folder on its first start.
+its pinned commit into the `qwen4_hf` folder on its first start.
 
 [deploy.py](../../deploy.py) renders these variables for the main services from `[ai_services] host`
 and `vllm_port`.

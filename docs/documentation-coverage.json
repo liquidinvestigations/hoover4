@@ -2834,7 +2834,7 @@
       "source": [
         "deploy.py",
         "ai_services/compose/vllm.yaml",
-        "ai_services/qwen_flash/Dockerfile",
+        "ai_services/qwen/Dockerfile",
         "scripts/deploy.py_tests/test_render.py"
       ],
       "docs": [

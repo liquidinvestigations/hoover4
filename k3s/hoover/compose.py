@@ -47,7 +47,7 @@ IMAGES = {
 GPU_IMAGES = {
     'ai-server': ('ai_services/hoover4_ai_server/Dockerfile', 'ai_services'),
     'easyocr': ('ai_services/easyocr_server/Dockerfile', 'ai_services/easyocr_server'),
-    'vllm': ('ai_services/qwen_flash/Dockerfile', 'ai_services/qwen_flash'),
+    'vllm': ('ai_services/qwen/Dockerfile', 'ai_services/qwen'),
 }
 # The files outside the context of an image that its build reads: build-hoover.py copies the user manuals into the
 # website context, and the model server image takes its base image from deploy.py.

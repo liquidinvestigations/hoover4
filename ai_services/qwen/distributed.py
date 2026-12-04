@@ -55,7 +55,7 @@ def main(args):
                GLOO_SOCKET_IFNAME=interface, NCCL_IB_HCA=adapter, NCCL_IB_GID_INDEX=gid)
     args += ["--tensor-parallel-size", "2", "--nnodes", "2", "--node-rank", str(rank),
              "--master-addr", addresses[0], "--master-port", env["QWEN_MASTER_PORT"],
-             "--distributed-executor-backend", "mp", "--additional-config", '{"ple_table_memory":"disk"}']
+             "--distributed-executor-backend", "mp"]
     if rank:
         args.append("--headless")
     else:

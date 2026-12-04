@@ -112,8 +112,8 @@ VOLUMES = (
            "hoover4-ai-server:local", "cache"),
     # The model server's Hugging Face cache, where the engine downloads the pinned
     # checkpoint on its first start, and its compile and kernel caches.
-    Volume("qwen_flash_hf", "ai", "hoover4-vllm", 0, 0, "${QWEN_FLASH_IMAGE}", "cache"),
-    Volume("qwen_flash_cache", "ai", "hoover4-vllm", 0, 0, "${QWEN_FLASH_IMAGE}", "cache"),
+    Volume("qwen4_hf", "ai", "hoover4-vllm", 0, 0, "${QWEN_IMAGE}", "cache"),
+    Volume("qwen4_cache", "ai", "hoover4-vllm", 0, 0, "${QWEN_IMAGE}", "cache"),
     Volume("easyocr_models_cache", "ai", "hoover4-easyocr-gpu", 0, 0,
            "hoover4-easyocr:local", "cache"),
 )
@@ -146,8 +146,8 @@ DEFAULTS = {
         "enabled": "false",
         "host": "127.0.0.1",
         "bind_ip": "0.0.0.0",
-        # The self-hosted model server, Qwen Flash on vLLM. Its model and capacity are the
-        # QWEN_FLASH constants.
+        # The self-hosted model server, Qwen4 on vLLM. Its model and capacity are the
+        # QWEN constants.
         "llm_enabled": "false",
         "llm_distributed": "false",
         "llm_rank_addresses": "",
@@ -581,7 +581,7 @@ REMOVED_SETTINGS = {
     ("main_services", "serena_port"): None,
 }
 
-#: The model-server settings that are now constants of deploy.py (QWEN_FLASH_ENV).
+#: The model-server settings that are now constants of deploy.py (QWEN_ENV).
 FIXED_MODEL_SETTINGS = (
     "vllm_build_repo", "vllm_build_ref", "vllm_model", "vllm_served_name",
     "vllm_tool_parser", "vllm_reasoning_parser", "vllm_attention_backend", "vllm_canvas",
@@ -882,7 +882,7 @@ class Config:
             if key.endswith("_file"):
                 continue  # host paths differ legitimately between the two boxes
             lines.append("%s=%s" % (key, self.values["ai_services"][key].strip()))
-        for name, value in sorted(QWEN_FLASH_ENV.items()):
+        for name, value in sorted(QWEN_ENV.items()):
             lines.append("model.%s=%s" % (name, value))
         return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
 
@@ -1699,9 +1699,9 @@ LLM_ENDPOINT_VARS = ("LLM_BASE_URL", "LLM_MODEL", "LLM_PROVIDER_NAME", "LLM_VISI
 
 
 def render_llm_env(cfg):
-    """The model endpoint of the main side, from [ai_services] and QWEN_FLASH_ENV.
+    """The model endpoint of the main side, from [ai_services] and QWEN_ENV.
 
-    LLM_BASE_URL serves Qwen Flash, the model of agent turns and of every short call.
+    LLM_BASE_URL serves Qwen4, the model of agent turns and of every short call.
     LLM_SEND_TEMPERATURE is false, so the server applies the sampling values of the
     checkpoint. Each endpoint is empty when llm_active is false, so no service calls a
     model.
@@ -1715,8 +1715,8 @@ def render_llm_env(cfg):
     host = cfg.get(a, "host").strip()
     env["LLM_PROVIDER_NAME"] = "selfhosted"
     env["LLM_BASE_URL"] = "http://%s:%s/v1" % (host, cfg.get(a, "vllm_port"))
-    env["LLM_MODEL"] = QWEN_FLASH_ENV["LLM_SERVED_NAME"]
-    env["LLM_VISION_MODELS"] = QWEN_FLASH_ENV["LLM_SERVED_NAME"]
+    env["LLM_MODEL"] = QWEN_ENV["LLM_SERVED_NAME"]
+    env["LLM_VISION_MODELS"] = QWEN_ENV["LLM_SERVED_NAME"]
     return env
 
 
@@ -1920,8 +1920,8 @@ def render_main_env(cfg, reachable_host=None):
     for tier in ("common", "tika", "ocr", "nlp", "embed", "indexing",
                  "chat_model", "chat_low_latency", "agent_tool"):
         value = cfg.get(m, "%s_concurrency" % tier)
-        if not value and tier == "chat_model" and cfg.get_bool("ai_services", "llm_distributed"):
-            value = "8"
+        if not value and tier == "chat_model" and cfg.get_bool("ai_services", "llm_enabled"):
+            value = str(qwen_max_num_seqs(cfg))
         if value:
             env["HOOVER4_%s_CONCURRENCY" % tier.upper()] = value
 
@@ -2004,25 +2004,38 @@ def render_main_env(cfg, reachable_host=None):
 
 # --------------------------------------------------------------------------------------
 # The self-hosted model server. hoover4 supports one model on the Spark (GB10, 128 GB of
-# unified memory): Qwen3.8 Flash Next at FP4, served by vLLM in hoover4-vllm. The engine
+# unified memory): Qwen4-35B-A3B at NVFP4, served by vLLM in hoover4-vllm. The engine
 # arguments are literals of ai_services/compose/vllm.yaml. A change to a value here is a
 # change of the supported model.
 # --------------------------------------------------------------------------------------
 
-#: The base image of hoover4-vllm, eugr/spark-vllm-b12x pinned by digest. The patch in
-#: ai_services/qwen_flash is made against this image, so it changes with it.
-QWEN_FLASH_BASE_IMAGE = ("eugr/spark-vllm-b12x@sha256:"
-                         "03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595")
+#: The base image of hoover4-vllm, vllm/vllm-openai:qwen4 pinned by digest.
+QWEN_BASE_IMAGE = ("vllm/vllm-openai@sha256:"
+                   "63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286")
 
 #: The environment of hoover4-vllm (compose/vllm.yaml): the image, the Hugging Face
 #: checkpoint at its pinned commit, and the model name that the server serves.
-QWEN_FLASH_ENV = {
-    "QWEN_FLASH_BASE_IMAGE": QWEN_FLASH_BASE_IMAGE,
-    "QWEN_FLASH_IMAGE": "hoover4-qwen-flash:b12x-03a95654",
-    "QWEN_FLASH_CHECKPOINT": "nvidia/Qwen3.8-Flash-Next-FP4-Local",
-    "QWEN_FLASH_REVISION": "b9ce18a6887e18c089fdea8509a33e63429a3300",
-    "LLM_SERVED_NAME": "qwen3.8-flash-next",
+QWEN_ENV = {
+    "QWEN_BASE_IMAGE": QWEN_BASE_IMAGE,
+    "QWEN_IMAGE": "hoover4-qwen4:vllm-63a160da",
+    "QWEN_CHECKPOINT": "RadixArk/Qwen4-35B-A3B-NVFP4",
+    "QWEN_REVISION": "7d83fac3c8f038eebf69d6373e332853fb5001a7",
+    "LLM_SERVED_NAME": "qwen4-35b-a3b",
 }
+
+#: The sequences in progress at once: 16 on one GPU, 32 on two.
+QWEN_MAX_NUM_SEQS = {False: 16, True: 32}
+
+#: The KV pool of one GPU, sized so that every sequence holds the full context of
+#: 262,144 tokens at once. On two GPUs a rank measured about 7,250 bytes a token,
+#: attention KV, indexer and MTP layer included. The one-GPU value is an estimate, because
+#: one GPU holds both KV heads and an unsplit linear-attention state.
+QWEN_KV_BYTES = {False: 16 * 262144 * 13824, True: 32 * 262144 * 7424}
+
+
+def qwen_max_num_seqs(cfg):
+    """The sequences that the model server runs at once in this mode."""
+    return QWEN_MAX_NUM_SEQS[cfg.get_bool("ai_services", "llm_distributed")]
 
 
 def render_ai_env(cfg):
@@ -2042,12 +2055,13 @@ def render_ai_env(cfg):
 
     # Rendered whether or not llm_enabled is true: the VOLUMES rows of the model server
     # name its image through these variables, and a reset resolves them.
-    env.update(QWEN_FLASH_ENV)
+    env.update(QWEN_ENV)
     distributed = cfg.get_bool(a, "llm_distributed")
     capacity = cfg.get(a, "llm_kv_cache_bytes_per_gpu").strip()
     if capacity and (not capacity.isascii() or not capacity.isdecimal() or int(capacity) <= 0):
         fail("[ai_services] llm_kv_cache_bytes_per_gpu requires a positive byte count")
-    env["QWEN_KV_BYTES"] = capacity or str(15 * 1024**3 if distributed else 9000000000)
+    env["QWEN_KV_BYTES"] = capacity or str(QWEN_KV_BYTES[distributed])
+    env["QWEN_MAX_NUM_SEQS"] = str(QWEN_MAX_NUM_SEQS[distributed])
     if distributed:
         try:
             ranks = [str(ipaddress.IPv4Address(item.strip()))
@@ -2882,7 +2896,7 @@ def wait_for_model_server(cfg, rt, clock=time.monotonic, sleep=time.sleep):
             print("model server: not healthy after %d s" % int(reported - started))
         sleep(MODEL_SERVER_PROBE_SECONDS)
     print("model server: healthy after %d s" % int(clock() - started))
-    body = {"model": QWEN_FLASH_ENV["LLM_SERVED_NAME"],
+    body = {"model": QWEN_ENV["LLM_SERVED_NAME"],
             "messages": [{"role": "user", "content": MODEL_SERVER_SMOKE_QUESTION}],
             "max_tokens": 32, "temperature": 0,
             "chat_template_kwargs": {"enable_thinking": False}}

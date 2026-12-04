@@ -21,7 +21,7 @@ host = 127.0.0.1
 # The GPU services bind to this interface. Use the private-network address.
 bind_ip = 0.0.0.0
 
-# ---- language model: Qwen Flash ----
+# ---- language model: Qwen4 ----
 
 # True starts the model server. The research agents start only when this is true.
 llm_enabled = false
@@ -30,7 +30,7 @@ llm_distributed = false
 # Set the head and worker IPv4 addresses in this order.
 llm_rank_addresses =
 llm_rendezvous_port = 29501
-# Empty selects 9 GB on one GPU or 15 GiB per GPU on two.
+# Empty selects 54 GiB on one GPU or 58 GiB per GPU on two, enough for every sequence at full context.
 llm_kv_cache_bytes_per_gpu =
 vllm_port = 21960
 # This host path names a chmod-600 file outside the repository with the API key of the model server.
@@ -130,8 +130,8 @@ embed_concurrency =
 indexing_concurrency =
 # This value sets the index-worker processes. Empty is 4.
 indexing_workers = 8
-# Empty allows three concurrent chat model calls on one node or eight on two nodes.
-chat_model_concurrency = 3
+# Empty allows 16 chat model calls on one node, 32 on two, or 3 without the model server.
+chat_model_concurrency =
 # This value limits the chat writes, todo reads and session titles in progress. Empty is 8.
 chat_low_latency_concurrency = 4
 # This value limits the tool calls of all agent runs in progress. Empty is 16.
