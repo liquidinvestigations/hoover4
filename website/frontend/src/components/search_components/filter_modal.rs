@@ -954,7 +954,7 @@ fn FilterModalFooter(
                     }
                 }
                 match total {
-                    Some(total) => tr!("search-filter-modal-show-results", total: total.to_string()),
+                    Some(total) => tr!("search-filter-modal-show-results", total: crate::i18n::format_count(total)),
                     None => tr!("search-filter-modal-show-results-pending"),
                 }
             }
@@ -1209,7 +1209,7 @@ fn FileSizePane(count_query: ReadSignal<SearchQuery>, pending: Signal<SearchQuer
                                         Icon { icon: MdCheckBoxOutlineBlank, style: "width: 19px; height: 19px; color: rgba(0,0,0,0.6);" }
                                     }
                                     div { style: "flex: 1 1 auto;", {crate::i18n::facet_label(&item)} }
-                                    div { style: "color: rgba(0,0,0,0.6); font-size: 13px;", "{item.count}" }
+                                    div { style: "color: rgba(0,0,0,0.6); font-size: 13px;", {crate::i18n::format_count(item.count)} }
                                 }
                             }
                         }
@@ -1561,7 +1561,7 @@ fn DateHistogramChart(
                         div {
                             key: "{bucket.start}",
                             style: "flex: 1 1 0; min-width: 3px; height: 100%; display: flex; align-items: flex-end; cursor: pointer;",
-                            title: tr!("search-filter-modal-bar-title", range: range.clone(), count: count, action: action.clone()),
+                            title: tr!("search-filter-modal-bar-title", range: range.clone(), count: crate::i18n::format_count(count), action: action.clone()),
                             onclick: move |_| on_bucket.call(bucket.clone()),
                             div { style: "width: 100%; height: {height}%; background: {colour}; border-radius: 2px 2px 0 0;" }
                         }

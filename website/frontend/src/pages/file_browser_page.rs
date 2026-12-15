@@ -389,7 +389,7 @@ fn StatsCard(
             if let Some(count) = dataset_count {
                 div { style: CARD_STAT_ROW,
                     span { {tr!("file-browser-datasets")} }
-                    span { style: CARD_VALUE_STYLE, "{count}" }
+                    span { style: CARD_VALUE_STYLE, {crate::i18n::format_count(count)} }
                 }
             }
             match stats {
@@ -399,7 +399,7 @@ fn StatsCard(
                 Some(aggregates) => rsx! {
                     div { style: CARD_STAT_ROW,
                         span { {tr!("file-browser-documents")} }
-                        span { style: CARD_VALUE_STYLE, "{aggregates.document_count}" }
+                        span { style: CARD_VALUE_STYLE, {crate::i18n::format_count(aggregates.document_count)} }
                     }
                     div { style: CARD_STAT_ROW,
                         span { {tr!("file-browser-total-size")} }
@@ -1290,7 +1290,7 @@ fn ListingTable(
 fn DirRow(collection: String, name: String, path: PathDescriptor, stats: Option<SubtreeStats>) -> Element {
     // Unknown values leave both cells empty.
     let (files, size) = match stats {
-        Some(stats) => (stats.file_count.to_string(), format_size(stats.size_bytes)),
+        Some(stats) => (crate::i18n::format_count(stats.file_count), format_size(stats.size_bytes)),
         None => (String::new(), String::new()),
     };
     let target_path = path.clone();
@@ -1387,7 +1387,7 @@ fn FileRow(
     };
     let enter_collection = collection.clone();
     // 0 for a plain file. An unknown container value leaves the cell empty.
-    let file_count = file.file_count.map(|count| count.to_string()).unwrap_or_default();
+    let file_count = file.file_count.map(crate::i18n::format_count).unwrap_or_default();
     rsx! {
         tr {
             onmounted: move |_d| onmounted.call((click_doc_id.read().clone(), _d)),

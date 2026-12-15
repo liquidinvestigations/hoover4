@@ -179,6 +179,51 @@ pub fn translate(id: &str, args: Option<&FluentArgs>) -> String {
     })
 }
 
+/// A count with the digit grouping of the active interface language, for example
+/// `593,000` in English and `593.000` in German. Outside a rendered page it uses English.
+/// It reads the language settings signal, so a mounted component shows a language change.
+/// Use it only for a count that a person reads. A number in CSS text, in a sort key or in a
+/// filter argument stays a plain number.
+pub fn format_count(value: u64) -> String {
+    let in_scope = dioxus::core::Runtime::try_current().is_some_and(|runtime| runtime.try_current_scope_id().is_some());
+    if in_scope {
+        if let Some(active) = try_consume_context::<ActiveLanguage>() {
+            return format_count_for(&active.settings.read().interface, value);
+        }
+    }
+    format_count_for(DEFAULT_LANGUAGE, value)
+}
+
+/// `value` with the CLDR digit grouping of interface language `code`, in Latin digits. The
+/// group separator follows the language, and Hindi uses the Indian grouping (`5,93,000`).
+/// Spanish, Italian and Polish leave a four-digit count ungrouped. A code that is not
+/// supported uses English.
+pub fn format_count_for(code: &str, value: u64) -> String {
+    let code = common::language::supported_code(code).unwrap_or(DEFAULT_LANGUAGE);
+    // An unsigned integer has only ASCII digits, so each digit is one byte.
+    let digits = value.to_string();
+    let min_digits = if matches!(code, "es" | "it" | "pl") { 5 } else { 4 };
+    if digits.len() < min_digits {
+        return digits;
+    }
+    let separator = match code {
+        "de" | "es" | "it" | "nl" | "da" | "el" | "hr" | "ro" | "tr" | "pt" => '.',
+        "fr" => '\u{202f}',
+        "pl" | "nb" | "sv" | "ru" => '\u{00a0}',
+        _ => ',',
+    };
+    let secondary_width = if code == "hi" { 2 } else { 3 };
+    let mut result = String::new();
+    for (index, digit) in digits.char_indices() {
+        let remaining = digits.len() - index;
+        if index > 0 && remaining >= 3 && (remaining - 3) % secondary_width == 0 {
+            result.push(separator);
+        }
+        result.push(digit);
+    }
+    result
+}
+
 /// One part of an English `shared` message: literal text or a variable.
 enum SharedPart {
     Text(String),
@@ -318,6 +363,47 @@ macro_rules! tr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_groups_digits_by_the_interface_language() {
+        let en = |value| format_count_for("en", value);
+        assert_eq!(en(0), "0");
+        assert_eq!(en(999), "999");
+        assert_eq!(en(1000), "1,000");
+        assert_eq!(en(9999), "9,999");
+        assert_eq!(en(10000), "10,000");
+        assert_eq!(en(593000), "593,000");
+        assert_eq!(en(1234567), "1,234,567");
+        assert_eq!(en(u64::MAX), "18,446,744,073,709,551,615");
+        assert_eq!(format_count_for("xx", 593000), "593,000");
+        assert_eq!(format_count_for("pt-BR", 593000), "593.000");
+        assert_eq!(format_count_for("de", 593000), "593.000");
+        assert_eq!(format_count_for("fr", 593000), "593\u{202f}000");
+        assert_eq!(format_count_for("hi", 593000), "5,93,000");
+        assert_eq!(format_count_for("hi", 1234567), "12,34,567");
+        assert_eq!(format_count_for("hi", 1000), "1,000");
+        assert_eq!(format_count_for("pl", 593000), "593\u{a0}000");
+        for code in ["es", "it", "pl"] {
+            assert_eq!(format_count_for(code, 9999), "9999", "{code}");
+        }
+        assert_eq!(format_count_for("es", 10000), "10.000");
+        assert_eq!(format_count_for("pl", 10000), "10\u{a0}000");
+    }
+
+    #[test]
+    fn every_interface_language_groups_a_multi_group_count() {
+        let expected = |code: &str| match code {
+            "de" | "es" | "it" | "nl" | "da" | "el" | "hr" | "ro" | "tr" | "pt" => "1.234.567".to_string(),
+            "fr" => "1\u{202f}234\u{202f}567".to_string(),
+            "pl" | "nb" | "sv" | "ru" => "1\u{a0}234\u{a0}567".to_string(),
+            "hi" => "12,34,567".to_string(),
+            "en" | "ar" | "he" | "zh" | "ja" | "ko" => "1,234,567".to_string(),
+            other => panic!("no expected grouping for {other}"),
+        };
+        for language in LANGUAGES {
+            assert_eq!(format_count_for(language.code, 1234567), expected(language.code), "{}", language.code);
+        }
+    }
 
     /// The lines of message `id` in a catalog text: its first line and its indented lines.
     fn message_block(text: &str, id: &str) -> String {

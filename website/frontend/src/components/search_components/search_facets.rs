@@ -399,7 +399,7 @@ pub fn FacetCheckbox(
                     min-width: 0;
                     flex-shrink: 0;
                 ",
-                "{result_count}"
+                {crate::i18n::format_count(*result_count.read())}
             }
         }
     }

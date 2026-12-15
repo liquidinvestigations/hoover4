@@ -84,6 +84,8 @@ Counts retain the other active filters.
 In the filters modal, each count applies every other draft filter and excludes its own selection.
 A list keeps its previous values while its counts reload.
 A selected value with no matching document stays in its list with count 0, so it can be removed.
+The result count, the Show results button, the facet counts, the file size counts and the date bar titles group digits by the interface language.
+For example, English shows 593,000 and German shows 593.000.
 
 The backend refuses pages beyond the first 1,000 results.
 The page count uses ceiling division.

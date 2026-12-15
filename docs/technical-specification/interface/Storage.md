@@ -37,6 +37,8 @@ The storage routes show readable collections, their datasets, and nested folder 
 
 **Files** counts nested archive members and email attachments for each path.
 **Size** counts bytes at the current container level.
+The Documents and Datasets counts of the cards and the **Files** column group digits by the interface language.
+The upload pages keep their own count format.
 A container's members do not add their bytes again at its parent's level.
 The tree windows large sibling groups and deep ancestor chains.
 Every document read retains collection access checks.

@@ -543,7 +543,7 @@ fn SearchForResultsHitCountString(
         // node, and returning nothing from one of them panics the render with "Unable to
         // retrieve the hook that was initialized at this index" when the arm changes.
         Some(Err(_)) => return rsx! { "n/a" },
-        Some(Ok(s)) => return rsx! { {tr!("result-list-controls-documents-found", s_total: s.total)} },
+        Some(Ok(s)) => return rsx! { {tr!("result-list-controls-documents-found", s_total: crate::i18n::format_count(s.total))} },
         None => return rsx! {"..."},
     };
 }
