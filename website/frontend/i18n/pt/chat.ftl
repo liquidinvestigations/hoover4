@@ -455,9 +455,9 @@ tool-run-summary-cited-web = { $n ->
         [one] citou { $n } página web
        *[other] citou { $n } páginas web
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] leu { $n } competência e textos de ferramentas
-       *[other] leu { $n } competências e textos de ferramentas
+tool-run-summary-skills = { $n ->
+        [one] { $n } competência
+       *[other] { $n } competências
     }
 tool-run-summary-saved = { $n ->
         [one] guardou { $n } nota
@@ -475,7 +475,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } outra chamada
        *[other] { $n } outras chamadas
     }
-tool-run-summary-failed = { $failures } falharam
+tool-run-summary-compaction = { $n ->
+        [one] { $n } compactação
+       *[other] { $n } compactações
+    }
 tool-run-summary-took = demorou { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } mensagem

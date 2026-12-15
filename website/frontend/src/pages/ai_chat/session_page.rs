@@ -17,6 +17,7 @@ use crate::components::chat_components::{
     ChatActivity, ChatComposer, ChatGateOverlay, ChatTranscript, ConversationFindBar, LockedInternetFlag,
 };
 use crate::components::chat_components::doc_ref_card::{ChatDocOpen, ChatScrolledToSelection};
+use crate::components::chat_components::transcript::is_running_compaction;
 use crate::components::chat_components::web_page::{ChatWebOpen, WebPagePreview};
 use crate::components::chat_components::workspace_pane::{ChatWorkspaceOpen, WorkspacePane};
 use crate::components::chat_components::tool_cards::result_cards::ChatBoard;
@@ -54,17 +55,6 @@ fn turn_state(sending: bool, queued_for: &str, interrupted: bool) -> &'static st
         (false, true, _) => "active",
         (false, false, _) => "idle",
     }
-}
-
-/// Whether a row is a compaction line that is still running. The worker writes the line
-/// twice at one seq: `running` when the compaction starts, and `done` when its model step
-/// ends.
-fn is_running_compaction(message: &ChatMessageItem) -> bool {
-    message.role == ChatRole::Compaction
-        && serde_json::from_str::<serde_json::Value>(&message.content)
-            .ok()
-            .and_then(|value| value.get("state").and_then(|state| state.as_str()).map(|s| s == "running"))
-            .unwrap_or(false)
 }
 
 /// Re-read the current turn when it ends. Otherwise, refresh a running compaction or the latest answer.

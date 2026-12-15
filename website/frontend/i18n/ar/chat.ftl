@@ -518,13 +518,13 @@ tool-run-summary-cited-web = { $n ->
         [many] استشهاد بـ{ $n } صفحة ويب
        *[other] استشهاد بـ{ $n } صفحة ويب
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [zero] لا قراءة لمهارات ونصوص أدوات
-        [one] قراءة مهارة واحدة ونصوص الأدوات
-        [two] قراءة مهارتين ونصوص الأدوات
-        [few] قراءة { $n } مهارات ونصوص الأدوات
-        [many] قراءة { $n } مهارة ونصوص الأدوات
-       *[other] قراءة { $n } مهارة ونصوص الأدوات
+tool-run-summary-skills = { $n ->
+        [zero] { $n } مهارة
+        [one] مهارة واحدة
+        [two] مهارتان
+        [few] { $n } مهارات
+        [many] { $n } مهارة
+       *[other] { $n } مهارة
     }
 tool-run-summary-saved = { $n ->
         [zero] لا حفظ لملاحظات
@@ -558,7 +558,14 @@ tool-run-summary-other = { $n ->
         [many] { $n } استدعاءً آخر
        *[other] { $n } استدعاء آخر
     }
-tool-run-summary-failed = فشل { $failures }
+tool-run-summary-compaction = { $n ->
+        [zero] { $n } عملية ضغط
+        [one] عملية ضغط واحدة
+        [two] عمليتا ضغط
+        [few] { $n } عمليات ضغط
+        [many] { $n } عملية ضغط
+       *[other] { $n } عملية ضغط
+    }
 tool-run-summary-took = استغرق { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
         [zero] لا رسائل

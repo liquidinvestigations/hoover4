@@ -469,10 +469,10 @@ tool-run-summary-cited-web = { $n ->
         [few] a citat { $n } pagini web
        *[other] a citat { $n } de pagini web
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] a citit o abilitate și textele instrumentelor
-        [few] a citit { $n } abilități și textele instrumentelor
-       *[other] a citit { $n } de abilități și textele instrumentelor
+tool-run-summary-skills = { $n ->
+        [one] { $n } abilitate
+        [few] { $n } abilități
+       *[other] { $n } de abilități
     }
 tool-run-summary-saved = { $n ->
         [one] a salvat o notă
@@ -494,7 +494,11 @@ tool-run-summary-other = { $n ->
         [few] { $n } alte apeluri
        *[other] { $n } de alte apeluri
     }
-tool-run-summary-failed = eșuate: { $failures }
+tool-run-summary-compaction = { $n ->
+        [one] { $n } comprimare
+        [few] { $n } comprimări
+       *[other] { $n } de comprimări
+    }
 tool-run-summary-took = a durat { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } mesaj

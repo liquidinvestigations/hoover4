@@ -443,9 +443,9 @@ tool-run-summary-cited-web = { $n ->
         [one] cited { $n } web page
        *[other] cited { $n } web pages
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] read { $n } skill and tool texts
-       *[other] read { $n } skills and tool texts
+tool-run-summary-skills = { $n ->
+        [one] { $n } skill
+       *[other] { $n } skills
     }
 tool-run-summary-saved = { $n ->
         [one] saved { $n } note
@@ -463,7 +463,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } other call
        *[other] { $n } other calls
     }
-tool-run-summary-failed = { $failures } failed
+tool-run-summary-compaction = { $n ->
+        [one] { $n } compaction
+       *[other] { $n } compactions
+    }
 tool-run-summary-took = took { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } message

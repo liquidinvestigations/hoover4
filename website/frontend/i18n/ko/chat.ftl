@@ -417,12 +417,12 @@ tool-run-summary-browser = 브라우저 동작 { $n }회
 tool-run-summary-listed-the-entities-of = 문서 { $n }개의 개체 나열
 tool-run-summary-cited = 문서 { $n }개 인용
 tool-run-summary-cited-web = 웹 페이지 { $n }개 인용
-tool-run-summary-read-and-tool-texts = 스킬 및 도구 설명 { $n }개 읽음
+tool-run-summary-skills = 스킬 { $n }개
 tool-run-summary-saved = 메모 { $n }개 저장
 tool-run-summary-todo-list = 할 일 목록 호출 { $n }회
 tool-run-summary-to-the-agent = 에이전트에 대한 지시 { $n }개
 tool-run-summary-other = 기타 호출 { $n }회
-tool-run-summary-failed = { $failures }회 실패
+tool-run-summary-compaction = 컨텍스트 압축 { $n }회
 tool-run-summary-took = { $duration_text_ms } 소요
 chat-session-card-messages = { $session_message_count ->
     *[other] { $session_message_count } 개 메시지

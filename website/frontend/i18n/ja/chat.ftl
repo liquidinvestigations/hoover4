@@ -417,12 +417,12 @@ tool-run-summary-browser = ブラウザー操作 { $n } 件
 tool-run-summary-listed-the-entities-of = ドキュメント { $n } 件のエンティティを一覧表示
 tool-run-summary-cited = ドキュメント { $n } 件を引用
 tool-run-summary-cited-web = ウェブページ { $n } 件を引用
-tool-run-summary-read-and-tool-texts = スキルとツールの説明 { $n } 件を読み取り
+tool-run-summary-skills = スキル { $n } 件
 tool-run-summary-saved = メモ { $n } 件を保存
 tool-run-summary-todo-list = ToDoリストの呼び出し { $n } 件
 tool-run-summary-to-the-agent = エージェントへの指示 { $n } 件
 tool-run-summary-other = その他の呼び出し { $n } 件
-tool-run-summary-failed = 失敗 { $failures } 件
+tool-run-summary-compaction = コンテキスト圧縮 { $n } 回
 tool-run-summary-took = 所要時間 { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     *[other] { $session_message_count } 件のメッセージ

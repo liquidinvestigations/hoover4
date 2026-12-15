@@ -469,10 +469,10 @@ tool-run-summary-cited-web = citirano: { $n ->
         [few] { $n } web stranice
        *[other] { $n } web stranica
     }
-tool-run-summary-read-and-tool-texts = pročitano: { $n ->
-        [one] { $n } vještina i tekst alata
-        [few] { $n } vještine i tekstovi alata
-       *[other] { $n } vještina i tekstova alata
+tool-run-summary-skills = { $n ->
+        [one] { $n } vještina
+        [few] { $n } vještine
+       *[other] { $n } vještina
     }
 tool-run-summary-saved = spremljeno: { $n ->
         [one] { $n } bilješka
@@ -494,7 +494,11 @@ tool-run-summary-other = { $n ->
         [few] { $n } druga poziva
        *[other] { $n } drugih poziva
     }
-tool-run-summary-failed = neuspjelo: { $failures }
+tool-run-summary-compaction = { $n ->
+        [one] { $n } sažimanje
+        [few] { $n } sažimanja
+       *[other] { $n } sažimanja
+    }
 tool-run-summary-took = trajalo: { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } poruka

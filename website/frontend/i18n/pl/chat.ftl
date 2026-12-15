@@ -473,11 +473,11 @@ tool-run-summary-cited-web = { $n ->
         [many] zacytowano { $n } stron internetowych
        *[other] zacytowano { $n } strony internetowej
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] przeczytano { $n } umiejętność i opisy narzędzi
-        [few] przeczytano { $n } umiejętności i opisy narzędzi
-        [many] przeczytano { $n } umiejętności i opisy narzędzi
-       *[other] przeczytano { $n } umiejętności i opisy narzędzi
+tool-run-summary-skills = { $n ->
+        [one] { $n } umiejętność
+        [few] { $n } umiejętności
+        [many] { $n } umiejętności
+       *[other] { $n } umiejętności
     }
 tool-run-summary-saved = { $n ->
         [one] zapisano { $n } notatkę
@@ -503,7 +503,12 @@ tool-run-summary-other = { $n ->
         [many] { $n } innych wywołań
        *[other] { $n } innego wywołania
     }
-tool-run-summary-failed = nieudane: { $failures }
+tool-run-summary-compaction = { $n ->
+        [one] { $n } zagęszczenie
+        [few] { $n } zagęszczenia
+        [many] { $n } zagęszczeń
+       *[other] { $n } zagęszczenia
+    }
 tool-run-summary-took = trwało { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } wiadomość

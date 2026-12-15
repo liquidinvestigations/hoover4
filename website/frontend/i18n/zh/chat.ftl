@@ -417,12 +417,12 @@ tool-run-summary-browser = { $n } 次浏览器操作
 tool-run-summary-listed-the-entities-of = 列出了 { $n } 个文档的实体
 tool-run-summary-cited = 引用了 { $n } 个文档
 tool-run-summary-cited-web = 引用了 { $n } 个网页
-tool-run-summary-read-and-tool-texts = 读取了 { $n } 个技能和工具说明
+tool-run-summary-skills = { $n } 个技能
 tool-run-summary-saved = 保存了 { $n } 条笔记
 tool-run-summary-todo-list = { $n } 次待办列表调用
 tool-run-summary-to-the-agent = { $n } 条给智能体的指令
 tool-run-summary-other = { $n } 次其他调用
-tool-run-summary-failed = { $failures } 个失败
+tool-run-summary-compaction = { $n } 次上下文压缩
 tool-run-summary-took = 耗时 { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     *[other] { $session_message_count } 条消息

@@ -232,6 +232,17 @@ pub fn ChatTranscript(
             turn.server_now_ms.saturating_sub(start).clamp(0, i64::from(u32::MAX)) as u32
         })
     });
+    // The final group shows as live while its newest row is a running compaction, also
+    // with no live tool rows. This changes only the open state and the elapsed counter.
+    // The stream rows join a group only at `live_group_start`.
+    let compacting_start = if stream_live { compacting_group(&messages, &segments) } else { None };
+    let compacting_elapsed = compacting_start.and_then(|start| {
+        let turn = stream.as_ref()?;
+        let before = start.checked_sub(1).and_then(|index| messages.get(index)).unwrap_or(&messages[start]);
+        timestamp_ms(&before.created_ms).map(|from| {
+            turn.server_now_ms.saturating_sub(from).clamp(0, i64::from(u32::MAX)) as u32
+        })
+    });
 
     rsx! {
         div {
@@ -262,8 +273,14 @@ pub fn ChatTranscript(
                             )
                         },
                         force_open: active_msg.is_some_and(|a| (start..end).contains(&a)),
-                        live: live_group_start == Some(start),
-                        elapsed_ms: if live_group_start == Some(start) { live_elapsed } else { None },
+                        live: live_group_start == Some(start) || compacting_start == Some(start),
+                        elapsed_ms: if live_group_start == Some(start) {
+                            live_elapsed
+                        } else if compacting_start == Some(start) {
+                            compacting_elapsed
+                        } else {
+                            None
+                        },
                         narration: newest_fragment(
                             &fragments,
                             messages[start..end].iter().map(|m| m.seq).chain(
@@ -535,32 +552,47 @@ fn is_question(message: &ChatMessageItem) -> bool {
     message.role == ChatRole::Tool && message.tool_name == "ask_user"
 }
 
-/// Whether the range renders as a collapsible group. A lone answer, user message or other
-/// row renders on its own, and so does a question, which is a top-level interaction.
-fn is_group(messages: &[ChatMessageItem], start: usize, end: usize) -> bool {
-    let first = &messages[start];
-    !(end - start == 1
-        && (first.role != ChatRole::Tool && !first.role.is_instruction() && !answer_replaced(messages, start)
-            || is_question(first)))
+/// Whether the row at `i` belongs in a tool group: a tool row, a compaction line, an
+/// instruction to the agent, or an answer that a later answer replaces. A question is a
+/// top-level interaction, so it never belongs in a group.
+fn group_member(messages: &[ChatMessageItem], i: usize) -> bool {
+    let m = &messages[i];
+    !is_question(m)
+        && (m.role == ChatRole::Tool
+            || m.role == ChatRole::Compaction
+            || m.role.is_instruction()
+            || answer_replaced(messages, i))
 }
 
-/// The rows of `messages` as index ranges: each run of consecutive tool and instruction
-/// rows is one range, and each other row is a range of its own. A todo call that shows a
-/// task summary (`summaries`) ends its range, so the summary follows the group and later
-/// calls start another group. A todo call without a summary stays inside its group.
+/// Whether the range renders as a collapsible group. A lone answer, user message or other
+/// row renders on its own, and so does a question. A lone compaction line renders as a
+/// group, so the transcript shows one form for it.
+fn is_group(messages: &[ChatMessageItem], start: usize, end: usize) -> bool {
+    end - start > 1 || group_member(messages, start)
+}
+
+/// Whether a row is a compaction line that is still running. The worker writes the line
+/// twice at one seq: `running` when the compaction starts, and `done` when its model step
+/// ends.
+pub(crate) fn is_running_compaction(message: &ChatMessageItem) -> bool {
+    message.role == ChatRole::Compaction
+        && serde_json::from_str::<serde_json::Value>(&message.content)
+            .ok()
+            .and_then(|value| value.get("state").and_then(|state| state.as_str()).map(|s| s == "running"))
+            .unwrap_or(false)
+}
+
+/// The rows of `messages` as index ranges: each run of consecutive group members
+/// (`group_member`) is one range, and each other row is a range of its own. A todo call
+/// that shows a task summary (`summaries`) ends its range, so the summary follows the group
+/// and later calls start another group. A todo call without a summary stays inside its group.
 fn tool_run_segments(messages: &[ChatMessageItem], summaries: &HashMap<usize, common::chat_types::TodoSnapshot>) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
-    for (i, m) in messages.iter().enumerate() {
-        if is_question(m) {
-            out.push((i, i + 1));
-            continue;
-        }
+    for i in 0..messages.len() {
         match out.last_mut() {
             Some((start, end))
-                if (m.role == ChatRole::Tool || m.role.is_instruction() || answer_replaced(messages, i))
-                    && (messages[*start].role == ChatRole::Tool
-                        || messages[*start].role.is_instruction() || answer_replaced(messages, *start))
-                    && !is_question(&messages[*start])
+                if group_member(messages, i)
+                    && group_member(messages, *start)
                     && !summaries.contains_key(&(*end - 1)) =>
             {
                 *end = i + 1;
@@ -585,7 +617,7 @@ fn live_group_start(
     let (start, end) = segments.last().copied()?;
     let first = &messages[start];
     if end == messages.len()
-        && (first.role == ChatRole::Tool || first.role.is_instruction())
+        && (first.role == ChatRole::Tool || first.role == ChatRole::Compaction || first.role.is_instruction())
         && !is_question(first)
         && !summaries.contains_key(&(end - 1))
     {
@@ -593,6 +625,13 @@ fn live_group_start(
     } else {
         None
     }
+}
+
+/// The start of the final group when its newest row is a running compaction line.
+fn compacting_group(messages: &[ChatMessageItem], segments: &[(usize, usize)]) -> Option<usize> {
+    let (start, end) = segments.last().copied()?;
+    (end == messages.len() && is_group(messages, start, end) && is_running_compaction(&messages[end - 1]))
+        .then_some(start)
 }
 
 /// Where the live answer's reasoning renders: inside the stored group that starts at the
@@ -637,12 +676,14 @@ fn ToolRunGroup(
 ) -> Element {
     let mut open = use_signal(|| false);
     let mut was_live = use_signal(|| false);
-    use_effect(move || {
+    // `live` is a prop, so the effect observes it with `use_reactive!`. The group keeps its
+    // key when a running compaction ends, and it must close at that render.
+    use_effect(use_reactive!(|live| {
         if live != *was_live.peek() {
             was_live.set(live);
             open.set(live);
         }
-    });
+    }));
     let shown = *open.read() || force_open;
     let action = if shown { tr!("chat-transcript-hide") } else { tr!("chat-transcript-show") };
     rsx! {
@@ -2051,6 +2092,65 @@ mod tests {
             row(4, ChatRole::Tool, "read_documents", "", ""),
         ];
         assert_eq!(tool_run_segments(&messages, &HashMap::new()), vec![(0, 4)]);
+    }
+
+    fn compaction(seq: u32, state: &str) -> ChatMessageItem {
+        row(seq, ChatRole::Compaction, "", "", &format!(r#"{{"state":"{state}","tokens_before":90000,"target":40000}}"#))
+    }
+
+    #[test]
+    fn a_compaction_line_joins_the_tool_rows_around_it() {
+        let messages = vec![
+            row(1, ChatRole::User, "", "", "q"),
+            row(2, ChatRole::Tool, "search_collections", "", ""),
+            compaction(3, "done"),
+            row(4, ChatRole::Tool, "read_documents", "", ""),
+            row(5, ChatRole::Assistant, "", "", "answer"),
+        ];
+        let segments = tool_run_segments(&messages, &HashMap::new());
+        assert_eq!(segments, vec![(0, 1), (1, 4), (4, 5)]);
+        assert!(is_group(&messages, 1, 4));
+    }
+
+    #[test]
+    fn a_lone_compaction_line_renders_as_a_group() {
+        let messages = vec![row(1, ChatRole::User, "", "", "q"), compaction(2, "done"), row(3, ChatRole::Assistant, "", "", "answer")];
+        let segments = tool_run_segments(&messages, &HashMap::new());
+        assert_eq!(segments, vec![(0, 1), (1, 2), (2, 3)]);
+        assert!(is_group(&messages, 1, 2));
+        assert!(!is_group(&messages, 0, 1));
+        assert!(!is_group(&messages, 2, 3));
+    }
+
+    #[test]
+    fn a_running_compaction_keeps_one_group_that_is_live_until_the_done_write() {
+        let mut messages = vec![
+            row(1, ChatRole::User, "", "", "q"),
+            row(2, ChatRole::Tool, "search_collections", "", ""),
+            compaction(3, "running"),
+        ];
+        let segments = tool_run_segments(&messages, &HashMap::new());
+        assert_eq!(segments, vec![(0, 1), (1, 3)]);
+        assert_eq!(compacting_group(&messages, &segments), Some(1));
+        // No live tool rows: the stream does not join the group, and the summary has no
+        // running-call suffix.
+        assert_eq!(live_group_start(&messages, &segments, &HashMap::new(), false), None);
+        let running_summary = tool_run_summary(&messages[1..3], Some(1_000));
+        assert_eq!(running_summary, "Searched 1 term, 1 compaction, took 1s");
+
+        // The done write replaces the row at the same seq.
+        messages[2] = compaction(3, "done");
+        let segments = tool_run_segments(&messages, &HashMap::new());
+        assert_eq!(segments, vec![(0, 1), (1, 3)]);
+        assert_eq!(compacting_group(&messages, &segments), None);
+        assert_eq!(tool_run_summary(&messages[1..3], Some(1_000)), running_summary);
+    }
+
+    #[test]
+    fn live_tools_join_a_final_group_that_starts_with_a_compaction() {
+        let messages = vec![row(1, ChatRole::User, "", "", "q"), compaction(2, "done")];
+        let segments = tool_run_segments(&messages, &HashMap::new());
+        assert_eq!(live_group_start(&messages, &segments, &HashMap::new(), true), Some(1));
     }
 
     #[test]

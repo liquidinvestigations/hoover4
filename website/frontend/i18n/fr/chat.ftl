@@ -455,9 +455,9 @@ tool-run-summary-cited-web = { $n ->
         [one] { $n } page Web citée
        *[other] { $n } pages Web citées
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] { $n } compétence et textes d’outils lus
-       *[other] { $n } compétences et textes d’outils lus
+tool-run-summary-skills = { $n ->
+        [one] { $n } compétence
+       *[other] { $n } compétences
     }
 tool-run-summary-saved = { $n ->
         [one] { $n } note enregistrée
@@ -475,7 +475,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } autre appel
        *[other] { $n } autres appels
     }
-tool-run-summary-failed = { $failures } en échec
+tool-run-summary-compaction = { $n ->
+        [one] { $n } compactage
+       *[other] { $n } compactages
+    }
 tool-run-summary-took = durée : { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } message

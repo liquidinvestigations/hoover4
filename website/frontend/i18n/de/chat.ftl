@@ -468,10 +468,9 @@ tool-run-summary-cited-web =
         [one] { $n } Webseite zitiert
        *[other] { $n } Webseiten zitiert
     }
-tool-run-summary-read-and-tool-texts =
-    { $n ->
-        [one] { $n } Skill und Werkzeugtexte gelesen
-       *[other] { $n } Skills und Werkzeugtexte gelesen
+tool-run-summary-skills = { $n ->
+        [one] { $n } Skill
+       *[other] { $n } Skills
     }
 tool-run-summary-saved =
     { $n ->
@@ -493,7 +492,10 @@ tool-run-summary-other =
         [one] { $n } anderer Aufruf
        *[other] { $n } andere Aufrufe
     }
-tool-run-summary-failed = { $failures } fehlgeschlagen
+tool-run-summary-compaction = { $n ->
+        [one] { $n } Komprimierung
+       *[other] { $n } Komprimierungen
+    }
 tool-run-summary-took = dauerte { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } Nachricht

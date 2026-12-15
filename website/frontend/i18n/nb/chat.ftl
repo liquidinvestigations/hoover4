@@ -457,9 +457,9 @@ tool-run-summary-cited-web = { $n ->
         [one] henviste til { $n } nettside
        *[other] henviste til { $n } nettsider
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] leste { $n } ferdighet og verktøytekster
-       *[other] leste { $n } ferdigheter og verktøytekster
+tool-run-summary-skills = { $n ->
+        [one] { $n } ferdighet
+       *[other] { $n } ferdigheter
     }
 tool-run-summary-saved = { $n ->
         [one] lagret { $n } notat
@@ -477,7 +477,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } annet kall
        *[other] { $n } andre kall
     }
-tool-run-summary-failed = { $failures } mislyktes
+tool-run-summary-compaction = { $n ->
+        [one] { $n } komprimering
+       *[other] { $n } komprimeringer
+    }
 tool-run-summary-took = tok { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } melding

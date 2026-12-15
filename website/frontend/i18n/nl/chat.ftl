@@ -457,9 +457,9 @@ tool-run-summary-cited-web = { $n ->
         [one] { $n } webpagina aangehaald
        *[other] { $n } webpagina's aangehaald
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] { $n } vaardigheid en tooltekst gelezen
-       *[other] { $n } vaardigheden en toolteksten gelezen
+tool-run-summary-skills = { $n ->
+        [one] { $n } vaardigheid
+       *[other] { $n } vaardigheden
     }
 tool-run-summary-saved = { $n ->
         [one] { $n } notitie opgeslagen
@@ -477,7 +477,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } andere aanroep
        *[other] { $n } andere aanroepen
     }
-tool-run-summary-failed = { $failures } mislukt
+tool-run-summary-compaction = { $n ->
+        [one] { $n } contextsamenvatting
+       *[other] { $n } contextsamenvattingen
+    }
 tool-run-summary-took = duurde { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } bericht

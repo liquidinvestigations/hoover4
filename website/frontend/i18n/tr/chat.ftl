@@ -418,12 +418,12 @@ tool-run-summary-browser = { $n } tarayıcı eylemi
 tool-run-summary-listed-the-entities-of = { $n } belgenin varlıkları listelendi
 tool-run-summary-cited = { $n } belgeye atıf yapıldı
 tool-run-summary-cited-web = { $n } web sayfasına atıf yapıldı
-tool-run-summary-read-and-tool-texts = { $n } beceri ve araç metni okundu
+tool-run-summary-skills = { $n } beceri
 tool-run-summary-saved = { $n } not kaydedildi
 tool-run-summary-todo-list = { $n } yapılacaklar listesi çağrısı
 tool-run-summary-to-the-agent = ajana { $n } talimat
 tool-run-summary-other = { $n } diğer çağrı
-tool-run-summary-failed = { $failures } başarısız
+tool-run-summary-compaction = { $n } sıkıştırma
 tool-run-summary-took = { $duration_text_ms } sürdü
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } mesaj

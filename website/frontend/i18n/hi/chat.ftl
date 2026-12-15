@@ -449,9 +449,9 @@ tool-run-summary-cited-web = { $n ->
         [one] { $n } वेब पेज उद्धृत किया
        *[other] { $n } वेब पेज उद्धृत किए
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] { $n } स्किल और टूल टेक्स्ट पढ़े
-       *[other] { $n } स्किल और टूल टेक्स्ट पढ़े
+tool-run-summary-skills = { $n ->
+        [one] { $n } स्किल
+       *[other] { $n } स्किल
     }
 tool-run-summary-saved = { $n ->
         [one] { $n } नोट सहेजा
@@ -469,7 +469,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } अन्य कॉल
        *[other] { $n } अन्य कॉल
     }
-tool-run-summary-failed = { $failures } विफल
+tool-run-summary-compaction = { $n ->
+        [one] { $n } संक्षेपण
+       *[other] { $n } संक्षेपण
+    }
 tool-run-summary-took = { $duration_text_ms } लगे
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } संदेश

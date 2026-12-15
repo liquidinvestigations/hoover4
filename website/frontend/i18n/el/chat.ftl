@@ -455,9 +455,9 @@ tool-run-summary-cited-web = { $n ->
         [one] παρέθεσε { $n } ιστοσελίδα
        *[other] παρέθεσε { $n } ιστοσελίδες
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] διάβασε { $n } δεξιότητα και κείμενα εργαλείων
-       *[other] διάβασε { $n } δεξιότητες και κείμενα εργαλείων
+tool-run-summary-skills = { $n ->
+        [one] { $n } δεξιότητα
+       *[other] { $n } δεξιότητες
     }
 tool-run-summary-saved = { $n ->
         [one] αποθήκευσε { $n } σημείωση
@@ -475,7 +475,10 @@ tool-run-summary-other = { $n ->
         [one] { $n } άλλη κλήση
        *[other] { $n } άλλες κλήσεις
     }
-tool-run-summary-failed = { $failures } απέτυχαν
+tool-run-summary-compaction = { $n ->
+        [one] { $n } συμπίεση
+       *[other] { $n } συμπιέσεις
+    }
 tool-run-summary-took = διήρκεσε { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } μήνυμα

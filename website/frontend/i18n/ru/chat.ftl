@@ -473,11 +473,11 @@ tool-run-summary-cited-web = { $n ->
         [many] ссылки на { $n } веб-страниц
        *[other] ссылки на { $n } веб-страницы
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] прочитан { $n } навык и тексты инструментов
-        [few] прочитано { $n } навыка и тексты инструментов
-        [many] прочитано { $n } навыков и тексты инструментов
-       *[other] прочитано { $n } навыка и тексты инструментов
+tool-run-summary-skills = { $n ->
+        [one] { $n } навык
+        [few] { $n } навыка
+        [many] { $n } навыков
+       *[other] { $n } навыка
     }
 tool-run-summary-saved = { $n ->
         [one] сохранена { $n } заметка
@@ -503,7 +503,12 @@ tool-run-summary-other = { $n ->
         [many] { $n } других вызовов
        *[other] { $n } других вызова
     }
-tool-run-summary-failed = сбоев: { $failures }
+tool-run-summary-compaction = { $n ->
+        [one] { $n } сжатие
+        [few] { $n } сжатия
+        [many] { $n } сжатий
+       *[other] { $n } сжатия
+    }
 tool-run-summary-took = заняло { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } сообщение

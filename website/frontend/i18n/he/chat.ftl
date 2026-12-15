@@ -469,10 +469,10 @@ tool-run-summary-cited-web = { $n ->
         [two] ציטט שני דפי אינטרנט
        *[other] ציטט { $n } דפי אינטרנט
     }
-tool-run-summary-read-and-tool-texts = { $n ->
-        [one] קרא מיומנות אחת וטקסטים של כלים
-        [two] קרא שתי מיומנויות וטקסטים של כלים
-       *[other] קרא { $n } מיומנויות וטקסטים של כלים
+tool-run-summary-skills = { $n ->
+        [one] מיומנות אחת
+        [two] שתי מיומנויות
+       *[other] { $n } מיומנויות
     }
 tool-run-summary-saved = { $n ->
         [one] שמר הערה אחת
@@ -494,7 +494,11 @@ tool-run-summary-other = { $n ->
         [two] שתי קריאות אחרות
        *[other] { $n } קריאות אחרות
     }
-tool-run-summary-failed = { $failures } נכשלו
+tool-run-summary-compaction = { $n ->
+        [one] כיווץ אחד
+        [two] שני כיווצים
+       *[other] { $n } כיווצים
+    }
 tool-run-summary-took = ארך { $duration_text_ms }
 chat-session-card-messages = { $session_message_count ->
     [one] { $session_message_count } הודעה

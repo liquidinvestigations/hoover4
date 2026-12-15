@@ -352,6 +352,11 @@ def compaction(_name: str, _username: str) -> dict:
         user("Which testdata document gives the energy density conversion?"),
         search_row(),
         {"role": "compaction", "content": json.dumps(line)},
+        tool("read_documents",
+             {"collectionname": COLLECTION, "file_hash": [DOC_SHORT], "page": 1},
+             {"items": [{"collectionname": COLLECTION, "file_hash": DOC_SHORT, "page": 1,
+                         "min_page": 1, "max_page": 1, "path": DOC_PATH, "text": PAGE_TEXT}]},
+             doc_ref(page_id=1)),
         answer("The sample document gives the conversion in its unit table."),
     ]}
 

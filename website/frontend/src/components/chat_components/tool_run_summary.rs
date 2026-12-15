@@ -2,11 +2,11 @@
 //!
 //! The transcript shows each run of tool rows collapsed behind this line, and the line
 //! expands to the cards. The line counts what the calls did, in a fixed order of kinds,
-//! then the failed calls, then the time the run took. The time is always shown.
+//! then the compaction lines, then the time the run took. The time is always shown. A
+//! failed call counts in the units of its kind, the same as a successful call.
 
-use common::chat_types::ChatMessageItem;
+use common::chat_types::{ChatMessageItem, ChatRole};
 
-use crate::components::chat_components::tool_cards::{tool_content, tool_failure};
 use crate::tr;
 
 /// One kind of call on the summary line. The line lists the kinds in this order.
@@ -25,6 +25,7 @@ enum Kind {
     Todo,
     Instruction,
     Other,
+    Compaction,
 }
 
 impl Kind {
@@ -58,11 +59,12 @@ impl Kind {
             Kind::Entities => tr!("tool-run-summary-listed-the-entities-of", n: n),
             Kind::Cite => tr!("tool-run-summary-cited", n: n),
             Kind::WebCite => tr!("tool-run-summary-cited-web", n: n),
-            Kind::Skill => tr!("tool-run-summary-read-and-tool-texts", n: n),
+            Kind::Skill => tr!("tool-run-summary-skills", n: n),
             Kind::Note => tr!("tool-run-summary-saved", n: n),
             Kind::Todo => tr!("tool-run-summary-todo-list", n: n),
             Kind::Instruction => tr!("tool-run-summary-to-the-agent", n: n),
             Kind::Other => tr!("tool-run-summary-other", n: n),
+            Kind::Compaction => tr!("tool-run-summary-compaction", n: n),
         }
     }
 }
@@ -97,14 +99,6 @@ fn units(kind: Kind, args: &serde_json::Value) -> u64 {
         _ => 1,
     };
     n.max(1)
-}
-
-/// True when the stored result of a tool row says that the call failed.
-fn failed(message: &ChatMessageItem) -> bool {
-    tool_content(&message.tool_output)
-        .as_ref()
-        .and_then(tool_failure)
-        .is_some()
 }
 
 /// Milliseconds since 1970 of a stored time: `2026-09-26 23:31:52.213`, or the same with a
@@ -162,32 +156,27 @@ pub fn run_duration_ms(before: Option<&ChatMessageItem>, rows: &[ChatMessageItem
 }
 
 /// The summary line of a run of tool rows, for example `Searched 20 terms, read 8
-/// documents, 2 failed, took 8m12s`. `duration_ms` is `None` when no time could be read,
+/// documents, 1 compaction, took 8m12s`. `duration_ms` is `None` when no time could be read,
 /// and the line then says so.
 pub fn tool_run_summary(rows: &[ChatMessageItem], duration_ms: Option<i64>) -> String {
     let mut counts: Vec<(Kind, u64)> = Vec::new();
-    let mut failures = 0u64;
     for row in rows {
-        if row.role == common::chat_types::ChatRole::Assistant { continue; }
-        let kind = if row.role.is_instruction() {
+        if row.role == ChatRole::Assistant { continue; }
+        let kind = if row.role == ChatRole::Compaction {
+            Kind::Compaction
+        } else if row.role.is_instruction() {
             Kind::Instruction
         } else {
             Kind::of(&row.tool_name)
         };
-        let n = units(kind, &arguments(&row.tool_input));
+        let n = if kind == Kind::Compaction { 1 } else { units(kind, &arguments(&row.tool_input)) };
         match counts.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, total)) => *total += n,
             None => counts.push((kind, n)),
         }
-        if failed(row) {
-            failures += 1;
-        }
     }
     counts.sort_by_key(|(kind, _)| *kind);
     let mut parts: Vec<String> = counts.into_iter().map(|(kind, n)| kind.phrase(n)).collect();
-    if failures > 0 {
-        parts.push(tr!("tool-run-summary-failed", failures: failures.to_string()));
-    }
     parts.push(match duration_ms {
         Some(ms) => tr!("tool-run-summary-took", duration_text_ms: (duration_text(ms)).to_string()),
         None => "time not recorded".to_string(),
@@ -230,11 +219,16 @@ mod tests {
     }
 
     #[test]
-    fn a_run_counts_terms_and_documents_in_kind_order_then_failures_then_time() {
+    fn a_run_counts_kinds_in_order_then_compactions_then_time_and_no_failures() {
+        let mut compaction = tool("", "", "", "2026-09-26 23:32:30.000");
+        compaction.role = ChatRole::Compaction;
+        compaction.content = r#"{"state": "done", "tokens_before": 90000, "tokens_after": 20000}"#.into();
         let rows = vec![
             tool("read_documents", r#"{"collectionname": "enron", "file_hash": ["a", "b", "c"]}"#, "{}", "2026-09-26 23:33:18.542"),
             tool("search_collections", r#"{"queries": ["x", "y", "z"]}"#, "{}", "2026-09-26 23:32:05.106"),
             tool("search_collections", r#"{"query": "w"}"#, r#"{"success": false, "error": "repeated_call"}"#, "2026-09-26 23:32:13.452"),
+            compaction,
+            tool("read_skill", r#"{"name": "email"}"#, "{}", "2026-09-26 23:32:40.000"),
             tool("write_todo", r#"{"goal": "g", "steps": ["a"]}"#, "{}", "2026-09-26 23:31:57.414"),
         ];
         let before = tool("", "", "", "2026-09-26 23:31:52.213");
@@ -242,7 +236,7 @@ mod tests {
         assert_eq!(ms, Some(86_329));
         assert_eq!(
             tool_run_summary(&rows, ms),
-            "Searched 4 terms, read 3 documents, 1 todo list call, 1 failed, took 1m26s"
+            "Searched 4 terms, read 3 documents, 1 skill, 1 todo list call, 1 compaction, took 1m26s"
         );
     }
 
