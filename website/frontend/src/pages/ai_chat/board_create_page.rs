@@ -219,13 +219,24 @@ pub fn AiBoardCreatePage() -> Element {
                             value: "{title}", oninput: move |e| title.set(e.value()),
                         }
                     }
-                    for (index, (key, text)) in goal_rows.into_iter().enumerate() {
-                        label { key: "{key}", style: FIELD_LABEL,
-                            if goal_count == 1 { {tr!("chat-board-create-goal")} } else { {tr!("chat-board-create-goal-2", index_1: (index + 1).to_string())} }
+                    // A goal row is a `div`, not a `label`. The editor is `contenteditable` and
+                    // is no labelable element, so a label would forward a click in the editor to
+                    // the Remove button. The editor takes the row heading as its accessible name.
+                    for (key, text, name) in goal_rows.into_iter().enumerate().map(|(index, (key, text))| {
+                        let name = if goal_count == 1 {
+                            tr!("chat-board-create-goal")
+                        } else {
+                            tr!("chat-board-create-goal-2", index_1: (index + 1).to_string())
+                        };
+                        (key, text, name)
+                    }) {
+                        div { key: "{key}", style: FIELD_LABEL,
+                            span { "{name}" }
                             div { style: "display: flex; gap: 6px; align-items: flex-start; font-weight: 400;",
                                 ReferenceInput {
                                     class: "x-board-goal".to_string(),
                                     style: "{TEXTAREA} {THREE_LINES}",
+                                    label: name.clone(),
                                     value: text,
                                     on_change: move |value: RichText| {
                                         if let Some(entry) = goals.write().iter_mut().find(|(k, _)| *k == key) {
@@ -267,13 +278,22 @@ pub fn AiBoardCreatePage() -> Element {
                             on_change: move |value| context.set(value),
                         }
                     }
-                    for (index, (key, text)) in hint_rows.into_iter().enumerate() {
-                        label { key: "{key}", style: FIELD_LABEL,
-                            if hint_count == 1 { {tr!("chat-board-create-hint-optional")} } else { {tr!("chat-board-create-hint-n-optional", index_1: (index + 1).to_string())} }
+                    // A hint row is a `div` for the reason that a goal row is.
+                    for (key, text, name) in hint_rows.into_iter().enumerate().map(|(index, (key, text))| {
+                        let name = if hint_count == 1 {
+                            tr!("chat-board-create-hint-optional")
+                        } else {
+                            tr!("chat-board-create-hint-n-optional", index_1: (index + 1).to_string())
+                        };
+                        (key, text, name)
+                    }) {
+                        div { key: "{key}", style: FIELD_LABEL,
+                            span { "{name}" }
                             div { style: "display: flex; gap: 6px; align-items: flex-start; font-weight: 400;",
                                 ReferenceInput {
                                     class: "x-board-hint".to_string(),
                                     style: "{TEXTAREA} {TWO_LINES}",
+                                    label: name.clone(),
                                     value: text,
                                     on_change: move |value: RichText| {
                                         if let Some(entry) = hints.write().iter_mut().find(|(k, _)| *k == key) {
