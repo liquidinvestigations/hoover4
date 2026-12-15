@@ -52,6 +52,8 @@ chat-tool-cards-hide = Skjul
 chat-tool-cards-expand = Utvid
 chat-tool-cards-hide-raw-json = Skjul rå JSON
 chat-tool-cards-show-raw-json = Vis rå JSON
+chat-tool-cards-status-success = Status: vellykket
+chat-tool-cards-status-error = Status: feil
 cards-result-cards-search-this = Søk i denne
 cards-result-cards-search-every-collection = Søk i alle samlinger
 cards-result-cards-form = Form { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Argumenter
 cards-result-cards-list-after-the-call = Liste etter kallet: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· erstatter { $replaces_id }
 cards-result-cards-the-list-at-this-version = Listen i denne versjonen er ikke lagret.
-web-search-card-these-sources-returned-nothing-so = Disse kildene ga ingenting, så resultatene kommer fra færre kilder enn tiltenkt
-web-search-card-u-degraded = ⚠ { $degraded_len } svekket
 web-search-card-form = Form { $index }: { $form }
-web-search-card-no-results-from = Ingen resultater fra: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Ingen resultater: { $n } søkemotor
+       *[other] Ingen resultater: { $n } søkemotorer
+    }
 web-search-card-no-results-every-source-answered = Ingen resultater. Alle kilder svarte, og ingen av dem hadde noe for dette søket.
 web-search-card-the-lowest-ranked-results-were = De lavest rangerte resultatene ble utelatt slik at dette kallet får plass i transkripsjonen. Assistenten så alle sammen.
 web-search-card-view-search-details = Vis søkedetaljer.
@@ -518,7 +521,6 @@ cards-browser-card-chose-an-option-in = valgte et alternativ i { $element }
 cards-browser-card-could-not-choose-an-option = kunne ikke velge et alternativ i { $element }
 cards-browser-card-hovered = holdt musepekeren over { $element }
 cards-browser-card-could-not-hover = kunne ikke holde musepekeren over { $element }
-cards-browser-card-failed = { $bare } – mislyktes
 cards-entities-card-listed-entities-document =
     listet opp entiteter · { $count ->
         [one] { $count } dokument

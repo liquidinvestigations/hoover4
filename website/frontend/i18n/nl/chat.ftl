@@ -52,6 +52,8 @@ chat-tool-cards-hide = Verbergen
 chat-tool-cards-expand = Uitklappen
 chat-tool-cards-hide-raw-json = Ruwe JSON verbergen
 chat-tool-cards-show-raw-json = Ruwe JSON tonen
+chat-tool-cards-status-success = Status: geslaagd
+chat-tool-cards-status-error = Status: fout
 cards-result-cards-search-this = Hierop zoeken
 cards-result-cards-search-every-collection = In alle collecties zoeken
 cards-result-cards-form = Variant { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Argumenten
 cards-result-cards-list-after-the-call = Lijst na de aanroep: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· vervangt { $replaces_id }
 cards-result-cards-the-list-at-this-version = De lijst in deze versie is niet opgeslagen.
-web-search-card-these-sources-returned-nothing-so = Deze bronnen leverden niets op, dus de resultaten komen van minder bronnen dan bedoeld
-web-search-card-u-degraded = ⚠ { $degraded_len } verminderd
 web-search-card-form = Variant { $index }: { $form }
-web-search-card-no-results-from = Geen resultaten van: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Geen resultaten: { $n } zoekmachine
+       *[other] Geen resultaten: { $n } zoekmachines
+    }
 web-search-card-no-results-every-source-answered = Geen resultaten. Elke bron heeft geantwoord en geen enkele had iets voor deze zoekopdracht.
 web-search-card-the-lowest-ranked-results-were = De laagst gerangschikte resultaten zijn weggelaten zodat deze aanroep in het transcript past. De assistent heeft ze allemaal gezien.
 web-search-card-view-search-details = Zoekdetails bekijken.
@@ -518,7 +521,6 @@ cards-browser-card-chose-an-option-in = een optie gekozen in { $element }
 cards-browser-card-could-not-choose-an-option = kon geen optie kiezen in { $element }
 cards-browser-card-hovered = de muisaanwijzer boven { $element } gehouden
 cards-browser-card-could-not-hover = kon de muisaanwijzer niet boven { $element } houden
-cards-browser-card-failed = { $bare } — mislukt
 cards-entities-card-listed-entities-document = entiteiten opgesomd · { $count } { $count ->
         [one] document
        *[other] documenten

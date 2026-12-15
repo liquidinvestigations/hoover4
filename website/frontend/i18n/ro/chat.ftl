@@ -52,6 +52,8 @@ chat-tool-cards-hide = Ascunde
 chat-tool-cards-expand = Extinde
 chat-tool-cards-hide-raw-json = Ascunde JSON-ul brut
 chat-tool-cards-show-raw-json = Afișează JSON-ul brut
+chat-tool-cards-status-success = Stare: reușită
+chat-tool-cards-status-error = Stare: eroare
 cards-result-cards-search-this = Caută aceasta
 cards-result-cards-search-every-collection = Caută în toate colecțiile
 cards-result-cards-form = Varianta { $index }: { $form }
@@ -71,10 +73,12 @@ cards-result-cards-arguments = Argumente
 cards-result-cards-list-after-the-call = Lista după apel: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· înlocuiește { $replaces_id }
 cards-result-cards-the-list-at-this-version = Lista din această versiune nu este stocată.
-web-search-card-these-sources-returned-nothing-so = Aceste surse nu au returnat nimic, deci rezultatele provin din mai puține surse decât s-a intenționat
-web-search-card-u-degraded = ⚠ { $degraded_len } degradate
 web-search-card-form = Varianta { $index }: { $form }
-web-search-card-no-results-from = Niciun rezultat de la: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Niciun rezultat: { $n } motor
+        [few] Niciun rezultat: { $n } motoare
+       *[other] Niciun rezultat: { $n } de motoare
+    }
 web-search-card-no-results-every-source-answered = Niciun rezultat. Toate sursele au răspuns și niciuna nu a avut ceva pentru această interogare.
 web-search-card-the-lowest-ranked-results-were = Rezultatele cu cel mai mic rang au fost omise pentru ca acest apel să încapă în transcriere. Asistentul le-a văzut pe toate.
 web-search-card-view-search-details = Vezi detaliile căutării.
@@ -539,7 +543,6 @@ cards-browser-card-chose-an-option-in = a ales o opțiune în { $element }
 cards-browser-card-could-not-choose-an-option = nu a putut alege o opțiune în { $element }
 cards-browser-card-hovered = a trecut cu mouse-ul peste { $element }
 cards-browser-card-could-not-hover = nu a putut trece cu mouse-ul peste { $element }
-cards-browser-card-failed = { $bare } – eșuat
 cards-entities-card-listed-entities-document = a listat entitățile · { $count ->
         [one] un document
         [few] { $count } documente

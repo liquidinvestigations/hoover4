@@ -52,6 +52,8 @@ chat-tool-cards-hide = Dölj
 chat-tool-cards-expand = Fäll ut
 chat-tool-cards-hide-raw-json = Dölj rå JSON
 chat-tool-cards-show-raw-json = Visa rå JSON
+chat-tool-cards-status-success = Status: lyckades
+chat-tool-cards-status-error = Status: fel
 cards-result-cards-search-this = Sök i detta
 cards-result-cards-search-every-collection = Sök i alla samlingar
 cards-result-cards-form = Form { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Argument
 cards-result-cards-list-after-the-call = Lista efter anropet: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· ersätter { $replaces_id }
 cards-result-cards-the-list-at-this-version = Listan i den här versionen är inte lagrad.
-web-search-card-these-sources-returned-nothing-so = De här källorna gav inget, så resultaten kommer från färre källor än avsett
-web-search-card-u-degraded = ⚠ { $degraded_len } försämrade
 web-search-card-form = Form { $index }: { $form }
-web-search-card-no-results-from = Inga resultat från: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Inga resultat: { $n } sökmotor
+       *[other] Inga resultat: { $n } sökmotorer
+    }
 web-search-card-no-results-every-source-answered = Inga resultat. Alla källor svarade och ingen av dem hade något för den här frågan.
 web-search-card-the-lowest-ranked-results-were = De lägst rankade resultaten togs bort så att det här anropet ryms i transkriptet. Assistenten såg alla.
 web-search-card-view-search-details = Visa sökdetaljer.
@@ -516,7 +519,6 @@ cards-browser-card-chose-an-option-in = valde ett alternativ i { $element }
 cards-browser-card-could-not-choose-an-option = kunde inte välja ett alternativ i { $element }
 cards-browser-card-hovered = höll muspekaren över { $element }
 cards-browser-card-could-not-hover = kunde inte hålla muspekaren över { $element }
-cards-browser-card-failed = { $bare } — misslyckades
 cards-entities-card-listed-entities-document = listade entiteter · { $count } dokument{ $if_count_1_else_s ->
        *[other] {""}
     }

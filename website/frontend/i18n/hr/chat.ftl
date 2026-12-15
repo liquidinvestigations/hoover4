@@ -52,6 +52,8 @@ chat-tool-cards-hide = Sakrij
 chat-tool-cards-expand = Proširi
 chat-tool-cards-hide-raw-json = Sakrij neobrađeni JSON
 chat-tool-cards-show-raw-json = Prikaži neobrađeni JSON
+chat-tool-cards-status-success = Status: uspjeh
+chat-tool-cards-status-error = Status: pogreška
 cards-result-cards-search-this = Pretraži ovo
 cards-result-cards-search-every-collection = Pretraži sve zbirke
 cards-result-cards-form = Varijanta { $index }: { $form }
@@ -71,10 +73,12 @@ cards-result-cards-arguments = Argumenti
 cards-result-cards-list-after-the-call = Popis nakon poziva: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· zamjenjuje { $replaces_id }
 cards-result-cards-the-list-at-this-version = Popis u ovoj verziji nije pohranjen.
-web-search-card-these-sources-returned-nothing-so = Ovi izvori nisu vratili ništa, pa rezultati dolaze iz manjeg broja izvora od predviđenog
-web-search-card-u-degraded = ⚠ Oslabljeno: { $degraded_len }
 web-search-card-form = Varijanta { $index }: { $form }
-web-search-card-no-results-from = Nema rezultata iz: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Nema rezultata: { $n } tražilica
+        [few] Nema rezultata: { $n } tražilice
+       *[other] Nema rezultata: { $n } tražilica
+    }
 web-search-card-no-results-every-source-answered = Nema rezultata. Svi izvori su odgovorili i nijedan nije imao ništa za ovaj upit.
 web-search-card-the-lowest-ranked-results-were = Najslabije rangirani rezultati izostavljeni su da bi ovaj poziv stao u transkript. Agent je vidio sve njih.
 web-search-card-view-search-details = Prikaži detalje pretrage.
@@ -539,7 +543,6 @@ cards-browser-card-chose-an-option-in = odabrana opcija u: { $element }
 cards-browser-card-could-not-choose-an-option = nije moguće odabrati opciju u: { $element }
 cards-browser-card-hovered = pokazivač preko: { $element }
 cards-browser-card-could-not-hover = nije moguće postaviti pokazivač preko: { $element }
-cards-browser-card-failed = { $bare } — neuspjelo
 cards-entities-card-listed-entities-document = popisani entiteti · { $count } { $count ->
         [one] dokument
         [few] dokumenta

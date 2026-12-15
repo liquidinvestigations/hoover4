@@ -52,6 +52,8 @@ chat-tool-cards-hide = إخفاء
 chat-tool-cards-expand = توسيع
 chat-tool-cards-hide-raw-json = إخفاء JSON الخام
 chat-tool-cards-show-raw-json = عرض JSON الخام
+chat-tool-cards-status-success = الحالة: نجاح
+chat-tool-cards-status-error = الحالة: خطأ
 cards-result-cards-search-this = ابحث عن هذا
 cards-result-cards-search-every-collection = ابحث في كل مجموعة
 cards-result-cards-form = الصيغة { $index }: { $form }
@@ -71,10 +73,15 @@ cards-result-cards-arguments = المعاملات
 cards-result-cards-list-after-the-call = القائمة بعد الاستدعاء: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· يحل محل { $replaces_id }
 cards-result-cards-the-list-at-this-version = القائمة في هذا الإصدار غير مخزَّنة.
-web-search-card-these-sources-returned-nothing-so = لم تعد هذه المصادر شيئًا، لذا جاءت النتائج من مصادر أقل من المقصود
-web-search-card-u-degraded = ⚠ { $degraded_len } متعثرة
 web-search-card-form = الصيغة { $index }: { $form }
-web-search-card-no-results-from = لا توجد نتائج من: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [zero] لا نتائج: { $n } محرك
+        [one] لا نتائج: محرك واحد
+        [two] لا نتائج: محركان
+        [few] لا نتائج: { $n } محركات
+        [many] لا نتائج: { $n } محركًا
+       *[other] لا نتائج: { $n } محرك
+    }
 web-search-card-no-results-every-source-answered = لا توجد نتائج. استجاب كل مصدر ولم يكن لدى أي منها شيء لهذا الاستعلام.
 web-search-card-the-lowest-ranked-results-were = حُذفت النتائج الأدنى ترتيبًا ليتسع هذا الاستدعاء في السجل. وقد رأى المساعد كلها.
 web-search-card-view-search-details = عرض تفاصيل البحث.
@@ -615,7 +622,6 @@ cards-browser-card-chose-an-option-in = اختيار خيار في { $element }
 cards-browser-card-could-not-choose-an-option = تعذّر اختيار خيار في { $element }
 cards-browser-card-hovered = تمرير المؤشر فوق { $element }
 cards-browser-card-could-not-hover = تعذّر تمرير المؤشر فوق { $element }
-cards-browser-card-failed = { $bare } — فشل
 cards-entities-card-listed-entities-document = سرد الكيانات · { $count ->
         [zero] لا مستندات
         [one] مستند واحد

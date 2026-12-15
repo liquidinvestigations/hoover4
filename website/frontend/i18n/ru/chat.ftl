@@ -52,6 +52,8 @@ chat-tool-cards-hide = Свернуть
 chat-tool-cards-expand = Развернуть
 chat-tool-cards-hide-raw-json = Скрыть исходный JSON
 chat-tool-cards-show-raw-json = Показать исходный JSON
+chat-tool-cards-status-success = Статус: успешно
+chat-tool-cards-status-error = Статус: ошибка
 cards-result-cards-search-this = Искать это
 cards-result-cards-search-every-collection = Искать во всех коллекциях
 cards-result-cards-form = Вариант запроса { $index }: { $form }
@@ -71,10 +73,13 @@ cards-result-cards-arguments = Аргументы
 cards-result-cards-list-after-the-call = Список после вызова: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· заменяет { $replaces_id }
 cards-result-cards-the-list-at-this-version = Список этой версии не сохранён.
-web-search-card-these-sources-returned-nothing-so = Эти источники ничего не вернули, поэтому результаты получены из меньшего числа источников, чем задумано
-web-search-card-u-degraded = ⚠ Ограничено: { $degraded_len }
 web-search-card-form = Вариант запроса { $index }: { $form }
-web-search-card-no-results-from = Нет результатов от: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Нет результатов: { $n } поисковая система
+        [few] Нет результатов: { $n } поисковые системы
+        [many] Нет результатов: { $n } поисковых систем
+       *[other] Нет результатов: { $n } поисковой системы
+    }
 web-search-card-no-results-every-source-answered = Результатов нет. Все источники ответили, но ни у одного не нашлось ничего по этому запросу.
 web-search-card-the-lowest-ranked-results-were = Результаты с самым низким рангом убраны, чтобы вызов поместился в стенограмму. Ассистент видел их все.
 web-search-card-view-search-details = Показать сведения о поиске.
@@ -552,7 +557,6 @@ cards-browser-card-chose-an-option-in = выбран вариант в: { $eleme
 cards-browser-card-could-not-choose-an-option = не удалось выбрать вариант в: { $element }
 cards-browser-card-hovered = наведено на: { $element }
 cards-browser-card-could-not-hover = не удалось навести на: { $element }
-cards-browser-card-failed = { $bare } — сбой
 cards-entities-card-listed-entities-document = перечислены сущности · документов: { $count }{ $if_count_1_else_s ->
        *[other] {""}
     }

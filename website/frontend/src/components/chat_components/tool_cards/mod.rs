@@ -233,9 +233,9 @@ pub fn http_link(url: &str) -> Option<String> {
 ///
 /// A card that reads only the tool's *arguments* describes what was attempted, not what
 /// happened: a `browser_navigate` refused by urlcheck rendered, collapsed, as "opened
-/// http://clickhouse:8123", and a `web_search` that errored read "0 results · 0 sources"
-/// with no pip. Both are the demo telling the user something it knows to be false. Every
-/// card asks this before it writes its header.
+/// http://clickhouse:8123", and a `web_search` that errored read "0 results · 0 sources".
+/// Every card asks this before it writes its header, and the expanded card shows the
+/// message and the status.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolFailure {
     /// The tool declined the call outright (urlcheck, a rejected argument) rather than
@@ -243,17 +243,6 @@ pub struct ToolFailure {
     pub refused: bool,
     /// The message as the model saw it.
     pub message: String,
-}
-
-impl ToolFailure {
-    /// One word for the header pip.
-    pub fn verb(&self) -> &'static str {
-        if self.refused {
-            "refused"
-        } else {
-            "failed"
-        }
-    }
 }
 
 fn failure_from_object(v: &serde_json::Value) -> Option<ToolFailure> {
@@ -534,19 +523,15 @@ pub fn CardShell(
     /// Rendered when the card is expanded.
     children: Element,
     expanded: Signal<bool>,
-    /// Set when the call did not do what its label says. The card turns red and grows a
-    /// pip **collapsed**, which is the state a reader who is skimming actually sees; an
-    /// error visible only after clicking Expand is an error nobody reads.
+    /// Set when the call did not do what its label says. The card keeps the ordinary
+    /// colours, because the model fails some calls in normal use. The expanded card shows
+    /// the message and ends with "Status: error".
     failure: Option<ToolFailure>,
     #[props(default)]
     raw_output: String,
 ) -> Element {
     let mut show_raw = use_signal(|| false);
-    let (background, border, ink) = match failure {
-        Some(_) => ("#FEF2F2", "#FECACA", "var(--x-danger)"),
-        None => ("#FFFFFF", "#E5E7EB", "var(--x-ink-strong)"),
-    };
-    let chip_bg = if failure.is_some() { "#FECACA" } else { "#E5E7EB" };
+    let (background, border, ink, chip_bg) = ("#FFFFFF", "#E5E7EB", "var(--x-ink-strong)", "#E5E7EB");
     rsx! {
         div {
             "data-card-chip": "{chip}",
@@ -562,15 +547,6 @@ pub fn CardShell(
                     "{chip}"
                 }
                 span { style: "flex: 1; min-width: 0;", "{label}" }
-                if let Some(f) = failure.clone() {
-                    span {
-                        title: "{f.message}",
-                        style: "flex-shrink: 0; background: #DC2626; color: white; \
-                                border-radius: 999px; padding: 1px 7px; font-size: var(--x-text-xs); \
-                                font-weight: 600;",
-                        "\u{26a0} {f.verb()}"
-                    }
-                }
                 {badges}
                 if running {
                     span {
@@ -593,6 +569,9 @@ pub fn CardShell(
             if *expanded.read() && !running {
                 div {
                     style: "margin-top: 8px; display: flex; flex-direction: column; gap: 8px;",
+                    if let Some(f) = failure.clone() {
+                        div { "data-tool-error": "true", style: "{DETAIL_STYLE}", "{f.message}" }
+                    }
                     {children}
                     if !raw_output.is_empty() {
                         button {
@@ -607,7 +586,26 @@ pub fn CardShell(
                             pre { style: "white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto;", "{raw_output}" }
                         }
                     }
+                    ToolStatusLine { failed: failure.is_some() }
                 }
+            }
+        }
+    }
+}
+
+/// The style of a detail line inside an expanded tool card, such as an error message.
+pub const DETAIL_STYLE: &str = "font-size: var(--x-text-xs); white-space: pre-wrap; word-break: break-word;";
+
+/// The last line of an expanded tool card: "Status: success" or "Status: error".
+#[component]
+pub fn ToolStatusLine(failed: bool) -> Element {
+    rsx! {
+        div { "data-tool-status": if failed { "error" } else { "success" },
+            style: "font-size: var(--x-text-xs); color: var(--x-ink-muted);",
+            if failed {
+                {tr!("chat-tool-cards-status-error")}
+            } else {
+                {tr!("chat-tool-cards-status-success")}
             }
         }
     }
@@ -892,22 +890,23 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(raw).unwrap();
         let f = tool_failure(&v).expect("a refusal must be visible to the card");
         assert!(f.refused, "a refusal is the system working, not a crash");
-        assert_eq!(f.verb(), "refused");
         assert!(f.message.contains("internal service"));
     }
 
     #[test]
     fn a_bare_refusal_object_is_read_too() {
         let v = serde_json::json!({"success": false, "error": "refused: no"});
-        assert_eq!(tool_failure(&v).unwrap().verb(), "refused");
+        let f = tool_failure(&v).unwrap();
+        assert!(f.refused);
+        assert_eq!(f.message, "refused: no");
     }
 
     #[test]
     fn success_false_without_a_message_still_fails_loudly() {
         let v = serde_json::json!({"success": false});
         let f = tool_failure(&v).unwrap();
-        assert_eq!(f.verb(), "failed");
-        assert!(!f.message.is_empty(), "a pip with no tooltip explains nothing");
+        assert!(!f.refused);
+        assert!(!f.message.is_empty(), "the expanded card shows the message");
     }
 
     #[test]
@@ -931,8 +930,8 @@ mod tests {
     #[test]
     fn playwright_prose_is_only_read_on_the_first_line() {
         // The rest of a browser result IS the fetched page. A page that says "Error: 404"
-        // in its body has not failed the tool call, and treating it as one would put a
-        // red card over a perfectly good capture.
+        // in its body has not failed the tool call, and treating it as one would show an
+        // error status for a good capture.
         let v = serde_json::json!("Error: page.goto: net::ERR_PROXY_CONNECTION_FAILED");
         assert_eq!(
             tool_failure(&v).unwrap().message,

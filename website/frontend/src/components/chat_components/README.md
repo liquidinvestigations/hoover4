@@ -105,16 +105,21 @@ conversation. Weight and colour carry the hierarchy instead. A test pins this.
 
 ## Group consecutive tool rows.
 
-[transcript.rs](transcript.rs) puts each run of consecutive tool and instruction rows behind one button, and the
-button opens the cards of the run. `tool_run_summary` writes the line from rules, for
-example `Searched 20 terms, read 8 documents, 2 failed, took 8m12s`. The kinds of call
-always appear in one order: corpus search, document reads, web search, web page reads,
-browser actions, entities, citations, todo calls, other calls. The
+[transcript.rs](transcript.rs) puts each run of consecutive tool rows, instruction rows and context
+compaction lines behind one button. The button opens the cards of the run. A compaction
+line joins the run before it and the run after it. A lone compaction line is a run of its
+own. `tool_run_summary` writes the line from rules, for example
+`Searched 20 terms, read 8 documents, 10 skills, 1 compaction, took 8m12s`. The kinds of call
+always appear in one order. The order is corpus search, document reads, web search, web page
+reads, browser actions, entities, citations, skills, notes, todo calls, instructions and other
+calls. Compactions come last. A failed call counts in the unit of its kind, and the line
+has no failure count. The
 unit of each kind comes from the arguments, such as the queries of a search or the hashes of
 a read. The time runs from the row before the run to the last row of the run, so it holds
 the model time between the calls. The line always shows the time, and says
 `time not recorded` when a row has no time. The live calls of a turn in flight stay as
-cards, because a running card shows its own counter. The conversation search opens a run
+cards, because a running card shows its own counter. While a compaction runs, the group that
+ends with it is open and shows its elapsed time. The conversation search opens a run
 that holds its current match.
 
 ## A registry selects each tool card renderer.
@@ -212,14 +217,17 @@ the strict one; an omitted attribute means no sandbox at all. The response addit
 carries `default-src 'none'`. Both are required: the CSP alone still allows scripts, and
 the sandbox alone still lets a stylesheet fetch leak that the capture was viewed.
 
-### Show tool status in collapsed cards.
+### Show the tool outcome in the expanded card.
 
-A card built from the tool's **arguments** describes what was attempted, and most readers
-never expand it. Live, a `browser_navigate` that urlcheck refused rendered as "opened
-http://clickhouse:8123" and a dead `web_search` as "0 results · 0 sources". The demo
-stating as fact something it knew to be false. So every card asks `tool_failure()` before
-it writes its header, and a failure turns the whole card red with a `⚠ refused` / `⚠ failed`
-pip and the message as its tooltip.
+A card built from the tool's **arguments** describes what was attempted. Live, a
+`browser_navigate` that urlcheck refused rendered as "opened http://clickhouse:8123" and a
+dead `web_search` as "0 results · 0 sources". So every card asks `tool_failure()` before it
+writes its header. A failed card keeps the colours of a successful card. The model fails
+some calls in normal use, for example before it reads the text of a tool. The header does
+not claim an action that did not occur. A browser card uses its "could not ..." label, and
+a failed web search shows no result count. The expanded card shows the message of the
+failure. Its last line is "Status: success" or "Status: error". A running card has no
+status line.
 
 Three signals, because no one of them covers everything:
 

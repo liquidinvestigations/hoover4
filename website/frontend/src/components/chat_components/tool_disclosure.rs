@@ -16,7 +16,7 @@ use common::search_result::FacetOriginalValue;
 use common::storage_tree::CollectionNode;
 use dioxus::prelude::*;
 
-use crate::components::chat_components::tool_cards::{tool_content, tool_failure};
+use crate::components::chat_components::tool_cards::{DETAIL_STYLE, ToolStatusLine, tool_content, tool_failure};
 use crate::components::chat_components::markdown_text::MarkdownishText;
 use crate::routes::Route;
 use crate::components::session_context::use_storage_tree;
@@ -53,14 +53,10 @@ pub fn ToolCallDisclosure(
     // The same query over every collection, shown only when the call named a collection.
     let search_all_route = search_all_route_from_tool_input(&tool_name, &tool_input);
     // The collapsed label is built from the *arguments*, so on its own it describes what
-    // was asked for and never whether it happened. Any tool can fail; the ones without a
-    // card of their own must say so here or nowhere.
+    // was asked for and never whether it happened. The expanded card shows the message of
+    // a failed call and ends with its status. The card keeps the ordinary colours.
     let failure = tool_content(&tool_output).as_ref().and_then(tool_failure);
-    let (background, border, ink) = match failure {
-        Some(_) => ("#FEF2F2", "#FECACA", "var(--x-danger)"),
-        None => ("#FFFFFF", "#E5E7EB", "var(--x-ink-strong)"),
-    };
-    let chip_bg = if failure.is_some() { "#FECACA" } else { "#E5E7EB" };
+    let (background, border, ink, chip_bg) = ("#FFFFFF", "#E5E7EB", "var(--x-ink-strong)", "#E5E7EB");
 
     // Older rows (and any writer that has not been taught the payload columns) have
     // empty input/output. Fall back to the summary so the expansion is never blank.
@@ -82,6 +78,7 @@ pub fn ToolCallDisclosure(
 
     rsx! {
         div {
+            "data-card-chip": "{chip}",
             style: "align-self: flex-start; max-width: 92%; background: {background}; \
                     border: 1px solid {border}; border-radius: 10px; padding: 8px 12px; \
                     font-size: var(--x-text-sm); color: {ink};",
@@ -94,15 +91,6 @@ pub fn ToolCallDisclosure(
                     "{chip}"
                 }
                 span { style: "flex: 1; min-width: 0;", "{label}" }
-                if let Some(f) = failure.clone() {
-                    span {
-                        title: "{f.message}",
-                        style: "flex-shrink: 0; background: #DC2626; color: white; \
-                                border-radius: 999px; padding: 1px 7px; font-size: var(--x-text-xs); \
-                                font-weight: 600;",
-                        "\u{26a0} {f.verb()}"
-                    }
-                }
                 if running {
                     span {
                         style: "flex-shrink: 0; font-size: var(--x-text-xs); font-style: italic; color: var(--x-ink-muted);",
@@ -141,17 +129,12 @@ pub fn ToolCallDisclosure(
                 }
             }
 
-            if *expanded.read() {
+            if *expanded.read() && !running {
                 div {
                     style: "margin-top: 8px; display: flex; flex-direction: column; gap: 8px;",
 
                     if let Some(f) = failure.clone() {
-                        div {
-                            style: "background: white; color: var(--x-danger); border: 1px solid #FECACA; \
-                                    border-radius: 6px; padding: 6px 8px; font-size: var(--x-text-xs); \
-                                    word-break: break-word;",
-                            "{f.message}"
-                        }
+                        div { "data-tool-error": "true", style: "{DETAIL_STYLE}", "{f.message}" }
                     }
 
                     if !has_payload {
@@ -203,6 +186,7 @@ pub fn ToolCallDisclosure(
                         RawJson { heading: tr!("chat-tool-disclosure-input-json"), body: tool_input.clone() }
                         RawJson { heading: tr!("chat-tool-disclosure-output-json"), body: tool_output.clone() }
                     }
+                    ToolStatusLine { failed: failure.is_some() }
                 }
             }
         }

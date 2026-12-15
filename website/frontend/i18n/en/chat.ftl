@@ -50,6 +50,8 @@ chat-tool-cards-hide = Hide
 chat-tool-cards-expand = Expand
 chat-tool-cards-hide-raw-json = Hide raw JSON
 chat-tool-cards-show-raw-json = Show raw JSON
+chat-tool-cards-status-success = Status: success
+chat-tool-cards-status-error = Status: error
 cards-result-cards-search-this = Search this
 cards-result-cards-search-every-collection = Search every collection
 cards-result-cards-form = Form { $index }: { $form }
@@ -69,10 +71,11 @@ cards-result-cards-arguments = Arguments
 cards-result-cards-list-after-the-call = List after the call: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· replaces { $replaces_id }
 cards-result-cards-the-list-at-this-version = The list at this version is not stored.
-web-search-card-these-sources-returned-nothing-so = These sources returned nothing, so the results come from fewer than intended
-web-search-card-u-degraded = ⚠ { $degraded_len } degraded
 web-search-card-form = Form { $index }: { $form }
-web-search-card-no-results-from = No results from: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] No results: { $n } engine
+       *[other] No results: { $n } engines
+    }
 web-search-card-no-results-every-source-answered = No results. Every source answered and none of them had anything for this query.
 web-search-card-the-lowest-ranked-results-were = The lowest-ranked results were dropped so this call fits in the transcript. The assistant saw all of them.
 web-search-card-view-search-details = View search details.
@@ -504,7 +507,6 @@ cards-browser-card-chose-an-option-in = chose an option in { $element }
 cards-browser-card-could-not-choose-an-option = could not choose an option in { $element }
 cards-browser-card-hovered = hovered { $element }
 cards-browser-card-could-not-hover = could not hover { $element }
-cards-browser-card-failed = { $bare } — failed
 cards-entities-card-listed-entities-document = listed entities · { $count } document{ $if_count_1_else_s }
 chat-tool-cards-read-more-part-of = read_more · part { $part } of { $name } #{ $seq }
 cards-result-cards-documents = {" "}· { $value } documents

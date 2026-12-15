@@ -52,6 +52,8 @@ chat-tool-cards-hide = Skjul
 chat-tool-cards-expand = Udvid
 chat-tool-cards-hide-raw-json = Skjul rå JSON
 chat-tool-cards-show-raw-json = Vis rå JSON
+chat-tool-cards-status-success = Status: gennemført
+chat-tool-cards-status-error = Status: fejl
 cards-result-cards-search-this = Søg i denne
 cards-result-cards-search-every-collection = Søg i alle samlinger
 cards-result-cards-form = Form { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Argumenter
 cards-result-cards-list-after-the-call = Liste efter kaldet: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· erstatter { $replaces_id }
 cards-result-cards-the-list-at-this-version = Listen i denne version er ikke gemt.
-web-search-card-these-sources-returned-nothing-so = Disse kilder returnerede intet, så resultaterne kommer fra færre kilder end tilsigtet
-web-search-card-u-degraded = ⚠ { $degraded_len } forringede
 web-search-card-form = Form { $index }: { $form }
-web-search-card-no-results-from = Ingen resultater fra: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Ingen resultater: { $n } søgemaskine
+       *[other] Ingen resultater: { $n } søgemaskiner
+    }
 web-search-card-no-results-every-source-answered = Ingen resultater. Alle kilder svarede, og ingen af dem havde noget til denne forespørgsel.
 web-search-card-the-lowest-ranked-results-were = De lavest rangerede resultater blev fjernet, så dette kald kan være i udskriften. Assistenten så dem alle.
 web-search-card-view-search-details = Se søgedetaljer.
@@ -510,7 +513,6 @@ cards-browser-card-chose-an-option-in = valgte en indstilling i { $element }
 cards-browser-card-could-not-choose-an-option = kunne ikke vælge en indstilling i { $element }
 cards-browser-card-hovered = holdt musen over { $element }
 cards-browser-card-could-not-hover = kunne ikke holde musen over { $element }
-cards-browser-card-failed = { $bare } – mislykkedes
 cards-entities-card-listed-entities-document = listede entiteter · { $count } dokument{ $if_count_1_else_s ->
         *[other] {""}
     }

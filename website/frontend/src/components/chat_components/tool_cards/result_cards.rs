@@ -96,9 +96,12 @@ pub fn SearchCard(tool_name: String, tool_input: String, tool_output: String, ru
     let collection_tree = use_storage_tree();
     let forms = numbered_forms(&tool_input);
     let page = page_rows(&tool_output);
-    let (label, rows, fields, failure) = match page {
-        Some(page) => (search_label(&tool_name, &tool_input, page.items.len(), page.more, &page.fields), page.items, page.fields, None),
-        None => (tool_name.clone(), Vec::new(), serde_json::Map::new(), tool_content(&tool_output).as_ref().and_then(tool_failure)),
+    // A failed call can carry an `items` array too, so the failure check reads every
+    // payload. An empty page of a successful call is a success.
+    let failure = tool_content(&tool_output).as_ref().and_then(tool_failure);
+    let (label, rows, fields) = match page {
+        Some(page) => (search_label(&tool_name, &tool_input, page.items.len(), page.more, &page.fields), page.items, page.fields),
+        None => (tool_name.clone(), Vec::new(), serde_json::Map::new()),
     };
     let search_route = if needs_tree {
         collection_tree.read().as_ref().and_then(|result| result.as_ref().ok())
@@ -137,9 +140,10 @@ pub fn ReadCard(tool_name: String, tool_input: String, tool_output: String, runn
                 doc_refs: Vec<ChatDocRef>) -> Element {
     let mut expanded = use_signal(|| false);
     let page = page_rows(&tool_output);
-    let (label, rows, failure) = match page {
-        Some(page) => (read_label(&tool_name, &page.items, page.more), page.items, None),
-        None => (tool_name.clone(), Vec::new(), tool_content(&tool_output).as_ref().and_then(tool_failure)),
+    let failure = tool_content(&tool_output).as_ref().and_then(tool_failure);
+    let (label, rows) = match page {
+        Some(page) => (read_label(&tool_name, &page.items, page.more), page.items),
+        None => (tool_name.clone(), Vec::new()),
     };
     rsx! { CardShell { chip: "Read", label, running, expanded, failure, raw_output: tool_output.clone(),
         badges: rsx! {},
@@ -378,14 +382,11 @@ pub fn TodoCard(tool_name: String, tool_input: String, tool_output: String, runn
         None => tool_name.clone(),
     };
     let arguments = pretty_arguments(&tool_input);
-    rsx! { CardShell { chip: "Todo", label, running, expanded, failure: failure.clone(), raw_output: tool_output.clone(),
+    rsx! { CardShell { chip: "Todo", label, running, expanded, failure, raw_output: tool_output.clone(),
         badges: rsx! {},
         div { "data-todo-arguments": "true",
             div { style: "font-weight: 600;", {tr!("cards-result-cards-arguments")} }
             pre { style: "margin: 2px 0 0 0; white-space: pre-wrap; word-break: break-word;", "{arguments}" }
-        }
-        if let Some(failure) = failure {
-            div { role: "alert", style: "white-space: pre-wrap; word-break: break-word;", "{failure.message}" }
         }
         if let Some(snapshot) = current {
             div { style: "font-weight: 600;", {tr!("cards-result-cards-list-after-the-call", snapshot_goal: snapshot.goal.to_string())} }

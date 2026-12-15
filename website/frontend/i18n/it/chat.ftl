@@ -52,6 +52,8 @@ chat-tool-cards-hide = Nascondi
 chat-tool-cards-expand = Espandi
 chat-tool-cards-hide-raw-json = Nascondi il JSON grezzo
 chat-tool-cards-show-raw-json = Mostra il JSON grezzo
+chat-tool-cards-status-success = Stato: riuscito
+chat-tool-cards-status-error = Stato: errore
 cards-result-cards-search-this = Cerca questo
 cards-result-cards-search-every-collection = Cerca in tutte le raccolte
 cards-result-cards-form = Forma { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Parametri
 cards-result-cards-list-after-the-call = Elenco dopo la chiamata: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· sostituisce { $replaces_id }
 cards-result-cards-the-list-at-this-version = L'elenco in questa versione non è memorizzato.
-web-search-card-these-sources-returned-nothing-so = Queste fonti non hanno restituito nulla, quindi i risultati provengono da meno fonti del previsto
-web-search-card-u-degraded = ⚠ { $degraded_len } con funzionamento ridotto
 web-search-card-form = Forma { $index }: { $form }
-web-search-card-no-results-from = Nessun risultato da: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Nessun risultato: { $n } motore
+       *[other] Nessun risultato: { $n } motori
+    }
 web-search-card-no-results-every-source-answered = Nessun risultato. Ogni fonte ha risposto e nessuna aveva qualcosa per questa query.
 web-search-card-the-lowest-ranked-results-were = I risultati con la posizione più bassa sono stati scartati perché questa chiamata stesse nella trascrizione. L'assistente li ha visti tutti.
 web-search-card-view-search-details = Mostra i dettagli della ricerca.
@@ -516,7 +519,6 @@ cards-browser-card-chose-an-option-in = opzione scelta in { $element }
 cards-browser-card-could-not-choose-an-option = impossibile scegliere un'opzione in { $element }
 cards-browser-card-hovered = puntatore su { $element }
 cards-browser-card-could-not-hover = impossibile puntare { $element }
-cards-browser-card-failed = { $bare }: non riuscito
 cards-entities-card-listed-entities-document = entità elencate · { $count ->
         [one] { $count } documento
        *[other] { $count } documenti

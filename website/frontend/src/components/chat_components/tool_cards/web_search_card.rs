@@ -129,11 +129,12 @@ pub fn WebSearchCard(
     } else { raw_content };
 
     let results = parse_rows(&content, "results");
-    let degraded = json_strings(&content, "no_results_from");
-    let degraded_text = degraded.join(", ");
+    // The count of engines that returned nothing. The expanded card names it.
+    let engines = json_strings(&content, "no_results_from").len();
     let artifact_id = detail_artifact_id(&tool_output, &content);
     // A dead search used to read "0 results · 0 sources". A count, phrased as if the web
-    // had nothing to say. The failure is the headline, so it goes in the header.
+    // had nothing to say. A failed call shows no count, and the expanded card shows the
+    // message and the status.
     let failure = tool_failure(&content);
     let error = failure.as_ref().map(|f| f.message.clone()).unwrap_or_default();
 
@@ -157,8 +158,8 @@ pub fn WebSearchCard(
             failure: failure.clone(),
             raw_output: tool_output.clone(),
             badges: rsx! {
-                // Counts only when there was a search to count. Beside a "failed" pip they
-                // read as a result rather than as the absence of one.
+                // Counts only when there was a search to count. For a failed call a count
+                // reads as a result rather than as the absence of one.
                 if failure.is_none() {
                     span {
                         style: "flex-shrink: 0; font-size: var(--x-text-xs); opacity: 0.8; \
@@ -166,28 +167,12 @@ pub fn WebSearchCard(
                         {tr!("web-search-card-results", results_len: results.len())}
                     }
                 }
-                if !degraded.is_empty() {
-                    span {
-                        title: tr!("web-search-card-these-sources-returned-nothing-so"),
-                        style: "flex-shrink: 0; background: #FEE2E2; color: var(--x-danger); \
-                                border-radius: 999px; padding: 1px 7px; font-size: var(--x-text-xs);",
-                        {tr!("web-search-card-u-degraded", degraded_len: degraded.len())}
-                    }
-                }
             },
-
-            if !error.is_empty() {
-                div {
-                    style: "background: #FEF2F2; color: var(--x-danger); border: 1px solid #FECACA; \
-                            border-radius: 6px; padding: 6px 8px; font-size: var(--x-text-xs);",
-                    "{error}"
-                }
-            }
 
             for (index, form) in queries.iter().enumerate() {
                 div { style: "font-size: var(--x-text-xs);", {tr!("web-search-card-form", index: index.to_string(), form: form.to_string())} }
             }
-            if !degraded.is_empty() { div { {tr!("web-search-card-no-results-from", degraded_text: degraded_text.to_string())} } }
+            if engines > 0 { div { {tr!("web-search-card-no-results-engines", n: engines)} } }
             if let Some(note) = content.get("note").and_then(|note| note.as_str()) { div { "{note}" } }
 
             for (i, row) in results.iter().enumerate() {
@@ -299,7 +284,7 @@ fn UnparseableSearch(query: String, raw: String) -> Element {
                 pre {
                     style: "margin: 0; white-space: pre-wrap; word-break: break-word; \
                             font-family: ui-monospace, monospace; font-size: var(--x-text-xs); \
-                            background: #FEE2E2; padding: 8px; border-radius: 6px; \
+                            background: #F1F5F9; padding: 8px; border-radius: 6px; \
                             max-height: 320px; overflow: auto;",
                     "{raw}"
                 }

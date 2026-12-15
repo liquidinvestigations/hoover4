@@ -52,6 +52,8 @@ chat-tool-cards-hide = Απόκρυψη
 chat-tool-cards-expand = Ανάπτυξη
 chat-tool-cards-hide-raw-json = Απόκρυψη ακατέργαστου JSON
 chat-tool-cards-show-raw-json = Εμφάνιση ακατέργαστου JSON
+chat-tool-cards-status-success = Κατάσταση: επιτυχία
+chat-tool-cards-status-error = Κατάσταση: σφάλμα
 cards-result-cards-search-this = Αναζήτηση σε αυτό
 cards-result-cards-search-every-collection = Αναζήτηση σε κάθε συλλογή
 cards-result-cards-form = Μορφή { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Ορίσματα
 cards-result-cards-list-after-the-call = Λίστα μετά την κλήση: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· αντικαθιστά το { $replaces_id }
 cards-result-cards-the-list-at-this-version = Η λίστα σε αυτή την έκδοση δεν είναι αποθηκευμένη.
-web-search-card-these-sources-returned-nothing-so = Αυτές οι πηγές δεν επέστρεψαν τίποτα, επομένως τα αποτελέσματα προέρχονται από λιγότερες πηγές από τις προβλεπόμενες
-web-search-card-u-degraded = ⚠ { $degraded_len } υποβαθμισμένες
 web-search-card-form = Μορφή { $index }: { $form }
-web-search-card-no-results-from = Κανένα αποτέλεσμα από: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Κανένα αποτέλεσμα: { $n } μηχανή αναζήτησης
+       *[other] Κανένα αποτέλεσμα: { $n } μηχανές αναζήτησης
+    }
 web-search-card-no-results-every-source-answered = Κανένα αποτέλεσμα. Κάθε πηγή απάντησε και καμία δεν είχε κάτι για αυτό το ερώτημα.
 web-search-card-the-lowest-ranked-results-were = Τα αποτελέσματα με τη χαμηλότερη κατάταξη παραλείφθηκαν ώστε αυτή η κλήση να χωρά στο ιστορικό. Ο βοηθός τα είδε όλα.
 web-search-card-view-search-details = Προβολή λεπτομερειών αναζήτησης.
@@ -516,7 +519,6 @@ cards-browser-card-chose-an-option-in = επέλεξε μια επιλογή σ�
 cards-browser-card-could-not-choose-an-option = δεν μπόρεσε να επιλέξει μια επιλογή στο { $element }
 cards-browser-card-hovered = τοποθέτησε τον δείκτη πάνω στο { $element }
 cards-browser-card-could-not-hover = δεν μπόρεσε να τοποθετήσει τον δείκτη πάνω στο { $element }
-cards-browser-card-failed = { $bare } · απέτυχε
 cards-entities-card-listed-entities-document = απαρίθμηση οντοτήτων · { $count ->
         [one] { $count } έγγραφο
        *[other] { $count } έγγραφα

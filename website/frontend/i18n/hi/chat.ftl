@@ -52,6 +52,8 @@ chat-tool-cards-hide = छिपाएँ
 chat-tool-cards-expand = फैलाएँ
 chat-tool-cards-hide-raw-json = कच्चा JSON छिपाएँ
 chat-tool-cards-show-raw-json = कच्चा JSON दिखाएँ
+chat-tool-cards-status-success = स्थिति: सफल
+chat-tool-cards-status-error = स्थिति: त्रुटि
 cards-result-cards-search-this = इसे खोजें
 cards-result-cards-search-every-collection = हर संग्रह में खोजें
 cards-result-cards-form = रूप { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = आर्ग्युमेंट
 cards-result-cards-list-after-the-call = कॉल के बाद की सूची: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· { $replaces_id } को बदलता है
 cards-result-cards-the-list-at-this-version = इस संस्करण की सूची संग्रहीत नहीं है।
-web-search-card-these-sources-returned-nothing-so = इन स्रोतों से कुछ नहीं मिला, इसलिए परिणाम अपेक्षा से कम स्रोतों से आए हैं
-web-search-card-u-degraded = ⚠ { $degraded_len } बाधित
 web-search-card-form = रूप { $index }: { $form }
-web-search-card-no-results-from = इनसे कोई परिणाम नहीं: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] कोई परिणाम नहीं: { $n } इंजन
+       *[other] कोई परिणाम नहीं: { $n } इंजन
+    }
 web-search-card-no-results-every-source-answered = कोई परिणाम नहीं। हर स्रोत ने उत्तर दिया और किसी के पास इस क्वेरी के लिए कुछ नहीं था।
 web-search-card-the-lowest-ranked-results-were = सबसे निचली रैंक के परिणाम हटा दिए गए ताकि यह कॉल ट्रांसक्रिप्ट में समा सके। सहायक ने उन सभी को देखा था।
 web-search-card-view-search-details = खोज का विवरण देखें।
@@ -510,7 +513,6 @@ cards-browser-card-chose-an-option-in = { $element } में विकल्�
 cards-browser-card-could-not-choose-an-option = { $element } में विकल्प नहीं चुना जा सका
 cards-browser-card-hovered = { $element } पर होवर किया
 cards-browser-card-could-not-hover = { $element } पर होवर नहीं हो सका
-cards-browser-card-failed = { $bare } · विफल
 cards-entities-card-listed-entities-document = इकाइयाँ सूचीबद्ध कीं · { $count } दस्तावेज़{ $if_count_1_else_s ->
        *[other] {""}
     }

@@ -52,6 +52,8 @@ chat-tool-cards-hide = הסתרה
 chat-tool-cards-expand = הרחבה
 chat-tool-cards-hide-raw-json = הסתרת ה-JSON הגולמי
 chat-tool-cards-show-raw-json = הצגת ה-JSON הגולמי
+chat-tool-cards-status-success = סטטוס: הצלחה
+chat-tool-cards-status-error = סטטוס: שגיאה
 cards-result-cards-search-this = חיפוש בזה
 cards-result-cards-search-every-collection = חיפוש בכל האוספים
 cards-result-cards-form = נוסח { $index }: { $form }
@@ -71,10 +73,12 @@ cards-result-cards-arguments = ארגומנטים
 cards-result-cards-list-after-the-call = הרשימה אחרי הקריאה: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· מחליף את { $replaces_id }
 cards-result-cards-the-list-at-this-version = הרשימה בגרסה הזו אינה שמורה.
-web-search-card-these-sources-returned-nothing-so = המקורות האלה לא החזירו דבר, ולכן התוצאות מגיעות ממספר מקורות קטן מהמתוכנן
-web-search-card-u-degraded = ⚠ { $degraded_len } ללא תוצאות
 web-search-card-form = נוסח { $index }: { $form }
-web-search-card-no-results-from = אין תוצאות מ: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] אין תוצאות: מנוע אחד
+        [two] אין תוצאות: שני מנועים
+       *[other] אין תוצאות: { $n } מנועים
+    }
 web-search-card-no-results-every-source-answered = אין תוצאות. כל המקורות ענו, ולאף אחד מהם לא היה דבר עבור השאילתה הזו.
 web-search-card-the-lowest-ranked-results-were = התוצאות בדירוג הנמוך ביותר הושמטו כדי שהקריאה הזו תיכנס בתמלול. העוזר ראה את כולן.
 web-search-card-view-search-details = הצגת פרטי החיפוש.
@@ -539,7 +543,6 @@ cards-browser-card-chose-an-option-in = בחר אפשרות ב-{ $element }
 cards-browser-card-could-not-choose-an-option = לא הצליח לבחור אפשרות ב-{ $element }
 cards-browser-card-hovered = רחף מעל { $element }
 cards-browser-card-could-not-hover = לא הצליח לרחף מעל { $element }
-cards-browser-card-failed = { $bare } – נכשל
 cards-entities-card-listed-entities-document = רשם ישויות · { $count ->
         [one] מסמך אחד
         [two] שני מסמכים

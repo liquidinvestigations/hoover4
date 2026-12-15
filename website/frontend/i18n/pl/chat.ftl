@@ -52,6 +52,8 @@ chat-tool-cards-hide = Ukryj
 chat-tool-cards-expand = Rozwiń
 chat-tool-cards-hide-raw-json = Ukryj surowy JSON
 chat-tool-cards-show-raw-json = Pokaż surowy JSON
+chat-tool-cards-status-success = Stan: powodzenie
+chat-tool-cards-status-error = Stan: błąd
 cards-result-cards-search-this = Szukaj tego
 cards-result-cards-search-every-collection = Przeszukaj każdą kolekcję
 cards-result-cards-form = Forma { $index }: { $form }
@@ -71,10 +73,13 @@ cards-result-cards-arguments = Argumenty
 cards-result-cards-list-after-the-call = Lista po wywołaniu: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· zastępuje { $replaces_id }
 cards-result-cards-the-list-at-this-version = Lista w tej wersji nie jest zapisana.
-web-search-card-these-sources-returned-nothing-so = Te źródła niczego nie zwróciły, więc wyniki pochodzą z mniejszej liczby źródeł, niż zamierzono
-web-search-card-u-degraded = ⚠ ograniczone: { $degraded_len }
 web-search-card-form = Forma { $index }: { $form }
-web-search-card-no-results-from = Brak wyników z: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Brak wyników: { $n } wyszukiwarka
+        [few] Brak wyników: { $n } wyszukiwarki
+        [many] Brak wyników: { $n } wyszukiwarek
+       *[other] Brak wyników: { $n } wyszukiwarki
+    }
 web-search-card-no-results-every-source-answered = Brak wyników. Każde źródło odpowiedziało i żadne nie miało nic dla tego zapytania.
 web-search-card-the-lowest-ranked-results-were = Najniżej ocenione wyniki pominięto, aby to wywołanie mieściło się w zapisie rozmowy. Asystent widział je wszystkie.
 web-search-card-view-search-details = Pokaż szczegóły wyszukiwania.
@@ -552,7 +557,6 @@ cards-browser-card-chose-an-option-in = wybrano opcję w { $element }
 cards-browser-card-could-not-choose-an-option = nie udało się wybrać opcji w { $element }
 cards-browser-card-hovered = najechano na { $element }
 cards-browser-card-could-not-hover = nie udało się najechać na { $element }
-cards-browser-card-failed = { $bare } – niepowodzenie
 cards-entities-card-listed-entities-document = wypisano encje · dokumenty: { $count }{ $if_count_1_else_s ->
        *[other] {""}
     }

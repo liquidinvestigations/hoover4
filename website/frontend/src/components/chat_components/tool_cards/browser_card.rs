@@ -84,10 +84,8 @@ fn action_label(tool_name: &str, input: &serde_json::Value, failed: bool) -> Str
             "ran a page expression".into(),
             "could not run the page expression".into(),
         ),
-        other => {
-            let bare = other.trim_start_matches("browser_").replace('_', " ");
-            pick(bare.clone(), tr!("cards-browser-card-failed", bare: bare.to_string()))
-        }
+        // An unknown action shows its bare name. The expanded card states the outcome.
+        other => other.trim_start_matches("browser_").replace('_', " "),
     }
 }
 
@@ -190,7 +188,6 @@ pub fn BrowserCard(
     let url = json_str(&input, "url");
     let link = http_link(&url);
     let label = action_label(&tool_name, &input, failure.is_some());
-    let error = failure.as_ref().map(|f| f.message.clone()).unwrap_or_default();
 
     rsx! {
         CardShell {
@@ -214,15 +211,6 @@ pub fn BrowserCard(
                     }
                 }
             },
-
-            if !error.is_empty() {
-                div {
-                    style: "background: #FEF2F2; color: var(--x-danger); border: 1px solid #FECACA; \
-                            border-radius: 6px; padding: 6px 8px; font-size: var(--x-text-xs); \
-                            word-break: break-word;",
-                    "{error}"
-                }
-            }
 
             if let Some(href) = link.clone() {
                 a {
@@ -412,14 +400,21 @@ mod tests {
             "browser_network_requests",
             "browser_console_messages",
             "browser_evaluate",
-            // A tool the sidecar grew after this file was written.
-            "browser_drag",
         ] {
             let done = action_label(tool, &input, false);
             let failed = action_label(tool, &input, true);
             assert_ne!(done, failed, "{tool} says the same thing either way");
             assert!(!done.is_empty() && !failed.is_empty(), "{tool} has no label");
         }
+    }
+
+    #[test]
+    fn an_unknown_action_shows_its_bare_name_in_both_outcomes() {
+        // A tool the sidecar grew after this file was written. The expanded card states
+        // the outcome, so the label claims nothing.
+        let input = serde_json::json!({});
+        assert_eq!(action_label("browser_drag", &input, false), "drag");
+        assert_eq!(action_label("browser_drag", &input, true), "drag");
     }
 
     #[test]

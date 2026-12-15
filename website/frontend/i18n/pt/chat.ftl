@@ -52,6 +52,8 @@ chat-tool-cards-hide = Ocultar
 chat-tool-cards-expand = Expandir
 chat-tool-cards-hide-raw-json = Ocultar o JSON em bruto
 chat-tool-cards-show-raw-json = Mostrar o JSON em bruto
+chat-tool-cards-status-success = Estado: êxito
+chat-tool-cards-status-error = Estado: erro
 cards-result-cards-search-this = Pesquisar isto
 cards-result-cards-search-every-collection = Pesquisar em todas as coleções
 cards-result-cards-form = Forma { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Argumentos
 cards-result-cards-list-after-the-call = Lista depois da chamada: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· substitui { $replaces_id }
 cards-result-cards-the-list-at-this-version = A lista nesta versão não está guardada.
-web-search-card-these-sources-returned-nothing-so = Estas fontes não devolveram nada, por isso os resultados vêm de menos fontes do que o pretendido
-web-search-card-u-degraded = ⚠ { $degraded_len } degradadas
 web-search-card-form = Forma { $index }: { $form }
-web-search-card-no-results-from = Sem resultados de: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Sem resultados: { $n } motor
+       *[other] Sem resultados: { $n } motores
+    }
 web-search-card-no-results-every-source-answered = Sem resultados. Todas as fontes responderam e nenhuma tinha algo para esta consulta.
 web-search-card-the-lowest-ranked-results-were = Os resultados com a classificação mais baixa foram retirados para que esta chamada caiba na transcrição. O assistente viu todos.
 web-search-card-view-search-details = Ver os detalhes da pesquisa.
@@ -516,7 +519,6 @@ cards-browser-card-chose-an-option-in = escolheu uma opção em { $element }
 cards-browser-card-could-not-choose-an-option = não conseguiu escolher uma opção em { $element }
 cards-browser-card-hovered = passou o rato sobre { $element }
 cards-browser-card-could-not-hover = não conseguiu passar o rato sobre { $element }
-cards-browser-card-failed = { $bare } — falhou
 cards-entities-card-listed-entities-document = entidades listadas · { $count ->
         [one] { $count } documento
        *[other] { $count } documentos

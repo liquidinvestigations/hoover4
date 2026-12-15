@@ -48,6 +48,9 @@ Bold and italic citation handles keep their source controls and validation.
 A comma-separated citation group renders and verifies each handle.
 Chat citation status checks visible markers. Code, escaped brackets, and link labels are literal text.
 The tool group shows stored instructions from earlier turns and turns that use a policy definition.
+A failed tool call has the same card colours as a successful call. Its collapsed header shows no failure mark. A browser card shows a factual label, such as "could not open the page".
+An expanded tool card shows the error message of a failed call, and its last line is "Status: success" or "Status: error". A running card shows no status.
+An expanded web search card shows "No results: N engines" when one or more engines returned nothing.
 Tables show a source card after the first row that cites it.
 Document cards contain the matching source excerpt.
 Web cards show a linked title, its domain on the line under the title, and the verified source excerpt below them.

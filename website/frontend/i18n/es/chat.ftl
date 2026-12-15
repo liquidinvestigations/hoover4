@@ -52,6 +52,8 @@ chat-tool-cards-hide = Ocultar
 chat-tool-cards-expand = Expandir
 chat-tool-cards-hide-raw-json = Ocultar el JSON sin procesar
 chat-tool-cards-show-raw-json = Mostrar el JSON sin procesar
+chat-tool-cards-status-success = Estado: correcto
+chat-tool-cards-status-error = Estado: error
 cards-result-cards-search-this = Buscar esto
 cards-result-cards-search-every-collection = Buscar en todas las colecciones
 cards-result-cards-form = Variante { $index }: { $form }
@@ -71,10 +73,11 @@ cards-result-cards-arguments = Argumentos
 cards-result-cards-list-after-the-call = Lista tras la llamada: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· sustituye a { $replaces_id }
 cards-result-cards-the-list-at-this-version = La lista de esta versión no está almacenada.
-web-search-card-these-sources-returned-nothing-so = Estas fuentes no devolvieron nada, así que los resultados proceden de menos fuentes de las previstas
-web-search-card-u-degraded = ⚠ { $degraded_len } degradadas
 web-search-card-form = Variante { $index }: { $form }
-web-search-card-no-results-from = Sin resultados de: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Sin resultados: { $n } motor
+       *[other] Sin resultados: { $n } motores
+    }
 web-search-card-no-results-every-source-answered = Sin resultados. Todas las fuentes respondieron y ninguna tenía nada para esta consulta.
 web-search-card-the-lowest-ranked-results-were = Se descartaron los resultados peor clasificados para que esta llamada quepa en la transcripción. El asistente los vio todos.
 web-search-card-view-search-details = Ver los detalles de la búsqueda.
@@ -516,7 +519,6 @@ cards-browser-card-chose-an-option-in = eligió una opción en { $element }
 cards-browser-card-could-not-choose-an-option = no pudo elegir una opción en { $element }
 cards-browser-card-hovered = pasó el cursor sobre { $element }
 cards-browser-card-could-not-hover = no pudo pasar el cursor sobre { $element }
-cards-browser-card-failed = { $bare } — falló
 cards-entities-card-listed-entities-document = enumeró entidades · { $count } documento{ $if_count_1_else_s }
 chat-tool-cards-read-more-part-of = read_more · parte { $part } de { $name } #{ $seq }
 cards-result-cards-documents = {" "}· { $value } documentos

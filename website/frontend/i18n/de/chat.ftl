@@ -52,6 +52,8 @@ chat-tool-cards-hide = Ausblenden
 chat-tool-cards-expand = Einblenden
 chat-tool-cards-hide-raw-json = Roh-JSON ausblenden
 chat-tool-cards-show-raw-json = Roh-JSON anzeigen
+chat-tool-cards-status-success = Status: erfolgreich
+chat-tool-cards-status-error = Status: Fehler
 cards-result-cards-search-this = Dies durchsuchen
 cards-result-cards-search-every-collection = Alle Sammlungen durchsuchen
 cards-result-cards-form = Wortform { $index }: { $form }
@@ -72,10 +74,11 @@ cards-result-cards-arguments = Argumente
 cards-result-cards-list-after-the-call = Liste nach dem Aufruf: { $snapshot_goal }
 cards-result-cards-replaces = {" "}· ersetzt { $replaces_id }
 cards-result-cards-the-list-at-this-version = Die Liste in dieser Version wird nicht gespeichert.
-web-search-card-these-sources-returned-nothing-so = Diese Quellen haben nichts geliefert, daher stammen die Ergebnisse aus weniger Quellen als vorgesehen
-web-search-card-u-degraded = ⚠ { $degraded_len } eingeschränkt
 web-search-card-form = Wortform { $index }: { $form }
-web-search-card-no-results-from = Keine Ergebnisse aus: { $degraded_text }
+web-search-card-no-results-engines = { $n ->
+        [one] Keine Ergebnisse: { $n } Suchmaschine
+       *[other] Keine Ergebnisse: { $n } Suchmaschinen
+    }
 web-search-card-no-results-every-source-answered = Keine Ergebnisse. Jede Quelle hat geantwortet, und keine hatte etwas zu dieser Suchanfrage.
 web-search-card-the-lowest-ranked-results-were = Die am niedrigsten eingestuften Ergebnisse wurden verworfen, damit dieser Aufruf in den Unterhaltungsverlauf passt. Der Assistent hat alle gesehen.
 web-search-card-view-search-details = Suchdetails anzeigen.
@@ -535,7 +538,6 @@ cards-browser-card-chose-an-option-in = Option in { $element } gewählt
 cards-browser-card-could-not-choose-an-option = Option in { $element } konnte nicht gewählt werden
 cards-browser-card-hovered = mit der Maus über { $element } gefahren
 cards-browser-card-could-not-hover = Mauszeiger konnte nicht über { $element } bewegt werden
-cards-browser-card-failed = { $bare } – fehlgeschlagen
 cards-entities-card-listed-entities-document =
     Entitäten aufgelistet · { $count } { $count -> 
         [one] Dokument

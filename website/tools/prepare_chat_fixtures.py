@@ -361,6 +361,40 @@ def compaction(_name: str, _username: str) -> dict:
     ]}
 
 
+def failures(_name: str, _username: str) -> dict:
+    """One successful search, then failed calls of each card kind: a search whose failed
+    payload still holds `items: []`, a read, a tool with no card of its own, a refused and
+    a failed browser action, and a web search error. Three web searches return results with
+    zero, one and two engines in `no_results_from`."""
+    def web_results(queries: list[str], empty: list[str]) -> dict:
+        return {"success": True, "queries": queries, "no_results_from": empty, "results": [
+            {"title": "Unit conversion table", "q": [0], "url": "https://example.org/units",
+             "display_url": "example.org/units", "snippet": "1 erg/cm3 = 10^-1 J/m3.",
+             "sources": ["duckduckgo"]}], "error": None}
+    return {"title": "Browser fixture: failed tool calls", "internet": True, "rows": [
+        user("Find the energy density conversion on the web and in the testdata collection."),
+        search_row(),
+        tool("search_collections", {"collectionname": COLLECTION, "queries": ["erg"]},
+             {"success": False, "error": "the query has no search terms after stop words", "items": []}),
+        tool("read_documents", {"collectionname": COLLECTION, "file_hash": ["0000000000000000"]},
+             {"success": False, "error": "no document has the hash 0000000000000000"}),
+        tool("whois_lookup", {"domains": ["example.org"]},
+             {"success": False, "error": "the whois server did not answer"}),
+        tool("browser_navigate", {"url": "http://clickhouse:8123"},
+             {"success": False, "error": "refused: 'clickhouse' is an internal service and must not be fetched"}),
+        tool("browser_click", {"element": "Accept cookies"},
+             ["Error: locator.click: Timeout 5000ms exceeded."]),
+        tool("web_search", {"queries": ["energy density erg"]},
+             {"success": False, "query": "energy density erg", "error": "upstream timeout"}),
+        tool("web_search", {"queries": ["erg to joule"]}, web_results(["erg to joule"], [])),
+        tool("web_search", {"queries": ["erg per cubic centimetre"]},
+             web_results(["erg per cubic centimetre"], ["brave"])),
+        tool("web_search", {"queries": ["energy density units"]},
+             web_results(["energy density units"], ["brave", "mojeek"])),
+        answer("The unit table gives energy density as 1 erg/cm3 = 10^-1 J/m3."),
+    ]}
+
+
 def captures(name: str, username: str) -> dict:
     """Two `read_page` results. The first kept two page screenshots for the person and sent
     none to the model, as `model_images` `on_demand` stores them in `capture_refs`. The
@@ -418,6 +452,7 @@ FIXTURES = {
     "question": question,
     "policy": policy,
     "captures": captures,
+    "failures": failures,
 }
 
 
