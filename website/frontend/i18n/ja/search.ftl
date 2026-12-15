@@ -164,6 +164,7 @@ search-sort-control-pending = 結果は { $applied } の順に並んでいます
 search-sort-control-sort-key = 並べ替え: { $key }
 search-filter-modal-search-entity-type = { $kind }を検索…
 search-filter-modal-show-results = { $total } 件の結果を表示
+search-filter-modal-show-results-pending = 結果を表示
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }。まだ適用されていません。「検索」を押してください。
 

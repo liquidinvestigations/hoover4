@@ -164,6 +164,7 @@ search-sort-control-pending = परिणाम { $applied } के अनु�
 search-sort-control-sort-key = क्रम: { $key }
 search-filter-modal-search-entity-type = { $kind } खोजें…
 search-filter-modal-show-results = { $total } परिणाम दिखाएँ
+search-filter-modal-show-results-pending = परिणाम दिखाएँ
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }। अभी लागू नहीं हुआ। खोजें दबाएँ।
 

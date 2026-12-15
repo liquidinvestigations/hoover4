@@ -163,6 +163,7 @@ search-sort-control-pending = Sonuçlar { $applied } ölçütüne göre sıralı
 search-sort-control-sort-key = Sıralama: { $key }
 search-filter-modal-search-entity-type = Ara: { $kind }…
 search-filter-modal-show-results = { $total } sonucu göster
+search-filter-modal-show-results-pending = Sonuçları göster
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Henüz uygulanmadı. Ara'ya basın.
 

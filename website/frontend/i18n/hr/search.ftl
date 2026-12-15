@@ -164,6 +164,7 @@ search-sort-control-pending = Rezultati su poredani prema: { $applied }. Pritisn
 search-sort-control-sort-key = Sortiranje: { $key }
 search-filter-modal-search-entity-type = Pretraži: { $kind }…
 search-filter-modal-show-results = Prikaži rezultate ({ $total })
+search-filter-modal-show-results-pending = Prikaži rezultate
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Još nije primijenjeno. Pritisnite Pretraži.
 

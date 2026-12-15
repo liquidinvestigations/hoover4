@@ -164,6 +164,7 @@ search-sort-control-pending = 결과를 { $applied } 순으로 정렬했습니�
 search-sort-control-sort-key = 정렬: { $key }
 search-filter-modal-search-entity-type = { $kind } 검색…
 search-filter-modal-show-results = 결과 { $total }건 표시
+search-filter-modal-show-results-pending = 결과 표시
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. 아직 적용되지 않았습니다. 검색을 누르세요.
 

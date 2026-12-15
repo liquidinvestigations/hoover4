@@ -164,6 +164,7 @@ search-sort-control-pending = Resultaterne er ordnet efter { $applied }. Tryk p�
 search-sort-control-sort-key = Sortér: { $key }
 search-filter-modal-search-entity-type = Søg i { $kind }…
 search-filter-modal-show-results = Vis { $total } resultater
+search-filter-modal-show-results-pending = Vis resultater
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Endnu ikke anvendt. Tryk på Søg.
 

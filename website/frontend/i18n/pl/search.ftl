@@ -164,6 +164,7 @@ search-sort-control-pending = Wyniki są uporządkowane według: { $applied }. N
 search-sort-control-sort-key = Sortowanie: { $key }
 search-filter-modal-search-entity-type = Szukaj: { $kind }…
 search-filter-modal-show-results = Pokaż wyniki ({ $total })
+search-filter-modal-show-results-pending = Pokaż wyniki
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Jeszcze nie zastosowano. Naciśnij Szukaj.
 

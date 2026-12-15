@@ -33,8 +33,7 @@ pub fn request_in_flight<T>(resource: &Resource<T>) -> bool {
     matches!(*resource.state().read(), UseResourceState::Pending)
 }
 
-/// The opacity of a list that shows its previous value while a new request runs. The
-/// filter modal footer uses the same value for its count.
+/// The opacity of a list that shows its previous value while a new request runs.
 pub const STALE_OPACITY: &str = "0.75";
 
 #[component]

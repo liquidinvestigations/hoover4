@@ -164,6 +164,7 @@ search-sort-control-pending = تُرتَّب النتائج بحسب { $applied 
 search-sort-control-sort-key = الترتيب: { $key }
 search-filter-modal-search-entity-type = ابحث في { $kind }…
 search-filter-modal-show-results = عرض { $total } نتيجة
+search-filter-modal-show-results-pending = عرض النتائج
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. لم يُطبَّق بعد. اضغط «بحث».
 

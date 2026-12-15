@@ -164,6 +164,7 @@ search-sort-control-pending = Τα αποτελέσματα ταξινομούν
 search-sort-control-sort-key = Ταξινόμηση: { $key }
 search-filter-modal-search-entity-type = Αναζήτηση { $kind }…
 search-filter-modal-show-results = Εμφάνιση { $total } αποτελεσμάτων
+search-filter-modal-show-results-pending = Εμφάνιση αποτελεσμάτων
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Δεν έχει εφαρμοστεί ακόμη. Πατήστε Αναζήτηση.
 

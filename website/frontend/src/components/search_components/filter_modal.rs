@@ -884,10 +884,11 @@ fn CategoryIcon(category: FilterCategory) -> Element {
 
 /// `Clear all` / `Cancel` / `Show N results`.
 ///
-/// The count is the debounced draft's hit count, and the button never blocks on it: a
-/// filter modal that goes unresponsive while it counts is worse than one that shows a
-/// slightly stale number. The previous value stays on screen, greyed, while a new one is
-/// in flight.
+/// The count is the hit count of the debounced draft. The button shows a number only when
+/// the reply belongs to the current draft. From an edit until that reply, and while the
+/// request runs, the button shows "Show results" with a spinner. A failed count shows
+/// "Show results" without a spinner. The button stays active in every state, so the user
+/// can apply the draft without a wait.
 #[component]
 fn FilterModalFooter(
     toolbar_query: Signal<SearchQuery>,
@@ -896,25 +897,18 @@ fn FilterModalFooter(
     open_category: Signal<Option<FilterCategory>>,
     on_apply: Callback<()>,
 ) -> Element {
-    let mut last_count = use_signal(|| None::<u64>);
-
+    // The reply keeps the query that it counts, so the footer can compare it with the
+    // current draft. A failed request keeps its query too.
     let count = use_resource(move || {
-        let q = count_query.read().clone();
-        search_for_results_hit_count(q)
+        let requested = count_query.read().clone();
+        async move {
+            let result = search_for_results_hit_count(requested.clone()).await;
+            (requested, result.map(|response| response.total))
+        }
     });
 
-    let in_flight = request_in_flight(&count);
-    if let Some(Ok(value)) = count.read().as_ref() {
-        let total = value.total;
-        if last_count.peek().as_ref() != Some(&total) {
-            last_count.set(Some(total));
-        }
-    }
-
-    // Greyed while a fresh count is in flight, showing the previous value rather than
-    // blanking: a number that flickers to nothing on every keystroke is worse than a
-    // number that is briefly one edit behind.
-    let count_opacity = if in_flight { "0.75" } else { "1" };
+    let pending = request_in_flight(&count);
+    let (total, spinning) = footer_count(count.read().as_ref(), pending, &draft.read(), &count_query.read());
 
     rsx! {
         div {
@@ -940,8 +934,9 @@ fn FilterModalFooter(
                     border: none; background: rgba(0,0,255,1.0); color: white;
                     border-radius: 100px; padding: 4px 15px; cursor: pointer;
                     font-size: 15px; font-weight: 600;
-                    opacity: {count_opacity};
+                    display: inline-flex; align-items: center; gap: 6px;
                 ",
+                "data-count-state": if spinning { "pending" } else if total.is_some() { "current" } else { "error" },
                 onclick: move |_| {
                     // The toolbar query takes the draft first, because the search that
                     // `on_apply` starts reads it.
@@ -950,12 +945,37 @@ fn FilterModalFooter(
                     open_category.set(None);
                     on_apply.call(());
                 },
-                match *last_count.read() {
+                if spinning {
+                    span { class: "x-chat-activity-spinner", "aria-hidden": "true",
+                        dioxus_free_icons::Icon {
+                            icon: dioxus_free_icons::icons::md_action_icons::MdAutorenew,
+                            width: 16, height: 16,
+                        }
+                    }
+                }
+                match total {
                     Some(total) => tr!("search-filter-modal-show-results", total: total.to_string()),
-                    None => "Show results".to_string(),
+                    None => tr!("search-filter-modal-show-results-pending"),
                 }
             }
         }
+    }
+}
+
+/// What the footer shows for a count reply: the total, and whether the spinner shows.
+/// A total shows only for a settled reply to the current draft, which the debounced query
+/// also equals. A settled failure shows no total and no spinner. Every other state waits.
+fn footer_count<Q: PartialEq, E>(
+    reply: Option<&(Q, Result<u64, E>)>,
+    pending: bool,
+    draft: &Q,
+    debounced: &Q,
+) -> (Option<u64>, bool) {
+    match reply {
+        Some((requested, outcome)) if !pending && requested == draft && requested == debounced => {
+            (outcome.as_ref().ok().copied(), false)
+        }
+        _ => (None, true),
     }
 }
 
@@ -2468,5 +2488,37 @@ mod tests {
         let covered: BTreeSet<u64> = STRUCT_FLAGS_WITH_ATTACHMENTS.into_iter().collect();
         let expected: BTreeSet<u64> = (0..4_u64).filter(|v| v & 1 == 1).collect();
         assert_eq!(covered, expected, "a flag was added without extending the enumeration");
+    }
+
+    #[test]
+    fn the_footer_shows_a_total_only_for_a_settled_reply_to_the_current_draft() {
+        type Reply = (&'static str, Result<u64, &'static str>);
+        // First load: no reply yet.
+        assert_eq!(footer_count::<&str, &str>(None, true, &"a", &"a"), (None, true));
+        // A settled zero is a number.
+        let zero: Reply = ("a", Ok(0));
+        assert_eq!(footer_count(Some(&zero), false, &"a", &"a"), (Some(0), false));
+        // A settled failure for the current draft: no number and no spinner.
+        let failed: Reply = ("a", Err("down"));
+        assert_eq!(footer_count(Some(&failed), false, &"a", &"a"), (None, false));
+        // The next edit waits again, and its reply recovers the number.
+        assert_eq!(footer_count(Some(&failed), false, &"b", &"a"), (None, true));
+        let recovered: Reply = ("b", Ok(7));
+        assert_eq!(footer_count(Some(&recovered), false, &"b", &"b"), (Some(7), false));
+    }
+
+    #[test]
+    fn rapid_edits_show_only_the_reply_to_the_last_draft() {
+        type Reply = (&'static str, Result<u64, &'static str>);
+        let a: Reply = ("a", Ok(10));
+        // Drafts B and C follow A. The reply for A arrives during the debounce of C.
+        assert_eq!(footer_count(Some(&a), false, &"c", &"a"), (None, true));
+        // The debounce of C ends and its request runs.
+        assert_eq!(footer_count(Some(&a), true, &"c", &"c"), (None, true));
+        let c: Reply = ("c", Ok(3));
+        assert_eq!(footer_count(Some(&c), false, &"c", &"c"), (Some(3), false));
+        // An edit back to A shows no number until the reply for A arrives again.
+        assert_eq!(footer_count(Some(&c), false, &"a", &"c"), (None, true));
+        assert_eq!(footer_count(Some(&a), false, &"a", &"a"), (Some(10), false));
     }
 }

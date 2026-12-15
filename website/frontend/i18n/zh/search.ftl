@@ -164,6 +164,7 @@ search-sort-control-pending = 当前结果按{ $applied }排序。点击“搜�
 search-sort-control-sort-key = 排序：{ $key }
 search-filter-modal-search-entity-type = 搜索{ $kind }…
 search-filter-modal-show-results = 显示 { $total } 条结果
+search-filter-modal-show-results-pending = 显示结果
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }。尚未应用，请点击“搜索”。
 

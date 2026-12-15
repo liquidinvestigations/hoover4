@@ -164,6 +164,7 @@ search-sort-control-pending = Rezultatele sunt ordonate după { $applied }. Apas
 search-sort-control-sort-key = Sortare: { $key }
 search-filter-modal-search-entity-type = Caută: { $kind }…
 search-filter-modal-show-results = Afișează rezultatele ({ $total })
+search-filter-modal-show-results-pending = Afișează rezultatele
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Încă neaplicat. Apasă Căutare.
 

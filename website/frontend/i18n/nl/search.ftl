@@ -164,6 +164,7 @@ search-sort-control-pending = De resultaten staan gesorteerd op { $applied }. Dr
 search-sort-control-sort-key = Sorteren: { $key }
 search-filter-modal-search-entity-type = Zoek { $kind }…
 search-filter-modal-show-results = Toon { $total } resultaten
+search-filter-modal-show-results-pending = Toon resultaten
 search-vfs-tree-min-px-calc = min({ $indent_px_rung }px, calc({ $max_indent_percent }% * { $indent_fraction_rung }))
 search-sort-control-not-applied-yet-press-search = { $base }. Nog niet toegepast. Druk op Zoeken.
 
