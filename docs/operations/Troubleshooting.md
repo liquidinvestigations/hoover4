@@ -264,8 +264,9 @@ that are commonly got wrong:
 
 [scripts/collect-debug-report.py](../../scripts/collect-debug-report.py) collects the state of one deployment into one zip file.
 It uses the Python standard library only, and runs on Python 3.9 and later. It only reads.
-It starts, stops and changes nothing. Run it on the host of the deployment, from the root of
-the checkout:
+It starts, stops and changes nothing. It sends 6 short NER requests to the GPU tier to measure
+their time, and `--ai-probes 0` skips them. Run it on the host of the deployment, from the
+root of the checkout:
 
 ```
 python3 scripts/collect-debug-report.py
@@ -290,6 +291,7 @@ The zip holds one folder, with these files and folders:
 |---|---|
 | `README.txt` | the run time, each hoover4 container with its health, restarts and OOM flag, and the non-zero log signatures |
 | `manifest.json` | each command the script ran, with its exit code, its run time and its error |
+| `summary/ner-requests-per-hour.tsv` | the NER requests of each hour of the kept worker log, with their p50, p90 and p99 times |
 | `summary/log-patterns.txt`, `summary/log-signatures.json` | the most frequent line patterns and the count of each known failure signature, for each captured log |
 | `host/` | CPU, memory, disks, kernel settings, process lists, `dmesg`, and the kernel and OOM journal |
 | `repo/` | the ini files, the generated `.env` files, the Git state, and the rendered compose configuration |
@@ -301,7 +303,8 @@ The zip holds one folder, with these files and folders:
 | `temporal/` | cluster health samples, workflow counts, the running workflows, stuck workflow tasks, pending activities, task queues, and the histories of the workflows that the worker log names as failing |
 | `cassandra/` | `nodetool` output, memory, NUMA, configuration and the Cassandra logs |
 | `elasticsearch/` | cluster health, indices and thread pools of the Temporal visibility store |
-| `clickhouse/` | tables, errors, the query log, operations, operation failures, task runs, and one folder of error and plan counts for each collection |
+| `clickhouse/` | tables, errors, the query log, operations, operation failures, task runs, and one folder for each collection with error and plan counts, task run times for each hour of 30 days, NER and OCR detection output for each hour, and OCR text variants, detected languages and OCR plans |
+| `shared/` | NFS operation latency over a 30-second window, the round trip to each NFS server and to the GPU tier, and the time of GPU `/health` and NER requests |
 | `manticore/`, `garage/`, `redis/` | the status of each store |
 | `worker/<name>/` | the processes, environment, Python packages and memory of `hoover4-worker` and `hoover4-ops` |
 | `datasets/shape.json` | the file count and the largest folders of each disk dataset |

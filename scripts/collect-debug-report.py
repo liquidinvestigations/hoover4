@@ -11,7 +11,8 @@ A tool that is missing gives one "not found" entry in the report. It does not st
 
 The script only reads. It starts, stops and changes nothing. It runs read-only queries
 against ClickHouse, Manticore, Cassandra, Elasticsearch, Redis, Garage and Temporal through
-`docker exec`. The script writes the zip into `<checkout>/tmp/`. The `--out-dir` flag names
+`docker exec`. It sends 6 short NER requests to the GPU tier to measure their time, and
+`--ai-probes 0` skips them. The script writes the zip into `<checkout>/tmp/`. The `--out-dir` flag names
 another folder.
 
 If `docker ps` needs root on this host, run the script with `sudo`.
@@ -473,8 +474,17 @@ def list_containers(r, engine):
     try:
         data = json.loads(text or "[]")
     except json.JSONDecodeError:
-        r.note("could not parse `%s inspect` output" % engine)
-        return []
+        data = []
+    if data:
+        return data
+    # Podman can list a container that it then cannot inspect, and one unknown id fails the
+    # whole command. Inspect each id alone and skip the unknown ones.
+    for one in ids:
+        text = r.run(None, [engine, "inspect", one], timeout=60, capture=True)
+        try:
+            data += json.loads(text or "[]")
+        except json.JSONDecodeError:
+            r.note("could not parse `%s inspect %s` output" % (engine, one))
     return data
 
 
@@ -1296,6 +1306,19 @@ def collect_clickhouse(r, since_hours, deployed_at):
        "round(avgIf(query_duration_ms, type='QueryFinish')) avg_ms "
        "FROM system.query_log WHERE event_time > now() - INTERVAL %d HOUR "
        "GROUP BY hr ORDER BY hr" % h, timeout=300)
+    # Bytes read are the cost that a query puts on the disk and the page cache of the host.
+    ch(r, j + "query-heaviest-7d.tsv",
+       "SELECT count() n, round(sum(query_duration_ms) / 1000) total_s, "
+       "round(avg(query_duration_ms)) avg_ms, max(query_duration_ms) max_ms, "
+       "sum(read_bytes) bytes_read, formatReadableSize(sum(read_bytes)) read, "
+       "formatReadableSize(max(memory_usage)) mem, substring(any(query),1,800) q "
+       "FROM system.query_log WHERE type='QueryFinish' AND event_time > now() - INTERVAL 7 DAY "
+       "GROUP BY normalized_query_hash ORDER BY bytes_read DESC LIMIT 60", timeout=600)
+    ch(r, j + "query-per-hour-7d.tsv",
+       "SELECT toStartOfHour(event_time) hr, count() n, round(sum(query_duration_ms) / 1000) "
+       "total_s, sum(read_bytes) bytes_read, formatReadableSize(sum(read_bytes)) read "
+       "FROM system.query_log WHERE type='QueryFinish' AND event_time > now() - INTERVAL 7 DAY "
+       "GROUP BY hr ORDER BY hr", timeout=600)
     return collect_clickhouse_processing(r, h, deployed_at)
 
 
@@ -1466,6 +1489,97 @@ def collect_clickhouse_processing(r, h, deployed_at):
            "WHERE started_at > now() - INTERVAL %d HOUR "
            "GROUP BY collection_dataset, task_name, outcome ORDER BY n DESC" % (db, h),
            timeout=300)
+        # The run time of each task for each hour of 30 days. A change in one external
+        # service shows as a change in the run time of the tasks that call it, at one hour.
+        ch(r, d + "task-runs-per-hour-30d.tsv",
+           "SELECT toStartOfHour(started_at) hr, task_name, outcome, count() n, "
+           "round(quantile(0.5)(run_time_ms)) p50_ms, round(quantile(0.95)(run_time_ms)) p95_ms, "
+           "round(avg(schedule_to_start_ms)) s2s_avg_ms, sum(run_time_ms) busy_ms "
+           "FROM %s.processing_task_runs WHERE started_at > now() - INTERVAL 30 DAY "
+           "GROUP BY hr, task_name, outcome ORDER BY hr, task_name, outcome" % db, timeout=600)
+        # NER and OCR detection output for each hour of 30 days. The stored rows outlive the
+        # container logs, so these rates cover the days before the kept logs start.
+        ch(r, d + "ner-output-per-hour-30d.tsv",
+           "SELECT toStartOfHour(processed_at) hr, nlp_model, count() texts, "
+           "sum(text_bytes) bytes_total FROM %s.nlp_processed "
+           "WHERE processed_at > now() - INTERVAL 30 DAY GROUP BY hr, nlp_model "
+           "ORDER BY hr, nlp_model" % db, timeout=600)
+        ch(r, d + "ocr-detection-per-hour-30d.tsv",
+           "SELECT toStartOfHour(updated_at) hr, source_kind, count() pages, "
+           "round(avg(run_time_ms)) avg_ms, round(quantile(0.95)(run_time_ms)) p95_ms "
+           "FROM %s.ocr_detection WHERE updated_at > now() - INTERVAL 30 DAY "
+           "GROUP BY hr, source_kind ORDER BY hr, source_kind" % db, timeout=600)
+        collect_ocr_variants(r, db, d)
+
+
+def collect_ocr_variants(r, db, d):
+    """Count the OCR text variants, detected languages and OCR plans of one collection.
+
+    Automatic OCR stores one text variant and one searchable PDF for each OCR language
+    pass of a file. These files show how many files have more than one pass, and which.
+    `recorded_bytes` adds `size_bytes` of `pdf_ocr_results`. Variants can share stored
+    parts, so the stored total can be smaller.
+    """
+    ocr = ("(startsWith(extracted_by, 'pdfocr_') OR startsWith(extracted_by, 'ocr_'))")
+    ch(r, d + "ocr-variants-histogram.tsv",
+       "SELECT kind, variants, count() files FROM (SELECT file_hash, "
+       "if(startsWith(extracted_by, 'pdfocr_'), 'pdf', 'image') kind, "
+       "uniqExact(extracted_by) variants FROM %s.text_content WHERE %s "
+       "GROUP BY file_hash, kind) GROUP BY kind, variants ORDER BY kind, variants" % (db, ocr),
+       timeout=600)
+    ch(r, d + "ocr-variants-top-files.tsv",
+       "WITH many AS (SELECT file_hash, uniqExact(extracted_by) variants, "
+       "groupUniqArray(60)(extracted_by) sources FROM %s.text_content WHERE %s "
+       "GROUP BY file_hash HAVING variants > 1 ORDER BY variants DESC LIMIT 40) "
+       "SELECT many.file_hash, many.variants, d.pages, d.text_pages, d.languages, d.top_languages, "
+       "f.path, f.bytes, many.sources FROM many LEFT JOIN (SELECT hash, count() pages, "
+       "countIf(has_text = 1) text_pages, uniqExactIf(language, has_text = 1 AND language != 'und') "
+       "languages, topKIf(10)(language, has_text = 1) top_languages FROM %s.ocr_detection FINAL "
+       "WHERE hash IN (SELECT file_hash FROM many) GROUP BY hash) d ON d.hash = many.file_hash "
+       "LEFT JOIN (SELECT hash, any(path) path, any(file_size_bytes) bytes FROM %s.vfs_files "
+       "WHERE hash IN (SELECT file_hash FROM many) GROUP BY hash) f ON f.hash = many.file_hash "
+       "ORDER BY many.variants DESC" % (db, ocr, db, db), timeout=600)
+    ch(r, d + "ocr-detection-languages-histogram.tsv",
+       "SELECT source_kind, languages, count() files, sum(pages) pages FROM (SELECT hash, "
+       "source_kind, uniqExactIf(language, has_text = 1 AND language != 'und') languages, "
+       "count() pages FROM %s.ocr_detection FINAL GROUP BY hash, source_kind) "
+       "GROUP BY source_kind, languages ORDER BY source_kind, languages" % db, timeout=600)
+    # A simulation of one OCR language for each PDF. The detected script with the largest
+    # box count wins. Among the pages of that script, `share` is the box count of the
+    # strongest known language divided by the box count of all known languages, and
+    # `runner_up` is the second language as a fraction of the first.
+    ch(r, d + "ocr-language-vote.tsv",
+       "WITH p AS (SELECT hash, script, language, box_count FROM %s.ocr_detection FINAL "
+       "WHERE source_kind != 'image' AND has_text = 1 "
+       "AND script NOT IN ('', 'Unknown', 'Common', 'NULL')), "
+       "s AS (SELECT hash, argMax(script, sw) top_script FROM (SELECT hash, script, "
+       "sum(box_count) sw FROM p GROUP BY hash, script) GROUP BY hash), "
+       "l AS (SELECT p.hash AS hash, p.language AS lang, sum(p.box_count) AS lw FROM p "
+       "INNER JOIN s ON p.hash = s.hash AND p.script = s.top_script WHERE p.language != 'und' "
+       "GROUP BY p.hash, p.language), "
+       "t AS (SELECT hash, count() langs, arraySort(x -> -x, groupArray(lw)) ws FROM l "
+       "GROUP BY hash) "
+       "SELECT least(langs, 4) known_languages, floor(ws[1] / arraySum(ws), 1) share, "
+       "floor(if(langs > 1, ws[2] / ws[1], 0), 1) runner_up, count() files "
+       "FROM t GROUP BY known_languages, share, runner_up "
+       "ORDER BY known_languages, share, runner_up" % db, timeout=600)
+    ch(r, d + "ocr-artifacts-by-variants.tsv",
+       "SELECT variants, count() files, sum(bytes) recorded_bytes, "
+       "formatReadableSize(sum(bytes)) recorded_size FROM (SELECT pdf_hash, "
+       "uniqExact(engine, languages) variants, sum(size_bytes) bytes FROM %s.pdf_ocr_results "
+       "FINAL WHERE is_deleted = 0 GROUP BY pdf_hash) GROUP BY variants ORDER BY variants" % db,
+       timeout=600)
+    ch(r, d + "automatic-ocr-plans.tsv",
+       "SELECT collection_dataset, state, reason, count() plans, uniqExact(hash) files, "
+       "sum(expected_pages) pages FROM %s.automatic_ocr_plans FINAL "
+       "GROUP BY collection_dataset, state, reason ORDER BY plans DESC" % db, timeout=600)
+    # A file that fails automatic OCR stays selected. This counts the operations in which
+    # each failed file failed again.
+    ch(r, d + "ocr-error-repeats.tsv",
+       "SELECT operations, count() files, sum(rows) error_rows FROM (SELECT hash, "
+       "uniqExact(op_id) operations, count() rows FROM %s.processing_errors "
+       "WHERE task_name = 'run_automatic_ocr_files' GROUP BY hash) "
+       "GROUP BY operations ORDER BY operations" % db, timeout=600)
 
 
 # --------------------------------------------------------------------------------------
@@ -1800,6 +1914,210 @@ def collect_worker(r, name):
           timeout=60)
     r.run(j + "cgroup-memory-stat.txt", ex + ["sh", "-c",
           "cat /sys/fs/cgroup/memory.stat /sys/fs/cgroup/memory.events 2>&1"], timeout=30)
+
+
+# --------------------------------------------------------------------------------------
+# Services that other hosts can share: NFS storage and the GPU tier
+# --------------------------------------------------------------------------------------
+
+# Fields of a per-op line of /proc/self/mountstats after the op name: operations,
+# transmissions, major timeouts, bytes sent, bytes received, then the cumulative queue,
+# round-trip and execution times in milliseconds.
+NFS_OPS = ("READ", "WRITE", "GETATTR", "LOOKUP", "ACCESS", "OPEN", "READDIRPLUS", "READDIR")
+
+
+def parse_mountstats(text):
+    """Return `{(device, mount): {op: [ops, trans, timeouts, sent, recv, queue, rtt, exec]}}`
+    for each NFS mount of a /proc/self/mountstats text. A bind mount of one device repeats it.
+    """
+    result, key, in_ops = {}, None, False
+    for line in text.splitlines():
+        m = re.match(r"device (\S+) mounted on (\S+) with fstype nfs4?(?:\s|$)", line)
+        if m:
+            key, in_ops = (m.group(1), m.group(2)), False
+            result[key] = {}
+            continue
+        if line.startswith("device "):
+            key = None
+            continue
+        if key is None:
+            continue
+        if line.strip() == "per-op statistics":
+            in_ops = True
+            continue
+        m = re.match(r"\s+([A-Z_]+):\s+([\d ]+)$", line)
+        if in_ops and m:
+            values = [int(v) for v in m.group(2).split()]
+            if len(values) >= 8:
+                result[key][m.group(1)] = values[:8]
+    return result
+
+
+def nfs_latency_rows(before, after, seconds):
+    """Rows of the NFS operation latency in the sample window and since the mount."""
+    rows, seen = [], set()
+    for (device, mount), ops in sorted(after.items()):
+        if device in seen:
+            continue
+        seen.add(device)
+        old = before.get((device, mount), {})
+        for op in NFS_OPS:
+            if op not in ops:
+                continue
+            now = ops[op]
+            prev = old.get(op, [0] * 8)
+            dn = now[0] - prev[0]
+            row = [device, mount, op, str(seconds), str(dn),
+                   "%.2f" % ((now[6] - prev[6]) / dn) if dn else "",
+                   "%.2f" % ((now[7] - prev[7]) / dn) if dn else "",
+                   "%.1f" % ((now[4] - prev[4]) / 2**20), str(now[0]),
+                   "%.2f" % (now[6] / now[0]) if now[0] else "",
+                   "%.2f" % (now[7] / now[0]) if now[0] else "", str(now[2])]
+            rows.append(row)
+    head = ["device", "mount", "op", "window_s", "window_ops", "window_rtt_ms",
+            "window_exec_ms", "window_recv_mb", "total_ops", "total_rtt_ms", "total_exec_ms",
+            "total_major_timeouts"]
+    return head, rows
+
+
+def _ini_value(repo, section, key):
+    import configparser
+    parser = configparser.ConfigParser(strict=False, interpolation=None)
+    try:
+        parser.read(str(repo / "hoover4.ini"))
+        return parser.get(section, key, fallback="").strip()
+    except configparser.Error:
+        return ""
+
+
+# Runs inside hoover4-worker with its environment. It prints JSON with the latency of the
+# AI server health answer and of NER requests of 1 and of 8 short texts. It prints no key.
+AI_PROBE_CODE = r'''
+import json, os, sys, time, urllib.request
+count = int(sys.argv[1])
+base = (os.environ.get("NER_URL") or "").strip().rstrip("/")
+out = {"ner_url_set": bool(base), "probes": []}
+def call(url, body=None, headers=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers=dict(headers or {}, **({"Content-Type": "application/json"} if data else {})))
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            payload = resp.read()
+            status = resp.status
+    except Exception as exc:
+        return {"error": type(exc).__name__ + ": " + str(exc)[:200], "ms": round((time.monotonic() - started) * 1000)}
+    return {"status": status, "ms": round((time.monotonic() - started) * 1000), "bytes": len(payload), "body": payload}
+if base:
+    root = base[:-3] if base.endswith("/v1") else base
+    health = call(root + "/health")
+    body = health.pop("body", b"")
+    try:
+        health["answer"] = json.loads(body)
+    except Exception:
+        health["answer"] = body[:300].decode("utf-8", "replace")
+    out["health"] = health
+    # The same key source as tasks.remote.gpu_headers. The image's default python lacks
+    # the worker packages, so the probe does not import worker code.
+    key = (os.environ.get("LLM_API_KEY") or "").strip()
+    if not key and (os.environ.get("LLM_API_KEY_FILE") or "").strip():
+        try:
+            key = open(os.environ["LLM_API_KEY_FILE"].strip()).read().strip()
+        except OSError:
+            key = ""
+    out["key_set"] = bool(key)
+    headers = {"Authorization": "Bearer " + key} if key else {}
+    text = "Anna Schmidt met the board of Example Holding GmbH in Berlin and Vienna on Monday. " * 12
+    for size in (1, 8):
+        for _ in range(count):
+            result = call(base + "/extract-entities", {"input": [text] * size, "include_confidence": False, "entity_types": None}, headers)
+            result.pop("body", None)
+            result["texts"] = size
+            result["chars"] = len(text) * size
+            out["probes"].append(result)
+print(json.dumps(out, indent=1, sort_keys=True))
+'''
+
+
+def collect_shared_services(r, repo, running, probes, nfs_seconds):
+    """Measure what this host waits for on other hosts.
+
+    The NFS mounts that hold source data, and the GPU tier that serves NER, can serve
+    other servers too. Their latency changes when the other servers load them.
+    """
+    j = "shared/"
+    try:
+        before = Path("/proc/self/mountstats").read_text(errors="replace")
+    except OSError as exc:
+        before = ""
+        r.note("shared: /proc/self/mountstats cannot be read: %s" % exc)
+    parsed = parse_mountstats(before)
+    if parsed:
+        r.write_text(j + "nfs-mountstats-before.txt", before)
+    r.run(j + "nfsstat-client.txt", ["nfsstat", "-c"], timeout=30)
+    r.run(j + "nfsiostat.txt", ["nfsiostat", "5", "2"], timeout=40)
+    hosts = {device.split(":", 1)[0] for device, _ in parsed}
+    ai_host = _ini_value(repo, "ai_services", "host")
+    if ai_host:
+        hosts.add(ai_host)
+    for host in sorted(h for h in hosts if re.fullmatch(r"[A-Za-z0-9_.:-]+", h)):
+        r.run(j + "ping-%s.txt" % host, ["ping", "-c", "10", "-i", "0.5", "-q", "-W", "2", host],
+              timeout=30)
+    if probes > 0 and "hoover4-worker" in running:
+        r.run(j + "ai-probe.json", [r.engine, "exec", "-w", "/app", "hoover4-worker",
+                                    "python", "-c", AI_PROBE_CODE, str(probes)], timeout=900)
+    if parsed and nfs_seconds > 0:
+        time.sleep(nfs_seconds)
+        try:
+            after = Path("/proc/self/mountstats").read_text(errors="replace")
+        except OSError:
+            after = ""
+        r.write_text(j + "nfs-mountstats-after.txt", after)
+        head, rows = nfs_latency_rows(parsed, parse_mountstats(after), nfs_seconds)
+        r.write_text(j + "nfs-op-latency.tsv",
+                     "\n".join("\t".join(x) for x in [head] + rows) + "\n")
+
+
+NER_LINE_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z? INFO:tasks\.P4_extract_entities"
+                         r"\.activities:(\S+) \(plan (\w+)\): NER processed (\d+)/(\d+) texts")
+
+
+def summarise_ner_log(r):
+    """Write the NER requests of each hour of the kept worker log, with their latency.
+
+    The worker writes one line after each NER request of a plan. The time between two
+    lines of one plan is the time of one request, plus the short work between requests.
+    A gap above 10 minutes is a pause, and it is not counted.
+    """
+    path = r.root / "lifetime-logs" / "hoover4-worker.log"
+    if not path.exists():
+        return []
+    last, hours = {}, defaultdict(lambda: {"gaps": [], "texts": 0, "plans": set()})
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            m = NER_LINE_RE.search(line)
+            if not m:
+                continue
+            ts = parse_ts(m.group(1) + "Z")
+            if ts is None:
+                continue
+            key, done = (m.group(2), m.group(3)), int(m.group(4))
+            hour = hours[m.group(1)[:13]]
+            hour["plans"].add(key)
+            if key in last and done > last[key][1]:
+                gap = (ts - last[key][0]).total_seconds()
+                if 0 <= gap < 600:
+                    hour["gaps"].append(gap)
+                    hour["texts"] += done - last[key][1]
+            last[key] = (ts, done)
+    rows = [["hour", "requests", "texts", "plans", "p50_s", "p90_s", "p99_s"]]
+    for hour in sorted(hours):
+        gaps = sorted(hours[hour]["gaps"])
+        q = (lambda p: "%.1f" % gaps[int(p * (len(gaps) - 1))]) if gaps else (lambda p: "")
+        rows.append([hour, str(len(gaps)), str(hours[hour]["texts"]),
+                     str(len(hours[hour]["plans"])), q(0.5), q(0.9), q(0.99)])
+    r.write_text("summary/ner-requests-per-hour.tsv", "\n".join("\t".join(x) for x in rows) + "\n")
+    return rows[1:]
 
 
 ERROR_WORDS = re.compile(r"Traceback|ERROR|Error|Exception|error=|level\":\"error|"
@@ -2458,6 +2776,8 @@ def build_verdict(r, repo, containers, deployed_at, oom, expected_limits):
         "; ".join("%d %s" % (n, k) for k, n in per_file.most_common(8)) or "none",
         "clickhouse/collections/*/errors-by-cause-since-deploy.tsv")
 
+    verdict_shared_and_ocr(r, add)
+
     for label, rel, needle in FIX_MARKERS:
         p = repo / rel
         try:
@@ -2488,6 +2808,38 @@ def build_verdict(r, repo, containers, deployed_at, oom, expected_limits):
         lines.append("%-7s %s: %s   [%s]" % (x["status"], x["check"], x["detail"], x["evidence"]))
     r.write_text("summary/verdict.txt", "\n".join(lines) + "\n")
     return checks
+
+
+def verdict_shared_and_ocr(r, add):
+    """Checks of OCR variants per file, NER request latency and NFS latency."""
+    worst, files = 0, 0
+    found = sorted((r.root / "clickhouse" / "collections").glob("*/ocr-variants-histogram.tsv"))
+    for p in found:
+        for row in _read_tsv(p) or []:
+            variants = int(row.get("variants") or 0)
+            worst = max(worst, variants)
+            files += int(row.get("files") or 0) if variants > 1 else 0
+    add("OCR text variants per file", "UNKNOWN" if not found else "WARN" if worst > 2 else "PASS",
+        "%d files have more than one OCR variant, the most is %d" % (files, worst),
+        "clickhouse/collections/*/ocr-variants-histogram.tsv, ocr-variants-top-files.tsv")
+    p = r.root / "summary" / "ner-requests-per-hour.tsv"
+    rows = [row for row in (_read_tsv(p) or []) if row.get("p50_s")]
+    if rows:
+        recent = rows[-24:]
+        p50 = sorted(float(row["p50_s"]) for row in recent)[len(recent) // 2]
+        add("NER request time in the last 24 logged hours", "WARN" if p50 > 2 else "PASS",
+            "median of the hourly p50 values: %.1f s, requests: %d"
+            % (p50, sum(int(row["requests"]) for row in recent)),
+            "summary/ner-requests-per-hour.tsv, shared/ai-probe.json")
+    p = r.root / "shared" / "nfs-op-latency.tsv"
+    slow = ["%s %s %s ms" % (row["device"], row["op"], row["window_rtt_ms"])
+            for row in (_read_tsv(p) or [])
+            if row.get("op") in ("READ", "GETATTR") and row.get("window_rtt_ms")
+            and float(row["window_rtt_ms"]) > 20]
+    if p.exists():
+        add("NFS round trip in the sample window", "WARN" if slow else "PASS",
+            "; ".join(slow[:6]) or "READ and GETATTR under 20 ms, or no operations",
+            "shared/nfs-op-latency.tsv")
 
 
 # --------------------------------------------------------------------------------------
@@ -2633,7 +2985,14 @@ def main():
     ap.add_argument("--oom-windows", type=int, default=3,
                     help="log windows kept around the first and the last kernel OOM kills "
                          "of each container since the deployment (default 3)")
+    ap.add_argument("--ai-probes", type=int, default=3,
+                    help="timed NER requests of 1 and of 8 short texts from hoover4-worker, "
+                         "0 to skip (default 3)")
+    ap.add_argument("--nfs-seconds", type=int, default=30,
+                    help="window between the two NFS counter reads, 0 to skip (default 30)")
     args = ap.parse_args()
+    if not 0 <= args.ai_probes <= 20:
+        ap.error("--ai-probes must be from 0 to 20")
     if not 0 <= args.performance_samples <= 120:
         ap.error("--performance-samples must be from 0 to 120")
     if args.sample_interval < 1:
@@ -2742,6 +3101,8 @@ def main():
             tasks.append(("garage", lambda: collect_garage(r)))
         if "redis" in running:
             tasks.append(("redis", lambda: collect_redis(r)))
+        tasks.append(("shared services", lambda: collect_shared_services(
+            r, repo, running, args.ai_probes, args.nfs_seconds)))
         for w in ("hoover4-worker", "hoover4-ops"):
             if w in running:
                 tasks.append(("worker " + w, lambda w=w: collect_worker(r, w)))
@@ -2778,6 +3139,10 @@ def main():
     except Exception:
         r.note("collector oom-kills failed: %s" % traceback.format_exc(limit=3))
     sig_table = summarise_logs(r)
+    try:
+        summarise_ner_log(r)
+    except Exception:
+        r.note("NER log summary failed: %s" % traceback.format_exc(limit=3))
     checks = []
     try:
         checks = build_verdict(r, repo, containers, deployed_at, oom, expected_limits)
