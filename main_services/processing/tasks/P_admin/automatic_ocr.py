@@ -1,16 +1,19 @@
 """Select automatic OCR replacements and verify their dependent publication."""
 
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass, field
 
 from temporalio import activity
 
-from tasks.automatic_ocr import (POLICY_VERSION, accepted_capability_digests, capability_digest, capability_view,
-                                 installed_models, waiting_engines)
+from tasks.automatic_ocr import (ACCEPTED_POLICY_VERSIONS, POLICY_VERSION, accepted_capability_digests,
+                                 capability_digest, capability_view, digest, installed_models, waiting_engines)
 from tasks.heartbeat import with_heartbeat
 from tasks.remote_busy_retry import with_remote_outage_retry
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -33,20 +36,30 @@ class AutomaticOcrScope:
     contract: int = 0
 
 
+#: The live OCR sources of a dataset: images, PDFs without a defect, and PDF previews.
+OCR_SOURCES_SQL = (
+    "SELECT hash FROM vfs_files FINAL WHERE collection_dataset = {cd:String} AND is_deleted = 0 "
+    "AND (hash IN (SELECT image_hash FROM image WHERE collection_dataset = {cd:String}) "
+    "OR hash IN (SELECT hash FROM pdf_metadata WHERE collection_dataset = {cd:String} AND ifNull(defect, '') = '') "
+    "OR hash IN (SELECT hash FROM pdf_previews WHERE collection_dataset = {cd:String}))")
+#: The OCR source kind of a hash, as the listing of an unscoped run gives it.
+SOURCE_KIND_SQL = (
+    "multiIf(hash IN (SELECT image_hash FROM image WHERE collection_dataset = {cd:String}), 'image', "
+    "hash IN (SELECT hash FROM pdf_previews WHERE collection_dataset = {cd:String}), 'preview', 'original')")
+
+
 def hash_sql():
     """Select live OCR sources without a matching applied automatic manifest.
 
-    An applied plan matches when its policy is current and its capability digest is the
-    current digest or the digest of a compatible earlier plan version
-    (`COMPATIBLE_PLAN_VERSIONS`). A file without an applied plan stays selected, which
-    includes historical OCR output and an incomplete reconciliation.
+    An applied plan matches when its policy is in `ACCEPTED_POLICY_VERSIONS` and its capability digest is the current digest or the digest of a
+    compatible earlier plan version (`COMPATIBLE_PLAN_VERSIONS`). A file without an applied
+    plan stays selected, which includes historical OCR output and an incomplete
+    reconciliation.
     """
-    return ("SELECT hash FROM vfs_files FINAL WHERE collection_dataset = {cd:String} AND is_deleted = 0 "
-        "AND (hash IN (SELECT image_hash FROM image WHERE collection_dataset = {cd:String}) "
-        "OR hash IN (SELECT hash FROM pdf_metadata WHERE collection_dataset = {cd:String} AND ifNull(defect, '') = '') "
-        "OR hash IN (SELECT hash FROM pdf_previews WHERE collection_dataset = {cd:String})) "
+    return (OCR_SOURCES_SQL + " "
         "AND hash NOT IN (SELECT hash FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
-        "GROUP BY hash HAVING argMax(state, revision) = 'applied' AND argMax(policy_version, revision) = {policy:UInt16} "
+        "GROUP BY hash HAVING argMax(state, revision) = 'applied' "
+        f"AND argMax(policy_version, revision) IN ({', '.join(map(str, ACCEPTED_POLICY_VERSIONS))}) "
         "AND argMax(capability_digest, revision) IN {caps:Array(String)})")
 
 
@@ -68,8 +81,369 @@ def target():
                 detector=OCR_DETECTION_VERSION)
 
 
+# ---- selection generations ----------------------------------------------------------------
+#
+# The `ocr` step counts its work in a selection generation. `select_generation` builds one
+# for the current target and input revision when none is complete, and the scoped run of
+# the step reads it. A reader never reads a `building` generation. A crash leaves
+# `building`, and the next count builds a new one.
+
+#: The reasons of a base selection row.
+NO_ACCEPTED_PLAN = "no_accepted_plan"
+DUPLICATE_LABELS = "duplicate_labels"
+DUPLICATE_RESULTS = "duplicate_results"
+DUPLICATE_PARTS = "duplicate_parts"
+DECISION_CHANGED = "decision_changed"
+#: Rows written in one insert.
+SELECTION_INSERT_ROWS = 10_000
+#: Files whose detection one query of the decision check reads.
+DECISION_BATCH = 500
+
+
+class _Reader:
+    """Run selection queries and add up the bytes that they read."""
+
+    def __init__(self, client):
+        self.client, self.read_bytes = client, 0
+
+    def rows(self, sql, parameters):
+        result = self.client.query(sql, parameters=parameters)
+        summary = getattr(result, "summary", None) or {}
+        self.read_bytes += int(summary.get("read_bytes") or 0)
+        return result.result_rows
+
+
+#: The reason of a selection row of a repair: an open repair mark, or an earlier recovery that
+#: stopped with `OcrRecoveryUnresolved` and has no applied plan after it.
+REPAIR = "repair"
+
+
+def repair_revision(client, cd: str) -> str:
+    """The revision of the newest repair mark written `open` in the dataset, or an empty string.
+
+    A resolution writes another state and does not change it, so a repaired mark starts no
+    new count.
+    """
+    rows = client.query("SELECT max(revision) FROM ocr_repair_marks WHERE collection_dataset = {cd:String} "
+                        "AND state = 'open'", parameters={"cd": cd}).result_rows
+    return str(rows[0][0]) if rows and rows[0][0] else ""
+
+
+def repair_rows(reader, cd: str) -> list:
+    """The `(hash, source_kind, REPAIR)` rows of live OCR sources with an open repair mark or an unresolved recovery.
+
+    The source kind is the OCR source kind of the hash (`SOURCE_KIND_SQL`).
+    """
+    marked = ("SELECT hash FROM ocr_repair_marks FINAL WHERE collection_dataset = {cd:String} AND state = 'open'")
+    unresolved = ("SELECT e.hash FROM (SELECT hash, max(toUInt64(toUnixTimestamp(timestamp)) * 1000000) AS failed "
+                  "FROM processing_errors FINAL WHERE collection_dataset = {cd:String} "
+                  "AND task_name = 'run_automatic_ocr_files' AND position(error_logs, 'OcrRecoveryUnresolved') > 0 "
+                  "GROUP BY hash) AS e LEFT JOIN (SELECT hash, max(revision) AS applied FROM automatic_ocr_plans FINAL "
+                  "WHERE collection_dataset = {cd:String} AND state = 'applied' GROUP BY hash) AS p ON p.hash = e.hash "
+                  "WHERE e.failed > p.applied")
+    return [(h, kind, REPAIR) for h, kind in reader.rows(
+        f"SELECT hash, {SOURCE_KIND_SQL} FROM ({OCR_SOURCES_SQL}) "
+        f"WHERE hash IN ({marked}) OR hash IN ({unresolved}) ORDER BY hash", {"cd": cd})]
+
+
+def input_revision(client, cd: str) -> str:
+    """The input revision of the selection: the newest detection row time and the newest repair mark revision.
+
+    A new detection, a new upload with OCR content or a new repair mark changes it, and the
+    `ocr` step counts again.
+    """
+    detected = client.query("SELECT toString(max(updated_at)) FROM ocr_detection WHERE collection_dataset = {cd:String}",
+                            parameters={"cd": cd}).result_rows
+    return f"detection={detected[0][0] if detected else ''}|marks={repair_revision(client, cd)}"
+
+
+def target_digest(wanted: dict) -> str:
+    """The identity of the target of a generation, without its input revision."""
+    return digest({key: value for key, value in wanted.items() if key != "input"})
+
+
+def _duplicate_sql() -> list:
+    """`(reason, SQL)` of the three duplicate counts. Each SQL gives `hash` of a live OCR source."""
+    labels = ("SELECT file_hash AS hash FROM (SELECT DISTINCT file_hash, extracted_by FROM text_content "
+              "WHERE collection_dataset = {cd:String} "
+              "AND (startsWith(extracted_by, 'ocr_') OR startsWith(extracted_by, 'pdfocr_'))) "
+              "GROUP BY file_hash, splitByChar('_', extracted_by)[1], splitByChar('_', extracted_by)[2] "
+              "HAVING count() > 1")
+    results = ("SELECT pdf_hash AS hash FROM pdf_ocr_results FINAL WHERE collection_dataset = {cd:String} "
+               "AND is_deleted = 0 GROUP BY pdf_hash, source_kind, engine HAVING count() > 1")
+    parts = ("SELECT hash FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} AND is_deleted = 0 "
+             "GROUP BY hash, source_kind, engine HAVING uniqExact(languages, segmentation) > 1")
+    return [(DUPLICATE_LABELS, labels), (DUPLICATE_RESULTS, results), (DUPLICATE_PARTS, parts)]
+
+
+def duplicate_hashes(reader, cd: str) -> dict:
+    """The live OCR sources with more than one live entry of one engine and source kind, by reason.
+
+    Text labels, result rows and part sets are counted apart, so a result row without its
+    own text label still counts.
+    """
+    found = {}
+    for reason, sql in _duplicate_sql():
+        for (h,) in reader.rows(f"SELECT DISTINCT hash FROM ({sql}) WHERE hash IN ({OCR_SOURCES_SQL})", {"cd": cd}):
+            found.setdefault(h, set()).add(reason)
+    return found
+
+
+def require_one_source_kind(reader, cd: str) -> None:
+    """Raise on the first hash with live OCR output under two source kinds in the dataset.
+
+    The result key and the listing cursor hold no source kind, so such a hash cannot be
+    selected correctly.
+    """
+    for table, column, live in (("pdf_ocr_results", "pdf_hash", "AND is_deleted = 0 "),
+                                ("pdf_ocr_parts", "hash", "AND is_deleted = 0 "), ("ocr_detection", "hash", "")):
+        rows = reader.rows(f"SELECT {column} FROM {table} FINAL WHERE collection_dataset = {{cd:String}} {live}"
+                           f"GROUP BY {column} HAVING uniqExact(source_kind) > 1 ORDER BY {column} LIMIT 1", {"cd": cd})
+        if rows:
+            raise RuntimeError(f"File {rows[0][0]} has live OCR output under two source kinds in {table} of "
+                               f"{cd}. The OCR selection cannot select it.")
+
+
+def _applied_plans(reader, cd: str, wanted: dict) -> list:
+    """`(hash, source_kind, policy, decision identity, passes)` of each newest accepted applied plan."""
+    pairs = ("arrayDistinct(arrayFlatten(arrayMap(p -> arrayConcat("
+             "arrayMap(x -> concat(JSONExtractString(x, 'engine'), '|', JSONExtractString(x, 'languages')), "
+             "JSONExtractArrayRaw(p, 'passes')), "
+             "arrayMap(x -> concat(JSONExtractString(x, 'engine'), '|', JSONExtractString(x, 'languages')), "
+             "JSONExtractArrayRaw(p, 'adopted'))), JSONExtractArrayRaw(plan_json, 'pages'))))")
+    return reader.rows(
+        "SELECT hash, JSONExtractString(plan_json, 'source_kind'), policy_version, "
+        "JSONExtractString(plan_json, 'document_decision', 'decision_identity'), "
+        f"if(JSONHas(plan_json, 'document_decision'), [], {pairs}) "
+        "FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} AND state = 'applied' "
+        f"AND policy_version IN ({', '.join(map(str, ACCEPTED_POLICY_VERSIONS))}) "
+        "AND capability_digest IN {caps:Array(String)} "
+        "AND (hash, revision) IN (SELECT hash, max(revision) FROM automatic_ocr_plans FINAL "
+        "WHERE collection_dataset = {cd:String} GROUP BY hash) "
+        f"AND hash IN ({OCR_SOURCES_SQL}) ORDER BY hash",
+        {"cd": cd, "caps": list(wanted["caps"])})
+
+
+def changed_decisions(reader, cd: str, wanted: dict, installed: dict) -> list:
+    """The `(hash, source_kind)` of applied plans whose document decision differs from the current one.
+
+    A policy 3 plan compares its stored `decision_identity`. A policy 2 plan has no stored
+    decision, so its published passes are compared with the passes of the current decision.
+    A file whose detection does not cover its eligible pages, or whose decision is not
+    ready, is left to the other steps.
+    """
+    from tasks.automatic_ocr import file_decision
+    from tasks.P3_parse_files.ocr_detection import OCR_DETECTION_VERSION
+    plans = _applied_plans(reader, cd, wanted)
+    changed = []
+    for start in range(0, len(plans), DECISION_BATCH):
+        batch = plans[start:start + DECISION_BATCH]
+        hashes = [row[0] for row in batch]
+        needs = {(h, k): [int(page) for page in pages] for h, k, pages in reader.rows(
+            "SELECT hash, source_kind, ocr_pages FROM ocr_page_needs FINAL WHERE collection_dataset = {cd:String} "
+            "AND hash IN {h:Array(String)}", {"cd": cd, "h": hashes})}
+        detections = {}
+        for h, k, page, text, script, language, version, model, boxes in reader.rows(
+                "SELECT hash, source_kind, page_id, has_text, script, language, detector_version, model, box_count "
+                "FROM ocr_detection FINAL WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)} "
+                "AND detector_version = {v:UInt16} ORDER BY hash, source_kind, page_id",
+                {"cd": cd, "h": hashes, "v": OCR_DETECTION_VERSION}):
+            detections.setdefault((h, k), []).append(dict(page_id=int(page), has_text=int(text), script=script,
+                language=language, detector_version=int(version), model=model, boxes=int(boxes)))
+        for h, kind, policy, identity, pairs in batch:
+            eligible = [1] if kind == "image" else needs.get((h, kind), [])
+            rows = [row for row in detections.get((h, kind), []) if row["page_id"] in set(eligible)]
+            if not eligible or [row["page_id"] for row in rows] != sorted(eligible):
+                continue
+            decision = file_decision(kind, rows, installed)
+            if int(policy) >= 3:
+                if identity != decision["decision_identity"]:
+                    changed.append((h, kind))
+                continue
+            if decision["status"] not in ("ready", "no_text"):
+                continue
+            wanted_pairs = sorted({f"{item['engine']}|{item['languages']}" for item in decision["passes"]})
+            if sorted(set(pairs)) != wanted_pairs:
+                changed.append((h, kind))
+    return changed
+
+
+def selection_reasons(reader, cd: str, wanted: dict, installed: dict) -> dict:
+    """The reasons of each `(hash, source_kind)` of a base generation.
+
+    The source kind is the OCR source kind of the hash (`SOURCE_KIND_SQL`).
+    """
+    require_one_source_kind(reader, cd)
+    parameters = {"cd": cd, "caps": list(wanted["caps"])}
+    reasons = {}
+    for h, kind in reader.rows(f"SELECT hash, {SOURCE_KIND_SQL} FROM ({hash_sql()})", parameters):
+        reasons.setdefault((h, kind), set()).add(NO_ACCEPTED_PLAN)
+    duplicates = duplicate_hashes(reader, cd)
+    if duplicates:
+        for h, kind in reader.rows(f"SELECT hash, {SOURCE_KIND_SQL} FROM ({OCR_SOURCES_SQL}) "
+                                   "WHERE hash IN {h:Array(String)}", {"cd": cd, "h": sorted(duplicates)}):
+            reasons.setdefault((h, kind), set()).update(duplicates[h])
+    for h, kind in changed_decisions(reader, cd, wanted, installed):
+        reasons.setdefault((h, kind), set()).add(DECISION_CHANGED)
+    for h, kind, reason in repair_rows(reader, cd):
+        reasons.setdefault((h, kind), set()).add(reason)
+    return reasons
+
+
+def _now_us() -> int:
+    import time
+    return time.time_ns() // 1000
+
+
+def write_generation(client, cd: str, generation_id: str, mode: str, target: str, revision: str, state: str,
+                     rows: int, created_at) -> None:
+    from database.clickhouse import insert_durable
+    insert_durable(client, "automatic_ocr_selection_generations",
+                   [[cd, generation_id, mode, target, revision, state, rows, created_at, _now_us()]],
+                   column_names=["collection_dataset", "generation_id", "mode", "target_digest", "input_revision",
+                                 "state", "rows", "created_at", "revision"])
+
+
+def complete_generation(client, cd: str, mode: str, target: str, revision: str) -> str:
+    """The newest `complete` generation of the mode, target and input revision, or an empty string."""
+    rows = client.query("SELECT generation_id FROM automatic_ocr_selection_generations FINAL "
+        "WHERE collection_dataset = {cd:String} AND mode = {m:String} AND target_digest = {t:String} "
+        "AND input_revision = {r:String} AND state = 'complete' ORDER BY created_at DESC LIMIT 1",
+        parameters={"cd": cd, "m": mode, "t": target, "r": revision}).result_rows
+    return rows[0][0] if rows else ""
+
+
+def build_generation(client, cd: str, wanted: dict, revision: str, installed: dict) -> dict:
+    """Write a base generation: `building`, then one row for each source, then `complete`.
+
+    Returns `{generation_id, rows, read_bytes, reasons}`. `reasons` counts the rows of each
+    reason.
+    """
+    from datetime import datetime, timezone
+    from database.clickhouse import insert_durable
+    target = target_digest(wanted)
+    created = datetime.now(timezone.utc).replace(tzinfo=None)
+    generation_id = f"{digest([cd, 'base', target, revision])[:16]}-{_now_us()}"
+    write_generation(client, cd, generation_id, "base", target, revision, "building", 0, created)
+    reader = _Reader(client)
+    reasons = selection_reasons(reader, cd, wanted, installed)
+    rows = [[cd, generation_id, h, kind, sorted(found), "pending", _now_us()]
+            for (h, kind), found in sorted(reasons.items())]
+    for start in range(0, len(rows), SELECTION_INSERT_ROWS):
+        insert_durable(client, "automatic_ocr_selection", rows[start:start + SELECTION_INSERT_ROWS],
+                       column_names=["collection_dataset", "generation_id", "hash", "source_kind", "reasons",
+                                     "state", "revision"])
+    write_generation(client, cd, generation_id, "base", target, revision, "complete", len(rows), created)
+    counts = {}
+    for found in reasons.values():
+        for reason in found:
+            counts[reason] = counts.get(reason, 0) + 1
+    log.info("[updates] OCR selection %s of %s: %d rows, %d bytes read, reasons %s",
+             generation_id, cd, len(rows), reader.read_bytes, json.dumps(counts, sort_keys=True))
+    return dict(generation_id=generation_id, rows=len(rows), read_bytes=reader.read_bytes, reasons=counts)
+
+
+def select_generation(client, cd: str, wanted: dict, revision: str) -> dict:
+    """The complete base generation of the target and input revision. It is built when none exists.
+
+    Returns `{generation_id, built, ...}`.
+    """
+    existing = complete_generation(client, cd, "base", target_digest(wanted), revision)
+    if existing:
+        return dict(generation_id=existing, built=False)
+    installed = installed_models(capability_view())
+    return dict(build_generation(client, cd, wanted, revision, installed), built=True)
+
+
+def pending_sql() -> str:
+    """The `pending` rows of one generation (`g`), as a subquery with one column `hash`."""
+    return ("SELECT hash FROM automatic_ocr_selection FINAL WHERE collection_dataset = {cd:String} "
+            "AND generation_id = {g:String} AND state = 'pending'")
+
+
+def set_selection_state(client, cd: str, generation_id: str, h: str, source_kind: str, state: str) -> None:
+    """Replace the state of one selection row. A missing row stays missing."""
+    from database.clickhouse import insert_durable
+    rows = client.query("SELECT reasons, revision FROM automatic_ocr_selection FINAL "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND hash = {h:String} "
+        "AND source_kind = {k:String}", parameters={"cd": cd, "g": generation_id, "h": h, "k": source_kind}).result_rows
+    if not rows:
+        return
+    reasons, revision = rows[0]
+    insert_durable(client, "automatic_ocr_selection", [[cd, generation_id, h, source_kind, list(reasons), state,
+                                                        max(_now_us(), int(revision) + 1)]],
+                   column_names=["collection_dataset", "generation_id", "hash", "source_kind", "reasons", "state",
+                                 "revision"])
+
+
+def repair_applied_rows(client, cd: str, generation_id: str) -> int:
+    """Mark `applied` the pending rows whose plan, claimed by a run of this generation, is applied.
+
+    A crash between the apply command and the row update leaves such a row.
+    """
+    rows = client.query(
+        "SELECT hash, source_kind FROM automatic_ocr_selection FINAL "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND state = 'pending' "
+        "AND (hash, source_kind) IN (SELECT file_hash, splitByChar('/', fingerprint)[4] "
+        "FROM processing_output_receipts WHERE collection_dataset = {cd:String} AND output_kind = 'automatic_ocr' "
+        "AND stage = 'planned' AND endsWith(fingerprint, concat('/', {g:String})) "
+        "AND (file_hash, output_identity) IN (SELECT hash, plan_digest FROM automatic_ocr_plans FINAL "
+        "WHERE collection_dataset = {cd:String} AND state = 'applied'))",
+        parameters={"cd": cd, "g": generation_id}).result_rows
+    for h, kind in rows:
+        set_selection_state(client, cd, generation_id, h, kind, "applied")
+    return len(rows)
+
+
+def unrepaired_marks(client, cd: str, generation_id: str) -> list:
+    """The hashes with an open repair mark that the generation selected, written before the generation.
+
+    A mark written while the step runs is not in this count. It changes the input revision,
+    so the coordinator counts the next `ocr` run. A file with a `terminal` or `dropped` row
+    is left out.
+    """
+    return [row[0] for row in client.query(
+        "SELECT DISTINCT hash FROM ocr_repair_marks FINAL WHERE collection_dataset = {cd:String} AND state = 'open' "
+        "AND revision < (SELECT min(revision) FROM automatic_ocr_selection_generations "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String}) "
+        "AND (hash, source_kind) IN (SELECT hash, source_kind "
+        "FROM automatic_ocr_selection FINAL WHERE collection_dataset = {cd:String} AND generation_id = {g:String} "
+        "AND state NOT IN ('terminal', 'dropped')) ORDER BY hash",
+        parameters={"cd": cd, "g": generation_id}).result_rows]
+
+
+def settle_generation(client, cd: str, generation_id: str) -> tuple:
+    """The settlement of the `ocr` step: `(settled, message)`.
+
+    It first repairs rows of plans that were applied before their row update. The step
+    settles when the generation has no `pending` row, no live file has more than one
+    text label, result row or part set of one engine and source kind, and no selected file
+    keeps an open repair mark that was written before the generation (`unrepaired_marks`). A
+    file with a `terminal` row keeps its earlier entries and is reported apart.
+    """
+    repair_applied_rows(client, cd, generation_id)
+    states = dict(client.query("SELECT state, count() FROM automatic_ocr_selection FINAL "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} GROUP BY state",
+        parameters={"cd": cd, "g": generation_id}).result_rows)
+    terminal = {row[0] for row in client.query("SELECT hash FROM automatic_ocr_selection FINAL "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND state = 'terminal'",
+        parameters={"cd": cd, "g": generation_id}).result_rows}
+    duplicates = duplicate_hashes(_Reader(client), cd)
+    retained = sorted(h for h in duplicates if h in terminal)
+    remaining = sorted(h for h in duplicates if h not in terminal)
+    pending = int(states.get("pending", 0))
+    marked = unrepaired_marks(client, cd, generation_id)
+    message = (f"{pending} files wait for automatic OCR, and {len(remaining)} files have more than one OCR "
+               f"entry of one engine. {len(marked)} files have a searchable PDF that still needs a repair. "
+               f"{len(retained)} files with a terminal error keep their earlier entries. "
+               f"{len(terminal)} files have a terminal error.")
+    if remaining or marked:
+        message += f" For example {', '.join((remaining + marked)[:5])}."
+    return pending == 0 and not remaining and not marked, message
+
+
 def selection_rows(client, params, hashes=None):
-    """The `(hash, source_kind)` rows of the complete selection generation of a scoped run.
+    """The `(hash, source_kind, reasons)` rows of the complete selection generation of a scoped run.
 
     Without `hashes`, at most 32 `pending` rows after the cursor `(after, after_kind)`.
     With `hashes`, the rows of those hashes in any state, for an activity retry.
@@ -83,42 +457,32 @@ def selection_rows(client, params, hashes=None):
         raise RuntimeError("The automatic OCR selection generation is not complete")
     values = {"cd": params.collection_dataset, "g": selection["generation_id"]}
     if hashes is not None:
-        return client.query("SELECT hash, source_kind FROM automatic_ocr_selection FINAL "
+        return client.query("SELECT hash, source_kind, reasons FROM automatic_ocr_selection FINAL "
             "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND hash IN {hashes:Array(String)} "
             "ORDER BY hash, source_kind", parameters=values | {"hashes": list(hashes)}).result_rows
-    return client.query("SELECT hash, source_kind FROM automatic_ocr_selection FINAL "
+    return client.query("SELECT hash, source_kind, reasons FROM automatic_ocr_selection FINAL "
         "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND state = 'pending' "
         "AND (hash, source_kind) > ({after:String}, {kind:String}) ORDER BY hash, source_kind LIMIT 32",
         parameters=values | {"after": params.after, "kind": params.after_kind}).result_rows
 
 
 def selection_descriptors(client, params, rows):
-    """Source descriptors of selection rows. `kind` is the selection source kind."""
+    """Source descriptors of selection rows. `kind` is the selection source kind, `reasons` its reasons."""
     result = []
-    for h, kind in rows:
+    for h, kind, *rest in rows:
         size, path = client.query("SELECT any(blob_size_bytes), any(s3_path) FROM blobs "
             "WHERE collection_dataset = {cd:String} AND blob_hash = {h:String}",
             parameters={"cd": params.collection_dataset, "h": h}).result_rows[0]
         result.append(dict(item_hash=h, file_size_bytes=int(size), s3_url=path, kind=kind,
                            routes=["image"] if kind == "image" else [],
-                           source_kind="original" if kind == "image" else kind))
+                           source_kind="original" if kind == "image" else kind,
+                           reasons=sorted(rest[0]) if rest else []))
     return result
 
 
 def mark_selection(client, params, h, source_kind, state):
     """Replace the state of one selection row of a scoped run. A missing row stays missing."""
-    from database.clickhouse import insert_durable
-    import time
-    rows = client.query("SELECT reasons, revision FROM automatic_ocr_selection FINAL "
-        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND hash = {h:String} "
-        "AND source_kind = {k:String}", parameters={"cd": params.collection_dataset,
-        "g": params.selection["generation_id"], "h": h, "k": source_kind}).result_rows
-    if not rows:
-        return
-    reasons, revision = rows[0]
-    insert_durable(client, "automatic_ocr_selection", [[params.collection_dataset, params.selection["generation_id"],
-        h, source_kind, list(reasons), state, max(time.time_ns() // 1000, int(revision) + 1)]],
-        column_names=["collection_dataset", "generation_id", "hash", "source_kind", "reasons", "state", "revision"])
+    set_selection_state(client, params.collection_dataset, params.selection["generation_id"], h, source_kind, state)
 
 
 @activity.defn
@@ -192,6 +556,18 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
                 files.append(dict(item_hash=h, file_size_bytes=int(row[0]), s3_url=row[1], routes=["image"] if image else [], source_kind="preview" if preview else "original"))
     from tasks import ocr_phases
     completed = {}
+    if params.selection and files:
+        # A deleted file of a scoped run ends as `dropped`, without a result entry.
+        from database.clickhouse import get_collection_client
+        from tasks.P3_parse_files.pdf_parts import live_hashes
+        with get_collection_client(params.collectionname) as client:
+            live = live_hashes(client, params.collection_dataset, [item["item_hash"] for item in files])
+            for item in files:
+                if item["item_hash"] not in live:
+                    mark_selection(client, params, item["item_hash"], item["kind"], "dropped")
+        files = [item for item in files if item["item_hash"] in live]
+        if not files:
+            return completed
     with tempfile.TemporaryDirectory(prefix="hoover4-automatic-ocr-") as folder:
         for item in files:
             item["path"] = os.path.join(folder, item["item_hash"])
@@ -212,7 +588,8 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
                         file.file_path, [], ["image"], try_budget_seconds("make_image_preview_batch", file.file_size_bytes)))
                 else:
                     prepare_pdf(scope, file, compact=True, automatic=True)
-            result = execute_file(scope, file, params.selection, params.contract)
+            selection = dict(params.selection, reasons=item.get("reasons") or []) if params.selection else None
+            result = execute_file(scope, file, selection, params.contract)
             if params.contract == 2:
                 completed.setdefault(file.item_hash, {})[item.get("kind") or
                     ("image" if file.routes else file.source_kind)] = result

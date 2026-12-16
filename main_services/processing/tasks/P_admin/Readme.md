@@ -163,7 +163,7 @@ are in [updates/registry.py](updates/registry.py), in run order.
 | `archive_members` | dataset | Successful split archives without a current complete manifest receipt | Re-extract, scan, reconcile removed descendants, and finish dependent processing | Current manifest receipts are complete. |
 | `image_previews` | dataset | Live uncommon images without a published preview, except files with a `preview_undecodable_` skip | Create and read each missing preview without repeating settled OCR | No selected preview remains missing. |
 | `ocr` | dataset | Files without OCR text for the effective languages, and text of removed languages | `RerunOcr`, then the purge of dropped variants and orphaned searchable PDFs. A tracked operation publishes the text without NER and embedding, see "Update tracks". | No variant of a removed language remains. |
-| `pdf_text` | dataset | Files with a searchable PDF part of text layer version 1 for a current language pass that the PDF builder can build | `scan_pdf_text_layers` gives version 2 to the parts of language passes with Windows-1252 alphabets, to borrowed parts, and to parts whose `pdftotext` text has no black square. It removes the other parts, sets their variant to `text_complete = 0` and the `overlay` form, then `RerunOcr` builds the removed parts again. | No part of version 1 remains, and no removed part is without a new part. |
+| `pdf_text` | dataset | Files with a searchable PDF part of text layer version 1 for a current language pass without an open repair mark for that publication, and files with a tombstone of an earlier version of the step without a mark | `scan_pdf_text_layers` gives version 2 to borrowed parts, parts without an object, parts whose stored page texts are all Windows-1252, and parts whose `pdftotext` text has no black square. It gives an open repair mark to a part with a black square (`text_layer_defective`) or without its object (`object_missing`), and to each earlier tombstone. The part stays live. The step starts no OCR run (`pdf-text-repair-marks-v1`). The `ocr` step repairs the marked parts. | Each part of version 1 has an open mark for its publication, and each tombstone of the step has a mark. |
 | `entities` | dataset | Earlier provider completion, missing current text coverage, or missing searchable publication | `UpdateDatasetEntities` lists 1,600 files, runs batches of 100 with up to 4 at once (a tracked operation: its recorded NER window), replaces NER attributes, and writes the dataset terms once after the last batch | Current source completion and verified search receipts exist. |
 | `text_rows` | dataset | Sources with `segment_version` 0 and more than one row, a PDF source that starts after page 1, or old rows beside rows of the current split | `UpdateDatasetTextRows`, which runs `rewrite_text_rows`, then P4, P5 and P6 on each plan | Every selected source has rows of the current split |
 | `page_text` | dataset | Pages whose stored text has a NUL byte and whose index row differs from the current indexed text | `rewrite_page_text` replaces each such row and keeps its attributes. | No such row remains. |
@@ -293,8 +293,8 @@ most 32 files and runs their OCR in the recorded window. One regex scan and one
 `verify_automatic_ocr_files` checks text, regex results and search rows. Then it records the
 plan as applied. When the publication of a page fails, each file of the page is published
 alone. Only a file whose own publication fails gets a file error. The search rows of new OCR
-text have no entity values until the NER track runs. The searchable PDF repair of
-`pdf_text` follows the same rule.
+text have no entity values until the NER track runs. The searchable PDF repair of a part
+that `pdf_text` marks runs in the `ocr` step and follows the same rule.
 
 NER and embedding activities wait for a service that refuses connections
 (`tasks/remote_busy_retry.py`). The wait lasts at most 12 hours and does not use the ordinary
@@ -402,11 +402,50 @@ The historical update verifies the exact returned plan identities after strict d
 Both paths require durable output before they record applied state.
 Retired manual-setting workflows remain available only for recorded legacy histories.
 
-The selector counts live sources without an applied plan of the current policy and an accepted capability digest.
-The accepted digests are the current digest and the digests of the earlier `ocr_plan` versions in `COMPATIBLE_PLAN_VERSIONS`.
-`ocr_plan` version 2 adds the reconciliation record, and version 1 plans hold the same output.
-So the version change selects no applied file.
-Files without an applied plan stay selected, which includes historical OCR output and an incomplete reconciliation.
+### Selection generations
+
+The selector of the `ocr` step counts the `pending` rows of a selection generation (`select_generation`).
+The generation of the current target and input revision is built when none is `complete`.
+The build writes the generation as `building`, writes one row for each `(hash, source_kind)` with all its reasons, then marks it `complete`.
+A reader never reads a `building` generation. A crash leaves `building`, and the next count builds a new one.
+The step version is 5. The coordinator counts with the generation, so a step with zero work is recorded as applied only when the generation has no `pending` row.
+
+The base reasons:
+
+| Reason | Selects |
+|---|---|
+| `no_accepted_plan` | A live OCR source without an applied plan of an accepted policy (`ACCEPTED_POLICY_VERSIONS`, 2 and 3) and an accepted capability digest. |
+| `duplicate_labels` | More than one OCR text label of one engine and source kind in `text_content`. |
+| `duplicate_results` | More than one live `pdf_ocr_results` row of one engine and source kind. |
+| `duplicate_parts` | More than one live `pdf_ocr_parts` set (languages and segmentation) of one engine and source kind. |
+| `decision_changed` | A policy 3 plan whose `decision_identity` differs from the current decision, or a policy 2 plan whose published passes differ from the passes of the current decision. |
+| `repair` | An open repair mark (`ocr_repair_marks`), or an `OcrRecoveryUnresolved` error of `run_automatic_ocr_files` newer than the newest applied plan of the file. |
+
+Text storage omits empty and short bodies, so a result row can have no text label. The three counts are made apart, so a file with three result rows and two labels is selected.
+The build fails with the hash when one hash has live OCR output under two source kinds in one dataset, because the result key and the listing cursor hold no source kind.
+The source kind of a row is `image` for an image, `preview` for a PDF preview, and `original` otherwise.
+The accepted capability digests are the current digest and the digests of the earlier `ocr_plan` versions in `COMPATIBLE_PLAN_VERSIONS` (1 and 2).
+`ocr_plan` version 2 adds the reconciliation record, and version 3 adds the document decision.
+
+The target key of the step holds `input`: the newest detection row time of the dataset and the revision of the newest repair mark written `open`. A resolution of a mark does not change it.
+A new detection, an upload with OCR content or a new repair mark changes the fingerprint, and the step counts again.
+The generation key joins `input` with the input revision of the dataset.
+The check detail holds `generation_id`. A snapshot with a `generation_id` makes the step start a scoped `base` run over that generation, behind `workflow.patched("ocr-selection-generation-v1")`.
+A row leaves `pending` only by a verified outcome: `applied`, `reused` or `terminal`. A deleted file becomes `dropped` at execution.
+
+The settlement first marks `applied` the pending rows whose plan, claimed by a run of the generation, is applied. A crash between the apply command and the row update leaves such a row.
+The step settles when the generation has no `pending` row, no live file has more than one text label, result row or part set of one engine and source kind, and no selected file keeps an open repair mark written before the generation.
+A mark written while the step runs changes the input revision, so the coordinator counts the next `ocr` run.
+A file with a `terminal` row keeps its earlier entries and does not block the settlement.
+The message reports the pending files, the files with more than one entry, the files with a searchable PDF that still needs a repair, the files with a terminal error that keep their entries, and the files with a terminal error.
+
+### Object check
+
+Each pass of a tracked coordinator first runs `check_ocr_objects` ([updates/object_check.py](updates/object_check.py)) at the start of `check_processing_updates`, so a new mark is counted in the same pass.
+It takes the dataset whose newest check is the oldest, among the datasets with live part objects and automatic updates on.
+It sends a `HEAD` for at most `OBJECT_CHECK_BATCH` (2,000) object keys of live parts with OCR pages after the cursor of the dataset, in key order.
+An absent object gets an open `object_missing` mark for each live part row that names it. Another store error stops the check before any write, so the cursor stays and nothing is marked. The pass logs the error and continues, and the next pass tries again.
+`ocr_object_checks` records each checked range. A range shorter than the batch ends the cycle, and the next check starts again from the first key.
 The capability digest uses the model lists of the engines, so an engine outage does not change the target.
 While a configured engine has no stored observation and does not answer, the step selects nothing.
 Its check detail names the engine in `waits_for`, the coordinator does not record the step as applied, and the update panel shows the wait.

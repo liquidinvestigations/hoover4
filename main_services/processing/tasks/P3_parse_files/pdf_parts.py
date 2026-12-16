@@ -76,6 +76,7 @@ def write_rows(client, table: str, rows: list[dict], *, durable: bool = True) ->
         "text_complete": pa.uint8(), "borrows_source": pa.uint8(), "is_deleted": pa.uint8(),
         "text_layer": pa.uint8(),
         "ocr_pages": pa.list_(pa.uint32()), "page_numbers": pa.list_(pa.uint32()),
+        "waived_pages": pa.list_(pa.uint32()),
         "page_texts": pa.list_(pa.string()),
     }
     arrow = pa.table({key: pa.array([row[key] for row in rows], type=types.get(key, pa.string()))
@@ -339,13 +340,16 @@ def pdf_prepare_batch(params: StageBatchParams) -> BatchResult:
 
 
 def store_part(client, params: StageBatchParams, file: BatchFile, languages: str,
-               *, key: str, size: int, pages: list[tuple[int, str]], borrowed: bool = False) -> None:
+               *, key: str, size: int, pages: list[tuple[int, str]], borrowed: bool = False,
+               waived: list[int] | None = None) -> None:
+    """Write one searchable part. `waived` lists the pages that keep the source page without a text layer."""
     write_row(client, "pdf_ocr_parts", dict(collection_dataset=params.collection_dataset,
               hash=file.item_hash, source_kind=file.source_kind, engine=params.engine,
               languages=languages, segmentation=PDF_SEGMENTATION_VERSION, part_index=file.part_index,
               first_page=file.first_page, last_page=file.last_page, blob_key=key, size_bytes=size,
               page_numbers=[number for number, _ in pages], page_texts=[text for _, text in pages],
-              borrows_source=int(borrowed), text_layer=PDF_TEXT_LAYER_VERSION))
+              borrows_source=int(borrowed), text_layer=PDF_TEXT_LAYER_VERSION,
+              waived_pages=sorted(int(page) for page in waived or [])))
 
 
 def build_part(params: StageBatchParams, file: BatchFile) -> str | SkippedOutcome:

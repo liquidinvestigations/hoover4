@@ -58,8 +58,10 @@ Set `HOOVER4_REPLAY_HISTORIES` to a folder of captured histories to replay the h
 [generate_update_histories.py](generate_update_histories.py) runs the update workflows on a local Temporal test server.
 Fake activities answer by name, and the dynamic workflow of [update_history_children.py](update_history_children.py) answers the other children.
 The `legacy-` set comes from the code before the update tracks, so the script runs from a checkout of that revision.
-The `tracks-` set comes from the current code.
-Each set holds a coordinator run and update operations with their `RerunOcr`, `UpdateDatasetEntities` and `UpdateDatasetVectors` children.
+The `tracks-` set comes from the code with tracks, with an `ocr` snapshot without a selection generation.
+Each of these two sets holds a coordinator run and update operations with their `RerunOcr`, `UpdateDatasetEntities` and `UpdateDatasetVectors` children.
+The `selection-` set holds one `ocr` operation whose snapshot names a selection generation, and its scoped `RerunOcr` child. Generate it with `--set selection`.
+The `repair-` set holds one `ocr` and `pdf_text` operation. Its `pdf_text` scan reports an earlier tombstone, and the step starts no `RerunOcr` (`pdf-text-repair-marks-v1`). Generate it with `--set repair`.
 
 ```sh
 uv run python tests/replay/generate_update_histories.py --set tracks
@@ -67,3 +69,5 @@ uv run python tests/replay/generate_update_histories.py --set tracks
 
 [test_update_replay.py](test_update_replay.py) replays each history and each prefix that ends while an activity, a child or a timer runs.
 It also verifies that the legacy set has no tracks patch marker and that a tracked OCR run starts no NER or embedding child.
+It verifies that only the `selection-` and `repair-` histories hold the `ocr-selection-generation-v1` marker, and that the `RerunOcr` input of a `selection-` history holds the `base` selection of the generation.
+It verifies that only the `repair-` histories hold the `pdf-text-repair-marks-v1` marker.

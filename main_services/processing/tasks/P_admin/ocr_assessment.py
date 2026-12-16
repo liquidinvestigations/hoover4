@@ -37,14 +37,14 @@ log = logging.getLogger(__name__)
 #: the value that an earlier row has for each.
 COLUMN_DEFAULTS = {
     "ocr_detection": {"model": "''"},
-    "pdf_ocr_parts": {"text_layer": "toUInt8(1)"},
+    "pdf_ocr_parts": {"text_layer": "toUInt8(1)", "waived_pages": "CAST([], 'Array(UInt32)')"},
     "pdf_ocr_results": {"source_kind": "'original'", "form": "'raster'", "part_count": "toUInt16(1)",
                         "text_complete": "toUInt8(0)"},
     "pdf_metadata": {"defect": "NULL"},
 }
 TABLES = ("vfs_files", "blobs", "image", "pdf_metadata", "pdf_previews", "pdf_parts", "ocr_page_needs",
           "ocr_detection", "processing_errors", "raw_ocr_results", "pdf_ocr_results", "pdf_ocr_parts",
-          "automatic_ocr_plans", "automatic_ocr_output", "text_content")
+          "automatic_ocr_plans", "automatic_ocr_output", "text_content", "ocr_repair_marks")
 DETECTION_ERROR_TASK = "detect_ocr_text"
 #: Plan states whose output was published by a plan that is still current.
 CURRENT_PLAN_STATES = ("published", "applied")
@@ -154,9 +154,27 @@ def _owned(cd: str, file_hash: str, key: str) -> bool:
     return key.startswith("derived/") and f"/{cd}/{file_hash}/" in key
 
 
-def _artifact(bucket, cd, h, key, first, last, size, text_layer=0) -> recovery.Artifact:
+def _artifact(bucket, cd, h, key, first, last, size, text_layer=0, marked="", waived=()) -> recovery.Artifact:
     state = recovery.ARTIFACT_UNCHECKED if _owned(cd, h, key) else recovery.ARTIFACT_WRONG_OWNER
-    return recovery.Artifact(bucket, key, int(first), int(last), int(size or 0), state, int(text_layer or 0))
+    return recovery.Artifact(bucket, key, int(first), int(last), int(size or 0), state, int(text_layer or 0),
+                             marked, tuple(sorted(int(page) for page in waived)))
+
+
+def part_problem(part: dict, source_last: int) -> str:
+    """The reason that the stored page arrays of one searchable part are not one text for each of its pages.
+
+    `source_last` is the last page of the current source, or 0 when it is not known.
+    """
+    numbers = [int(number) for number in part["page_numbers"]]
+    if len(numbers) != len(part["page_texts"]):
+        return "page_arrays_unequal"
+    if len(set(numbers)) != len(numbers):
+        return "duplicate_page_identity"
+    if any(not part["first_page"] <= number <= part["last_page"] for number in numbers):
+        return "page_outside_part"
+    if source_last and part["last_page"] > source_last:
+        return "part_outside_source"
+    return ""
 
 
 class Batch:
@@ -185,11 +203,11 @@ class Batch:
                                                s3_path=path, size_bytes=int(size)))
         self.detection = defaultdict(dict)
         if has("ocr_detection"):
-            for h, k, page, version, text, script, language, model in _rows(client,
+            for h, k, page, version, text, script, language, model, boxes in _rows(client,
                     "/* detection */ SELECT hash, source_kind, page_id, detector_version, has_text, script, language, "
-                    f"{schema.column('ocr_detection', 'model')} FROM ocr_detection FINAL "
+                    f"{schema.column('ocr_detection', 'model')}, box_count FROM ocr_detection FINAL "
                     "WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)}", p):
-                self.detection[(h, k)][int(page)] = (int(version), bool(text), script, language, model)
+                self.detection[(h, k)][int(page)] = (int(version), bool(text), script, language, model, int(boxes))
         self.detection_errors = {row[0] for row in _rows(client,
             "/* errors */ SELECT DISTINCT hash FROM processing_errors FINAL WHERE collection_dataset = {cd:String} "
             "AND hash IN {h:Array(String)} AND task_name = {t:String}", {**p, "t": DETECTION_ERROR_TASK})} \
@@ -209,7 +227,8 @@ class Batch:
             c = schema.column
             for h, engine, languages, latest in _rows(client,
                     "/* results */ SELECT pdf_hash, engine, languages, argMax(tuple(blob_key, size_bytes, page_count, "
-                    f"source_kind, form, part_count, text_complete, is_deleted), updated_at) FROM (SELECT pdf_hash, engine, "
+                    f"source_kind, form, part_count, text_complete, is_deleted, toUnixTimestamp64Micro(updated_at)), "
+                    "updated_at) FROM (SELECT pdf_hash, engine, "
                     f"languages, blob_key, size_bytes, page_count, {c('pdf_ocr_results', 'source_kind')}, "
                     f"{c('pdf_ocr_results', 'form')}, {c('pdf_ocr_results', 'part_count')}, "
                     f"{c('pdf_ocr_results', 'text_complete')}, is_deleted, updated_at FROM pdf_ocr_results "
@@ -217,22 +236,38 @@ class Batch:
                     "GROUP BY pdf_hash, engine, languages", p):
                 self.results[h].append(dict(engine=engine, languages=languages, **dict(zip(
                     ("blob_key", "size_bytes", "page_count", "source_kind", "form", "part_count", "text_complete",
-                     "is_deleted"), latest))))
+                     "is_deleted", "written_us"), latest))))
         self.ocr_parts = defaultdict(list)
         if has("pdf_ocr_parts"):
             layer = schema.column("pdf_ocr_parts", "text_layer")
             for h, k, engine, languages, segmentation, index, latest in _rows(client,
                     "/* ocr_parts */ SELECT hash, source_kind, engine, languages, segmentation, part_index, "
                     "argMax(tuple(first_page, last_page, blob_key, size_bytes, page_numbers, page_texts, borrows_source, "
-                    "text_layer, is_deleted), updated_at) FROM (SELECT hash, source_kind, engine, languages, segmentation, "
+                    "text_layer, is_deleted, waived_pages, toUnixTimestamp64Micro(updated_at)), updated_at) FROM ("
+                    "SELECT hash, source_kind, engine, languages, segmentation, "
                     f"part_index, first_page, last_page, blob_key, size_bytes, page_numbers, page_texts, borrows_source, "
-                    f"{layer}, is_deleted, updated_at FROM pdf_ocr_parts WHERE collection_dataset = {{cd:String}} "
+                    f"{layer}, is_deleted, {schema.column('pdf_ocr_parts', 'waived_pages')}, updated_at "
+                    "FROM pdf_ocr_parts WHERE collection_dataset = {cd:String} "
                     "AND hash IN {h:Array(String)}) GROUP BY hash, source_kind, engine, languages, segmentation, part_index", p):
                 self._count_payload(*latest[5])
                 self.ocr_parts[h].append(dict(source_kind=k, engine=engine, languages=languages,
                     segmentation=int(segmentation), part_index=int(index), **dict(zip(
                         ("first_page", "last_page", "blob_key", "size_bytes", "page_numbers", "page_texts",
-                         "borrows_source", "text_layer", "is_deleted"), latest))))
+                         "borrows_source", "text_layer", "is_deleted", "waived_pages", "written_us"), latest))))
+        #: The open repair marks of each file (`ocr_repair_marks.COLUMNS`).
+        self.marks = defaultdict(list)
+        if has("ocr_repair_marks"):
+            from tasks.ocr_repair_marks import COLUMNS
+            for row in _rows(client,
+                    "/* marks */ SELECT " + ", ".join(COLUMNS[:-2]) + " FROM ocr_repair_marks FINAL "
+                    "WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)} AND state = 'open'", p):
+                mark = dict(zip(COLUMNS[:-2], row))
+                self.marks[mark["hash"]].append(mark)
+        #: The `updated_at` in microseconds of each Office preview.
+        self.previews = dict(_rows(client,
+            "/* preview_times */ SELECT hash, toUnixTimestamp64Micro(max(updated_at)) FROM pdf_previews "
+            "WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)} GROUP BY hash", p)) \
+            if has("pdf_previews") else {}
         self.plans = defaultdict(list)
         if has("automatic_ocr_plans"):
             for h, plan_digest, state, policy, capability, revision, plan_json, order in _rows(client,
@@ -257,6 +292,30 @@ class Batch:
                     "WHERE collection_dataset = {cd:String} AND file_hash IN {h:Array(String)} "
                     "AND (startsWith(extracted_by, 'ocr_') OR startsWith(extracted_by, 'pdfocr_')) GROUP BY file_hash", p):
                 self.published[h] = set(sources)
+
+    def _output_artifacts(self, h: str, source_kind: str, outputs: list) -> list:
+        """The one artifact of each part of the automatic outputs of one pass.
+
+        The rule of `artifact_rows` of publication: the assembled output of a part, else its
+        recognition output. The order of the output identities does not change the result.
+        """
+        from tasks.P3_parse_files.automatic_ocr import artifact_rows, part_waivers
+        result = []
+        usable = [output for output in outputs if source_kind == "image" or output.get("part")]
+        waivers = part_waivers(source_kind, usable)
+        for value, part, _ in artifact_rows(source_kind, usable):
+            if not value.get("blob_key"):
+                continue
+            layer = next((item["text_layer"] for item in self.ocr_parts.get(h, [])
+                          if item["blob_key"] == value["blob_key"]), 0)
+            result.append(self._artifact(h, value["blob_key"], part["first_page"], part["last_page"],
+                                         value.get("size_bytes"), layer, waivers.get(int(part["part_index"]), ())))
+        return result
+
+    def _artifact(self, h, key, first, last, size, text_layer=0, waived=()) -> recovery.Artifact:
+        """An artifact of the file, with the reason of an open repair mark of its object."""
+        marked = next((mark["reason"] for mark in self.marks.get(h, []) if mark["blob_key"] == key), "")
+        return _artifact(self.bucket, self.cd, h, key, first, last, size, text_layer, marked, waived)
 
     def _count_payload(self, *texts) -> None:
         self.payload_count += 1
@@ -296,9 +355,10 @@ class Batch:
                 state = recovery.DETECTION_FAILED if h in self.detection_errors else recovery.DETECTION_MISSING
                 detections.append(recovery.Detection(page, state))
                 continue
-            version, text, script, language, model = stored
+            version, text, script, language, model, boxes = stored
             state = recovery.DETECTION_CURRENT if version == self.detector_version else recovery.DETECTION_OUTDATED
-            detections.append(recovery.Detection(page, state, text, script or "", model or "", language or "und", version))
+            detections.append(recovery.Detection(page, state, text, script or "", model or "", language or "und", version,
+                                                 boxes))
         current = self.current_plan(h)
         applied = None
         if current is not None:
@@ -325,7 +385,7 @@ class Batch:
                 layer = next((part["text_layer"] for part in self.ocr_parts.get(h, [])
                               if part["blob_key"] == row["blob_key"]), 0)
                 image_artifacts[(row["engine"], row["languages"])].append(
-                    _artifact(self.bucket, self.cd, h, row["blob_key"], 1, 1, row["size_bytes"], layer))
+                    self._artifact(h, row["blob_key"], 1, 1, row["size_bytes"], layer))
         for engine, languages, payload in sorted(self.raw.get(h, [])) if kind == "image" else ():
             try:
                 raw = json.loads(payload)
@@ -351,26 +411,35 @@ class Batch:
         for (source_kind, engine, languages, segmentation, deleted), members in sorted(variants.items()):
             part_identities.add((source_kind, engine, languages))
             pages, artifacts, texts = {}, [], {}
+            source = self.parts.get((h, source_kind), [])
+            invalid = ""
             for part in sorted(members, key=lambda item: item["part_index"]):
+                # Pages are paired with their texts only after the arrays are checked.
+                invalid = invalid or part_problem(part, source[-1]["last_page"] if source else 0)
+                if invalid:
+                    continue
                 for number, text in zip(part["page_numbers"], part["page_texts"]):
+                    if int(number) in pages:
+                        invalid = "duplicate_page_identity"
                     pages[int(number)] = recovery.PageText.of(int(number), text)
                     texts[int(number)] = text
                 if part["blob_key"]:
-                    artifacts.append(_artifact(self.bucket, self.cd, h, part["blob_key"], part["first_page"],
-                                               part["last_page"], part["size_bytes"], part["text_layer"]))
+                    artifacts.append(self._artifact(h, part["blob_key"], part["first_page"], part["last_page"],
+                                                    part["size_bytes"], part["text_layer"], part.get("waived_pages") or ()))
             if source_kind == "image":
                 continue
+            retired = "tombstone" if deleted else self._preview_binding(h, source_kind, members)
             add(recovery.make_candidate(form=recovery.FORM_PDF_PARTS,
                 record=f"pdf_ocr_parts|{segmentation}|{'tombstone' if deleted else 'live'}",
                 engine=engine, languages=languages, source_kind=source_kind, pages=list(pages.values()),
-                retired="tombstone" if deleted else "", artifacts=tuple(artifacts)), texts=texts)
+                retired=retired, artifacts=tuple(artifacts), invalid=invalid), texts=texts)
         for row in self.results.get(h, []):
             if row["source_kind"] == "image" or row["form"] != "raster" and \
                     (row["source_kind"], row["engine"], row["languages"]) in part_identities:
                 continue
-            retired = "tombstone" if row["is_deleted"] else ""
-            artifact = _artifact(self.bucket, self.cd, h, row["blob_key"], 1, max(1, int(row["page_count"] or 1)),
-                                 row["size_bytes"]) if row["blob_key"] else None
+            retired = "tombstone" if row["is_deleted"] else self._preview_binding(h, row["source_kind"], [row])
+            artifact = self._artifact(h, row["blob_key"], 1, max(1, int(row["page_count"] or 1)),
+                                      row["size_bytes"]) if row["blob_key"] else None
             if row["form"] == "raster":
                 pages, problem, texts = [], "raster_not_read", None
                 if artifact is not None and raster_reader is not None and (read_retired or not retired):
@@ -393,20 +462,17 @@ class Batch:
                 retired = "" if current is not None and plan["plan_digest"] == current["plan_digest"] else "superseded"
             else:
                 retired = "superseded" if plan["state"] == "superseded" else ""
-            by_identity = defaultdict(lambda: dict(pages={}, artifacts=[], words=False, texts={}, boxes=None))
+            by_identity = defaultdict(lambda: dict(pages={}, outputs=[], words=False, texts={}, boxes=None, invalid=""))
             for _, output in sorted(self.outputs.get((h, plan["plan_digest"]), []), key=lambda item: item[0]):
                 if "engine" not in output or "languages" not in output:
                     continue
                 entry = by_identity[(output["engine"], output["languages"])]
+                entry["outputs"].append(output)
                 for number, text in output.get("pages") or []:
+                    if int(number) in entry["pages"]:
+                        entry["invalid"] = "duplicate_page_identity"
                     entry["pages"][int(number)] = recovery.PageText.of(int(number), text)
                     entry["texts"][int(number)] = text
-                part = output.get("part") or dict(first_page=1, last_page=1)
-                if output.get("blob_key"):
-                    layer = next((item["text_layer"] for item in self.ocr_parts.get(h, [])
-                                  if item["blob_key"] == output["blob_key"]), 0)
-                    entry["artifacts"].append(_artifact(self.bucket, self.cd, h, output["blob_key"], part["first_page"],
-                                                        part["last_page"], output.get("size_bytes"), layer))
                 if output.get("raw_json"):
                     try:
                         boxes = json.loads(output["raw_json"]).get("words")
@@ -416,14 +482,52 @@ class Batch:
                         pass
             source_kind = plan["plan"].get("source_kind", kind)
             for (engine, languages), entry in sorted(by_identity.items()):
+                entry["artifacts"] = self._output_artifacts(h, source_kind, entry["outputs"])
                 add(recovery.make_candidate(form=recovery.FORM_AUTOMATIC,
                     record=f"automatic_ocr_output|{plan['plan_digest']}", engine=engine,
                     languages=languages, source_kind=source_kind, pages=list(entry["pages"].values()),
                     retired=retired, word_boxes=entry["words"], artifacts=tuple(entry["artifacts"]),
-                    plan_digest=plan["plan_digest"]), texts=entry["texts"], words=entry["boxes"], plan_state=plan["state"])
+                    plan_digest=plan["plan_digest"], invalid=entry["invalid"]), texts=entry["texts"], words=entry["boxes"], plan_state=plan["state"])
+        ancestry = self._ancestry(h)
+        if ancestry:
+            candidates = [replace(item, ancestry=tuple(sorted(
+                ancestry[(item.engine, item.languages, page.page_id, page.digest)] for page in item.pages
+                if (item.engine, item.languages, page.page_id, page.digest) in ancestry))) for item in candidates]
         evidence = recovery.FileEvidence(self.cd, h, kind, revision, eligible, tuple(detections), tuple(candidates),
-                                         applied, tuple(sorted(self.published.get(h, ()))), ranges)
+                                         applied, tuple(sorted(self.published.get(h, ()))), ranges,
+                                         marks=tuple(mark for mark in self.marks.get(h, [])
+                                                     if mark["source_kind"] == kind))
         return evidence, described
+
+    def _preview_binding(self, h: str, source_kind: str, rows: list) -> str:
+        """`source_unverified` for earlier preview output written before the current preview, else empty.
+
+        A preview is written once. Output of an earlier preview of the same file cannot be bound
+        to the pages of the current one.
+        """
+        if source_kind != "preview":
+            return ""
+        written = self.previews.get(h)
+        if written is None or any(int(row.get("written_us") or 0) < int(written) for row in rows):
+            return "source_unverified"
+        return ""
+
+    def _ancestry(self, h: str) -> dict:
+        """The first origin of retained text, by `(engine, languages, page_id, text_digest)` of the published page.
+
+        It reads the `retained` entries of the stored plans of the file, so a part candidate
+        and an automatic output candidate with the same published text keep the same origin.
+        """
+        found = {}
+        for plan in self.plans.get(h, []):
+            for page in plan["plan"].get("pages", []):
+                for entry in page.get("retained", []):
+                    origin = entry.get("retained") or {}
+                    if origin:
+                        found[(entry["engine"], entry["languages"], int(page["page_id"]), origin["text_digest"])] = (
+                            int(page["page_id"]), origin["engine"], origin["languages"], origin["candidate_id"],
+                            origin["text_digest"])
+        return found
 
 
 def stat_states(objects, artifacts, limit: int) -> tuple[dict, int]:
@@ -500,6 +604,9 @@ class Totals:
         self.candidates = Counter()
         self.rejected = Counter()
         self.missing = Counter()
+        #: Pages whose matching earlier result is not adopted, by reason: a searchable page to repair
+        #: with new OCR, or retained text of another identity.
+        self.repairs = Counter()
         self.unknown = Counter()
         #: Pages with a retired compatible result, by source kind, form and engine.
         self.retired = Counter()
@@ -530,6 +637,8 @@ class Totals:
                 self.overlap["pages_" + work] += 1
             for missing in page.missing:
                 self.missing[missing] += 1
+            for _, reason in page.defective:
+                self.repairs[reason] += 1
             if page.duplicates:
                 self.overlap["pages_with_duplicate_candidates"] += 1
             if page.retired_compatible:
@@ -572,6 +681,7 @@ class Totals:
                        by_reason=dict(sorted(self.page_reasons.items()))),
             overlapping=dict(sorted(self.overlap.items())),
             missing_evidence=dict(sorted(self.missing.items())),
+            repairs=dict(sorted(self.repairs.items())),
             unknown=dict(sorted(self.unknown.items())),
             groups=table(self.groups, ("source_kind", "engine", "form", "detection", "action")),
             candidates=table(self.candidates, ("source_kind", "form", "engine", "languages", "retired", "recovery")),

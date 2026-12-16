@@ -169,6 +169,9 @@ EXPECTED_COLLECTION_TABLES = {
     "automatic_ocr_selection_generations",
     "automatic_ocr_selection",
     "automatic_ocr_selection_ready",
+    "ocr_repair_marks",
+    "ocr_object_checks",
+    "ocr_repair_marks_ready",
     "pdf_ocr_parts",
     "pdf_parts_ready",
 }

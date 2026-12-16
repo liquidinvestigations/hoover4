@@ -219,7 +219,7 @@ def test_actual_producer_identity_reaches_verifier_and_retry(search_collection, 
         verify_automatic_ocr_files(bad)
 
 
-def test_mixed_script_pdf_after_page_one_hundred_uses_bounded_requests(collection, tmp_path, monkeypatch):
+def test_mixed_script_pdf_after_page_one_hundred_uses_one_pass_in_bounded_requests(collection, tmp_path, monkeypatch):
     import io
     import subprocess
     from pathlib import Path
@@ -246,7 +246,8 @@ def test_mixed_script_pdf_after_page_one_hundred_uses_bounded_requests(collectio
         monkeypatch.setattr(ocr_detection, "render_page", lambda path, page: str(page).encode())
         def detect(data):
             page = int(data)
-            return dict(has_text=page != 131, script="Latin" if page <= 32 or page > 100 else "Arabic", model="", text="")
+            return dict(has_text=page != 131, script="Latin" if page <= 32 or page > 100 else "Arabic", model="", text="",
+                        box_count=10)
         monkeypatch.setattr(ocr_detection, "detect_text", detect)
         monkeypatch.setattr(ocr_pdf_client, "service_configured", lambda: True)
         def build(**kwargs):
@@ -274,14 +275,17 @@ def test_mixed_script_pdf_after_page_one_hundred_uses_bounded_requests(collectio
             assert client.query("SELECT text FROM text_content").result_rows == [("Prior OCR text",)]
         identity = automatic.execute_file(scope, file)
         assert automatic.execute_file(scope, file) == identity
-        assert len(calls) == 6
-        assert sum(len(pages) for engine, pages in calls if engine == "tesseract") == 62
-        assert sum(len(pages) for engine, pages in calls if engine == "easyocr") == 68
+        # 68 Arabic pages have more boxes than 62 Latin pages, so every text page gets the
+        # EasyOCR pass of the Arabic script, in 5 parts of at most 32 pages.
+        assert len(calls) == 5
+        assert sum(len(pages) for engine, pages in calls if engine == "easyocr") == 130
+        assert not [engine for engine, _ in calls if engine != "easyocr"]
         with clickhouse.get_collection_client(collection) as client:
             assert client.query("SELECT count() FROM ocr_detection FINAL").result_rows[0][0] == 131
-            assert client.query("SELECT count() FROM text_content").result_rows[0][0] == 130
+            # One label, and one text row for the one source part of the PDF.
+            assert client.query("SELECT count() FROM text_content").result_rows[0][0] == 1
             assert client.query("SELECT max(last_page - first_page + 1) FROM pdf_ocr_parts FINAL").result_rows[0][0] <= 32
-            assert client.query("SELECT count() FROM pdf_ocr_results FINAL WHERE is_deleted = 0 AND text_complete = 1").result_rows[0][0] == 2
+            assert client.query("SELECT count() FROM pdf_ocr_results FINAL WHERE is_deleted = 0 AND text_complete = 1").result_rows[0][0] == 1
     finally:
         for item in storage.list_objects(bucket, recursive=True):
             storage.remove_object(bucket, item.object_name)

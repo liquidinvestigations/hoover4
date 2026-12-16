@@ -13,13 +13,20 @@ Selector contracts, one for each step:
   stage and a plan. The automatic count keeps only the stage versions that are not a
   baseline and have no retry claim for the dataset. Settlement: the selected pairs were
   reconciled.
-* `ocr` selects live image and PDF sources without a matching applied automatic plan.
-  Policy, detector, capability, stage, and input changes make prior output selectable.
-  An engine that does not answer keeps the target with its stored observation. While a
-  configured engine has no stored observation and does not answer, the step selects
-  nothing and its detail names the engine in `waits_for`.
-  An applied plan of a compatible earlier `ocr_plan` version stays current.
-  Settlement verifies exact publication identities and durable dependent output.
+* `ocr` counts the `pending` rows of a selection generation (`P_admin/automatic_ocr.py`).
+  The generation of the current target and input revision is built when none is
+  complete. Its rows are live image and PDF sources without an accepted applied automatic
+  plan, sources with more than one live text label, result row or part set of one engine
+  and source kind, sources whose applied plan has another document decision, and sources
+  with an open repair mark or an unresolved recovery (reason `repair`). The input revision
+  holds the newest detection row time and the newest open repair mark, so a new detection,
+  upload or mark counts again. An engine that does not answer keeps the target with
+  its stored observation. While a configured engine has no stored observation and does
+  not answer, the step selects nothing and its detail names the engine in `waits_for`.
+  An applied plan of a compatible earlier `ocr_plan` version and policy stays current.
+  Settlement: the generation has no `pending` row, no live file has more than one entry of
+  one engine, except files with a `terminal` row, and no selected file keeps an open
+  repair mark written before the generation.
 * `entities` selects earlier provider completion, changed source identities, or missing verified search publication.
   Settlement verifies current completion, text attributes, and searchable terms.
 * `vectors` selects, when the collection uses vectors, live files with a current text
@@ -40,8 +47,9 @@ Selector contracts, one for each step:
   A current publication remains selected until every matching downstream receipt exists.
   Settlement requires zero selected files.
 * `pdf_text` selects live files with a searchable PDF part of text layer version 1 of a
-  current pair that the PDF builder can build. See `pdf_text_layer.py`. Settlement: the
-  count is zero and no part that the step removed is without a new part.
+  current pair without an open repair mark for that publication, and live files with a
+  tombstone of an earlier version of the step without a mark. See `pdf_text_layer.py`.
+  Settlement: no such part and no such tombstone remains.
 * `folder_counts` selects folder nodes without counts, or every node after a version
   change of the counts. Settlement: no node lacks its counts.
 * `search_schema` selects the shard tables that miss a required column or have another
@@ -88,9 +96,19 @@ class Selection:
 
 
 def ocr_target(collection_dataset: str, collectionname: str) -> dict:
-    """Return the automatic policy, detector, and installed-model identity (`P_admin/automatic_ocr.target`)."""
-    from tasks.P_admin.automatic_ocr import target
-    return target()
+    """Return the automatic policy, detector, and installed-model identity (`P_admin/automatic_ocr.target`).
+
+    With a capability identity, `input` holds the input revision of the OCR selection of the
+    dataset (`P_admin/automatic_ocr.input_revision`), so a new detection or repair mark
+    changes the fingerprint. It reads one value from the collection database.
+    """
+    from database.clickhouse import get_collection_client
+    from tasks.P_admin.automatic_ocr import input_revision, target
+    wanted = target()
+    if "waits_for" in wanted:
+        return wanted
+    with get_collection_client(collectionname) as client:
+        return dict(wanted, input=input_revision(client, collection_dataset))
 
 
 def vectors_target(collectionname: str) -> dict:
@@ -296,10 +314,22 @@ def select_ocr(client, ctx: ScopeContext, target: Optional[dict] = None) -> Sele
         log.info("[updates] the ocr step of %s waits for the first observation of %s",
                  ctx.scope_id, ", ".join(selected["waits_for"]))
         return Selection(detail=selected)
-    parameters = {"cd": ctx.scope_id, **selected}
-    sql = hash_sql()
+    if "input" not in selected:
+        # A target without an input revision comes from a caller that only counts.
+        parameters = {"cd": ctx.scope_id, **selected}
+        sql = hash_sql()
+        files, size = _count(client, sql, parameters, ctx.scope_id)
+        return Selection(files, size, files, sql if files else "", parameters, selected)
+    from tasks.P_admin.automatic_ocr import pending_sql, select_generation
+    generation = select_generation(client, ctx.scope_id, selected, "|".join([selected["input"], ctx.input_revision]))
+    parameters = {"cd": ctx.scope_id, "g": generation["generation_id"]}
+    sql = pending_sql()
     files, size = _count(client, sql, parameters, ctx.scope_id)
-    return Selection(files, size, files, sql if files else "", parameters, selected)
+    detail = dict(selected, generation_id=generation["generation_id"])
+    if generation["built"]:
+        detail.update(selection_rows=generation["rows"], selection_reasons=generation["reasons"],
+                      selection_read_bytes=generation["read_bytes"])
+    return Selection(files, size, files, sql if files else "", parameters, detail)
 
 
 def legacy_select_ocr(client, ctx: ScopeContext, target: Optional[dict] = None) -> Selection:

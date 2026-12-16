@@ -257,6 +257,8 @@ def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
 
     A scope whose automatic updates are off (`dataset_config.automatic_updates_off_by`)
     keeps its calculation and gets no candidate. The result names it in `off_scopes`.
+    A tracked pass first checks one range of searchable part objects
+    (`object_check.check_ocr_objects`).
     """
     from database.operations import SETTING_KINDS, live_operations
     from database.processing_updates import (
@@ -276,6 +278,13 @@ def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
     live = [row for row in live_operations() if row["kind"] not in SETTING_KINDS]
     installation = automatic_enabled()
     switches = automatic_update_switches()
+    if params.tracks:
+        from tasks.P_admin.updates.object_check import check_ocr_objects
+        try:
+            # A new repair mark changes the `ocr` fingerprint, so this pass counts it.
+            check_ocr_objects(datasets, installation, switches)
+        except Exception:  # noqa: BLE001 -- the check keeps its cursor, and the next pass tries again
+            log.warning("[object-check] the check of part objects failed", exc_info=True)
     off_scopes: Dict[str, str] = {}
     held_datasets = {row["collection_dataset"] for row in live if row["target_kind"] == "dataset"}
     held_collections = {row["collectionname"] for row in live if row["target_kind"] == "collection"}
@@ -550,6 +559,10 @@ def _settle(params: StepParams) -> Tuple[bool, str]:
             return (selection.count == 0,
                     f"{selection.detail.get('plans', 0)} plans and {selection.count} files are still unfinished.")
         if step_id == "ocr":
+            if _detail(params.step).get("generation_id"):
+                from tasks.P_admin.automatic_ocr import settle_generation
+
+                return settle_generation(client, scope_id, _detail(params.step)["generation_id"])
             if "languages" not in _detail(params.step):
                 selection = selectors.select_ocr(client, ctx)
                 return selection.count == 0, f"{selection.count} automatic OCR publications remain incomplete."
@@ -602,14 +615,12 @@ def _settle(params: StepParams) -> Tuple[bool, str]:
             selection = selectors.select_tables(client, ctx)
             return selection.count == 0, f"{selection.count} files still have an earlier table reading."
         if step_id == "pdf_text":
-            from tasks.P_admin.updates.pdf_text_layer import layer_target, unbuilt_tombstones
+            from tasks.P_admin.updates.pdf_text_layer import layer_target, unmarked_parts
 
-            target = layer_target(scope_id, params.collectionname)
-            selection = selectors.select_pdf_text(client, ctx, target)
-            unbuilt = unbuilt_tombstones(client, scope_id, target)
-            return (selection.count == 0 and unbuilt == 0,
-                    f"{selection.count} files still have an earlier PDF text layer, and {unbuilt} "
-                    "removed PDF parts have no new part.")
+            counts = unmarked_parts(client, scope_id, layer_target(scope_id, params.collectionname))
+            return (not counts["old_parts"] and not counts["unmarked_tombstones"],
+                    f"{counts['old_parts']} searchable PDF parts have an earlier text layer and no repair mark, and "
+                    f"{counts['unmarked_tombstones']} removed PDF parts have no repair mark.")
         if step_id == "search_terms":
             examples: List[str] = []
             missing = selectors.missing_search_terms(client, ctx, examples)

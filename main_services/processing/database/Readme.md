@@ -397,7 +397,7 @@ change the operation and Error tables, and add document outcomes. The Error repl
 preserves historical rows and creates `processing_errors_identity_ready` last.
 
 **The readiness sentinel names the table that the last table-creating migration creates**.
-It is `automatic_ocr_selection_ready`. Update both sentinel copies when a later table-creating migration
+It is `ocr_repair_marks_ready`. Update both sentinel copies when a later table-creating migration
 is added.
 
 ## Table generation ownership
@@ -436,6 +436,7 @@ That operation reads the full collection text and replaces its text index. This 
 ## Automatic OCR publication
 
 `automatic_ocr_plans` stores versioned page decisions and document publication state.
+A plan of policy 3 also stores `document_decision`, the vote that gives every page with text of the document one pass.
 Its JSON contract pins source, detector, policy, capability, and page identities.
 `automatic_ocr_output` stores resumable request results under the plan digest.
 Plan states distinguish candidate, planned, failed, incomplete, unsupported, published, applied, and superseded output.
@@ -459,6 +460,10 @@ Applied-state commands recheck the published epoch after dependent verification.
 `automatic_ocr_selection_generations` names a selection generation: its mode, target, input revision, `state` (`building` or `complete`) and row count.
 `automatic_ocr_selection` holds one row for each `(hash, source_kind)` of a generation, with its `reasons` and `state` (`pending`, `applied`, `reused`, `terminal` or `dropped`).
 Both replace a row by its key with the highest `revision`. A scoped OCR run reads only a `complete` generation.
+The `ocr` update step builds a `base` generation when it counts its work (`tasks/P_admin/automatic_ocr.py`, `select_generation`).
+`ocr_repair_marks` names one exact publication of a searchable PDF part that needs new OCR: the pass, segmentation, part index, object key, size and the `updated_at` of the part row in microseconds (`publication_epoch`), with a `reason` and a `state` (`open`, `repaired` or `retired`). Read it with FINAL.
+`ocr_object_checks` holds one row for each range of part objects that the object check read. The newest row of a dataset is its cursor, and `complete = 1` ends a cycle.
+`pdf_ocr_parts.waived_pages` lists the pages of a part that hold retained earlier text and keep the source page without a text layer.
 
 ## NER completion identities
 
@@ -467,4 +472,4 @@ Earlier completion defaults to stage version 1 and remains selectable for replac
 Provider identities remain separate.
 The `entities` processing update stores verified search publication in `processing_output_receipts`.
 Its identity includes provider, extractor, page, source version, and digest.
-The collection readiness sentinel is `automatic_ocr_selection_ready`.
+The collection readiness sentinel is `ocr_repair_marks_ready`.

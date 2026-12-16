@@ -28,7 +28,6 @@ pytestmark = pytest.mark.integration
 
 INSTALLED = {"tesseract": ["Latin", "deu", "eng", "fra"], "easyocr": ["de", "en", "fr"]}
 GERMAN = "Guten Morgen liebe Leser dieser Seite"
-FRENCH = "Bonjour chers lecteurs de cette page"
 TINY = str(Path(__file__).resolve().parent.parent / "fixtures" / "tiny" / "tiny.pdf")
 WORDS = [dict(text=word, left=10 * index, top=10, width=8, height=8, confidence=90)
          for index, word in enumerate(GERMAN.split())]
@@ -37,9 +36,10 @@ WORDS = [dict(text=word, left=10 * index, top=10, width=8, height=8, confidence=
 class Services:
     """Substituted detection and OCR clients that count every recognition request."""
 
-    def __init__(self, monkeypatch, languages, searchable=False):
+    def __init__(self, monkeypatch, languages, searchable=False, boxes=None):
         from tasks import ocr_client, ocr_pdf_client
         self.languages = dict(languages)
+        self.boxes = dict(boxes or {})
         self.run_ocr, self.pdf_ocr, self.image_pdf = [], [], []
         self.fail_detection = False
         self.storage = None
@@ -61,7 +61,8 @@ class Services:
         language = self.languages[page]
         if language is None:
             return dict(has_text=False)
-        return dict(has_text=True, script="Latin", model="Latin", text="" if language == "und" else language)
+        return dict(has_text=True, script="Latin", model="Latin", text="" if language == "und" else language,
+                    box_count=self.boxes.get(page, 12))
 
     def recognize(self, engine, languages, data):
         self.run_ocr.append((engine, languages))
@@ -158,20 +159,34 @@ def image_scope(collection, tmp_path, op="operation"):
     return StageBatchParams(collection, "dataset", "plan", [file], op), file
 
 
-def test_matching_image_keeps_its_text_under_the_detected_language(collection, tmp_path, monkeypatch):
+def test_an_equal_image_result_keeps_its_text_without_ocr(collection, tmp_path, monkeypatch):
     services = Services(monkeypatch, {1: "de"})
-    old = ocr_extracted_by("tesseract", "eng+deu")
+    old = ocr_extracted_by("tesseract", "deu")
     with clickhouse.get_collection_client(collection) as client:
-        seed_image(client, [("tesseract", "eng+deu", GERMAN, [])], [(old, GERMAN)])
+        seed_image(client, [("tesseract", "deu", GERMAN, [])], [(old, GERMAN)])
     scope, file = image_scope(collection, tmp_path)
     automatic.execute_file(scope, file)
     assert services.requests == 0
     with clickhouse.get_collection_client(collection) as client:
         assert text_rows(client) == [(ocr_extracted_by("tesseract", "deu"), 1, GERMAN)]
         page = published_plan(client)["pages"][0]
-        assert page["passes"] == [] and page["adopted"][0]["original_languages"] == "eng+deu"
-        assert page["adopted"][0]["reason"] == "detected_language_superset"
+        assert page["passes"] == [] and page["adopted"][0]["original_languages"] == "deu"
+        assert page["adopted"][0]["reason"] == "required_pass"
         assert client.query("SELECT count() FROM raw_ocr_results").result_rows[0][0] == 1
+
+
+def test_fx4_a_legacy_result_of_two_languages_is_replaced_by_one_label(collection, tmp_path, monkeypatch):
+    services = Services(monkeypatch, {1: "de"})
+    with clickhouse.get_collection_client(collection) as client:
+        seed_image(client, [("tesseract", "eng+deu", GERMAN, [])], [(ocr_extracted_by("tesseract", "eng+deu"), GERMAN)])
+    scope, file = image_scope(collection, tmp_path)
+    automatic.execute_file(scope, file)
+    assert services.run_ocr == [("tesseract", "deu")]
+    with clickhouse.get_collection_client(collection) as client:
+        assert text_rows(client) == [(ocr_extracted_by("tesseract", "deu"), 1, "Recognized deu")]
+    again, _ = image_scope(collection, tmp_path, "second")
+    automatic.execute_file(again, file)
+    assert services.run_ocr == [("tesseract", "deu")]
 
 
 def test_wrong_language_image_is_replaced_by_new_ocr(collection, tmp_path, monkeypatch):
@@ -186,19 +201,19 @@ def test_wrong_language_image_is_replaced_by_new_ocr(collection, tmp_path, monke
         assert published_plan(client)["pages"][0]["recovery"]["action"] == "new_ocr"
 
 
-def test_both_engines_keep_their_results(collection, tmp_path, monkeypatch):
+def test_an_easyocr_result_of_a_tesseract_document_is_retired(collection, tmp_path, monkeypatch):
     services = Services(monkeypatch, {1: "en"})
     with clickhouse.get_collection_client(collection) as client:
-        seed_image(client, [("tesseract", "eng", "Tesseract English text", []), ("easyocr", "en", "EasyOCR English text", [])])
+        seed_image(client, [("tesseract", "eng", "Tesseract English text", []), ("easyocr", "en", "EasyOCR English text", [])],
+                   [(ocr_extracted_by("easyocr", "en"), "EasyOCR English text")])
     scope, file = image_scope(collection, tmp_path)
     automatic.execute_file(scope, file)
     assert services.requests == 0
     with clickhouse.get_collection_client(collection) as client:
-        assert text_rows(client) == [(ocr_extracted_by("easyocr", "en"), 1, "EasyOCR English text"),
-                                     (ocr_extracted_by("tesseract", "eng"), 1, "Tesseract English text")]
+        assert text_rows(client) == [(ocr_extracted_by("tesseract", "eng"), 1, "Tesseract English text")]
 
 
-def test_candidate_choice_is_deterministic_and_keeps_duplicates(collection, tmp_path, monkeypatch):
+def test_candidate_choice_is_deterministic_and_lists_the_replaced_result(collection, tmp_path, monkeypatch):
     from tasks.automatic_ocr import make_plan
     from tasks.P3_parse_files.ocr_reconciliation import reconcile_plan
     services = Services(monkeypatch, {1: "de"})
@@ -208,30 +223,29 @@ def test_candidate_choice_is_deterministic_and_keeps_duplicates(collection, tmp_
     ocr_detection._detect_file(scope, file)
     digests = []
     with clickhouse.get_collection_client(collection) as client:
-        rows = automatic.detection_rows(client, "dataset", "image", "image")
+        rows = automatic.detection_rows(client, "dataset", "image", "image", [1])
         for _ in range(2):
             plan = reconcile_plan(client, scope, file, "image", make_plan("dataset", "image", "image", "image", rows, INSTALLED, 1), [(1, 1)])
             digests.append(plan["plan_digest"])
     assert digests[0] == digests[1]
     page = plan["pages"][0]
     assert [item["original_languages"] for item in page["adopted"]] == ["deu"]
-    assert len(plan["reconciliation_diagnostics"]["pages"]["1"]["duplicates"]) == 1
+    assert len(plan["reconciliation_diagnostics"]["pages"]["1"]["replaced"]) == 1
     automatic.execute_file(scope, file)
     assert services.requests == 0
     with clickhouse.get_collection_client(collection) as client:
         assert text_rows(client) == [(ocr_extracted_by("tesseract", "deu"), 1, GERMAN)]
 
 
-def test_unknown_language_keeps_the_original_identity(collection, tmp_path, monkeypatch):
+def test_an_unknown_language_gets_the_script_model(collection, tmp_path, monkeypatch):
     services = Services(monkeypatch, {1: "und"})
     with clickhouse.get_collection_client(collection) as client:
-        seed_image(client, [("tesseract", "eng+deu", GERMAN, [])])
+        seed_image(client, [("tesseract", "eng+deu", GERMAN, [])], [(ocr_extracted_by("tesseract", "eng+deu"), GERMAN)])
     scope, file = image_scope(collection, tmp_path)
     automatic.execute_file(scope, file)
-    assert services.requests == 0
+    assert services.run_ocr == [("tesseract", "Latin")]
     with clickhouse.get_collection_client(collection) as client:
-        assert text_rows(client) == [(ocr_extracted_by("tesseract", "eng+deu"), 1, GERMAN)]
-        assert published_plan(client)["pages"][0]["adopted"][0]["reason"] == "unknown_language_retained"
+        assert text_rows(client) == [(ocr_extracted_by("tesseract", "Latin"), 1, "Recognized Latin")]
 
 
 def test_no_text_detection_replaces_historical_text(collection, tmp_path, monkeypatch):
@@ -267,7 +281,7 @@ def test_failed_detection_keeps_the_earlier_output(collection, tmp_path, monkeyp
 def test_image_pdf_is_rebuilt_from_word_boxes_without_ocr(collection, bucket, tmp_path, monkeypatch):
     services = Services(monkeypatch, {1: "de"}, searchable=True)
     with clickhouse.get_collection_client(collection) as client:
-        seed_image(client, [("tesseract", "eng+deu", GERMAN, WORDS)])
+        seed_image(client, [("tesseract", "deu", GERMAN, WORDS)])
     scope, file = image_scope(collection, tmp_path)
     automatic.execute_file(scope, file)
     assert services.requests == 0
@@ -279,8 +293,8 @@ def test_image_pdf_is_rebuilt_from_word_boxes_without_ocr(collection, bucket, tm
 
 
 @pytest.mark.parametrize("problem", ["missing", "truncated", "wrong_owner"])
-def test_unusable_artifact_fails_and_keeps_the_earlier_output(collection, bucket, tmp_path, monkeypatch, problem):
-    from temporalio.exceptions import ApplicationError
+def test_an_unusable_artifact_gets_new_ocr(collection, bucket, tmp_path, monkeypatch, problem):
+    """D1: an earlier result whose searchable image PDF cannot be kept or built again gets new OCR."""
     from tasks.P3_parse_files.pdf_parts import write_row
     services = Services(monkeypatch, {1: "en"}, searchable=True)
     key = "derived/ocr-pdf/dataset/image/tesseract+eng.pdf" if problem != "wrong_owner" else "derived/ocr-pdf/other/x.pdf"
@@ -292,12 +306,13 @@ def test_unusable_artifact_fails_and_keeps_the_earlier_output(collection, bucket
             languages="eng", source_kind="image", form="raster", blob_key=key, blob_hash="", page_count=1,
             size_bytes=size + (5 if problem == "truncated" else 0) or 10, run_time_ms=0, part_count=1, text_complete=1))
     scope, file = image_scope(collection, tmp_path)
-    with pytest.raises(ApplicationError) as raised:
-        automatic.execute_file(scope, file)
-    assert raised.value.type == "OcrRecoveryUnresolved"
-    assert services.requests == 0 and services.image_pdf == []
+    automatic.execute_file(scope, file)
+    assert services.requests == 1
     with clickhouse.get_collection_client(collection) as client:
-        assert text_rows(client) == [(old, 1, "English words for a searchable image")]
+        plan = client.query("SELECT plan_json FROM automatic_ocr_plans FINAL WHERE state = 'published'").result_rows
+        page = json.loads(plan[0][0])["pages"][0]
+        assert page["recovery"] == dict(action="new_ocr", reason="artifact_" + problem)
+        assert [source for source, _, _ in text_rows(client)] == [old]
 
 
 def seed_pdf(client, bucket, texts, languages="eng+deu", raster=False):
@@ -318,7 +333,8 @@ def seed_pdf(client, bucket, texts, languages="eng+deu", raster=False):
     if not raster:
         write_row(client, "pdf_ocr_parts", dict(collection_dataset="dataset", hash="pdf", source_kind="original",
             engine="tesseract", languages=languages, segmentation=1, part_index=1, first_page=1, last_page=2,
-            blob_key=key, size_bytes=size, page_numbers=[1, 2], page_texts=list(texts), borrows_source=0, text_layer=2))
+            blob_key=key, size_bytes=size, page_numbers=list(range(1, len(texts) + 1)), page_texts=list(texts),
+            borrows_source=0, text_layer=2))
     old = pdf_ocr_extracted_by("tesseract", languages)
     client.insert("text_content", [["dataset", "pdf", old, 1, "\f".join(texts), 10, 1]],
                   column_names=["collection_dataset", "file_hash", "extracted_by", "page_id", "text", "text_bytes", "version"])
@@ -341,28 +357,26 @@ def npages(bucket, key):
 
 
 def assert_mixed_result(client, bucket):
+    """One `deu` label and one part: the stored German page and the new OCR of page 2."""
     rows = text_rows(client, "pdf")
-    assert [(source, page) for source, page, _ in rows] == [(pdf_ocr_extracted_by("tesseract", "deu"), 1),
-                                                            (pdf_ocr_extracted_by("tesseract", "fra"), 1)]
-    assert GERMAN in rows[0][2] and FRENCH not in rows[0][2]
-    assert "Recognized fra page 2" in rows[1][2] and GERMAN not in rows[1][2]
+    assert [(source, page) for source, page, _ in rows] == [(pdf_ocr_extracted_by("tesseract", "deu"), 1)]
+    assert GERMAN in rows[0][2] and "Recognized deu page 2" in rows[0][2]
     parts = client.query("SELECT languages, blob_key, page_numbers FROM pdf_ocr_parts FINAL WHERE is_deleted = 0 "
                          "ORDER BY languages").result_rows
-    assert [(languages, list(pages)) for languages, _, pages in parts] == [("deu", [1]), ("fra", [2])]
+    assert [(languages, list(pages)) for languages, _, pages in parts] == [("deu", [1, 2])]
     assert parts[0][1].endswith("/tesseract+deu/1.reconciled.pdf")
-    for _, key, _ in parts:
-        assert npages(bucket, key) == 2
+    assert npages(bucket, parts[0][1]) == 2
     assert client.query("SELECT languages FROM pdf_ocr_results FINAL WHERE is_deleted = 0 ORDER BY languages").result_rows == [
-        ("deu",), ("fra",)]
+        ("deu",)]
 
 
-def test_mixed_language_pdf_requests_ocr_only_for_the_incompatible_page(collection, bucket, tmp_path, monkeypatch):
-    services = Services(monkeypatch, {1: "de", 2: "fr"}, searchable=True)
+def test_a_page_without_an_equal_result_gets_ocr_with_the_document_pass(collection, bucket, tmp_path, monkeypatch):
+    services = Services(monkeypatch, {1: "de", 2: "fr"}, searchable=True, boxes={1: 30, 2: 10})
     with clickhouse.get_collection_client(collection) as client:
-        seed_pdf(client, bucket, [GERMAN, FRENCH])
+        seed_pdf(client, bucket, [GERMAN], languages="deu")
     scope, file = pdf_scope(collection, tmp_path)
     automatic.execute_file(scope, file)
-    assert services.pdf_ocr == [("tesseract", "fra", [2])] and services.run_ocr == []
+    assert services.pdf_ocr == [("tesseract", "deu", [2])] and services.run_ocr == []
     with clickhouse.get_collection_client(collection) as client:
         assert_mixed_result(client, bucket)
 
@@ -370,9 +384,9 @@ def test_mixed_language_pdf_requests_ocr_only_for_the_incompatible_page(collecti
 @pytest.mark.parametrize("fault", ["adoption", "publication"])
 def test_restart_repeats_no_completed_ocr(collection, bucket, tmp_path, monkeypatch, fault):
     from tasks.P3_parse_files import ocr_reconciliation
-    services = Services(monkeypatch, {1: "de", 2: "fr"}, searchable=True)
+    services = Services(monkeypatch, {1: "de", 2: "fr"}, searchable=True, boxes={1: 30, 2: 10})
     with clickhouse.get_collection_client(collection) as client:
-        seed_pdf(client, bucket, [GERMAN, FRENCH])
+        seed_pdf(client, bucket, [GERMAN], languages="deu")
     scope, file = pdf_scope(collection, tmp_path)
     target = (ocr_reconciliation, "assemble_part") if fault == "adoption" else (automatic, "supersede_prior_plans")
     original, failures = getattr(*target), []
@@ -388,10 +402,10 @@ def test_restart_repeats_no_completed_ocr(collection, bucket, tmp_path, monkeypa
     with clickhouse.get_collection_client(collection) as client:
         before = text_rows(client, "pdf")
     if fault == "adoption":
-        assert before == [(pdf_ocr_extracted_by("tesseract", "eng+deu"), 1, f"{GERMAN}\f{FRENCH}")]
+        assert before == [(pdf_ocr_extracted_by("tesseract", "deu"), 1, GERMAN)]
     first = automatic.execute_file(scope, file)
     assert automatic.execute_file(scope, file) == first
-    assert services.pdf_ocr == [("tesseract", "fra", [2])]
+    assert services.pdf_ocr == [("tesseract", "deu", [2])]
     with clickhouse.get_collection_client(collection) as client:
         assert_mixed_result(client, bucket)
 
@@ -438,7 +452,7 @@ def test_second_update_selects_nothing_and_a_stage_change_rejects_stale_adoption
     services = Services(monkeypatch, {1: "de"})
     monkeypatch.setattr(admin, "capability_view", lambda: ready_view(INSTALLED))
     with clickhouse.get_collection_client(collection) as client:
-        seed_image(client, [("tesseract", "eng+deu", GERMAN, [])])
+        seed_image(client, [("tesseract", "deu", GERMAN, [])])
     scope, file = image_scope(collection, tmp_path)
     automatic.execute_file(scope, file)
     with clickhouse.get_collection_client(collection) as client:

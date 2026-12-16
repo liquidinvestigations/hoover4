@@ -103,6 +103,12 @@ COORDINATOR_ID = "processing-updates"
 TRACKS_PATCH = "processing-update-tracks"
 #: The patch of a legacy run that continues as new on an `upgrade` request.
 UPGRADE_PATCH = "processing-update-upgrade"
+#: The patch of an `ocr` step whose snapshot names a selection generation. The step starts
+#: a scoped `base` run of `RerunOcr` over that generation.
+OCR_SELECTION_PATCH = "ocr-selection-generation-v1"
+#: The patch of a `pdf_text` step that marks the parts to repair and starts no `RerunOcr`.
+#: The `ocr` step repairs the marked parts.
+PDF_TEXT_MARKS_PATCH = "pdf-text-repair-marks-v1"
 #: The live operations that one coordinator state can name.
 MAX_ACTIVE_OPS = 64
 IDLE_WAIT = timedelta(minutes=2)
@@ -530,11 +536,19 @@ class RunProcessingUpdate:
                            "plans_run": counts.get("plans_run", 0), **reconciliation}, sort_keys=True)
 
     async def _ocr(self, params: RunUpdateParams, step: StepParams) -> str:
+        """Run the OCR step. A snapshot with a selection generation starts a scoped `base` run over it.
+
+        The scoped run reads only the generation that the snapshot counted
+        (`OCR_SELECTION_PATCH`). A snapshot without a generation calls no patch for it.
+        """
         automatic = workflow.patched("automatic-ocr-v1")
         arguments = {"collectionname": params.collectionname, "collection_dataset": params.collection_dataset,
                      "op_id": params.op_id, **self._ocr_profile(params)}
         if automatic:
-            arguments["automatic_mode"] = "languages" not in json.loads(step.step.detail or "{}")
+            detail = json.loads(step.step.detail or "{}")
+            arguments["automatic_mode"] = "languages" not in detail
+            if arguments["automatic_mode"] and detail.get("generation_id") and workflow.patched(OCR_SELECTION_PATCH):
+                arguments["selection"] = {"generation_id": detail["generation_id"], "mode": "base", "origin_mode": ""}
         result = await workflow.execute_child_workflow(
             "RerunOcr", arguments,
             id=f"update-ocr-{params.op_id}", **self._child(params))
@@ -555,8 +569,14 @@ class RunProcessingUpdate:
                           sort_keys=True)
 
     async def _pdf_text(self, params: RunUpdateParams, step: StepParams) -> str:
+        """Scan the parts of an earlier text layer. Behind `PDF_TEXT_MARKS_PATCH` the scan only marks parts.
+
+        An earlier history started `RerunOcr` without hashes for the tombstoned parts.
+        """
         counts = await workflow.execute_activity(scan_pdf_text_layers, step, start_to_close_timeout=timedelta(hours=6),
             heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
+        if workflow.patched(PDF_TEXT_MARKS_PATCH):
+            return json.dumps(counts, sort_keys=True)
         result = {}
         if counts["unbuilt_parts"]:
             result = await workflow.execute_child_workflow(

@@ -32,18 +32,18 @@ class FakeClient:
             "sizes": [(IMAGE, 100), (PDF, 2000), (PREVIEW, 300)],
             "needs": [(PDF, "original", 2, [1, 2]), (PREVIEW, "preview", 1, [1])],
             "parts": [(PDF, "original", 1, 1, 2, f"s3://c/{PDF}", 2000), (PREVIEW, "preview", 1, 1, 1, "s3://c/p", 300)],
-            "detection": [(IMAGE, "image", 1, 4, 1, "Latin", "de", "Latin"),
-                          (PDF, "original", 1, 4, 1, "Latin", "de", "Latin"),
-                          (PDF, "original", 2, 4, 1, "Latin", "fr", "Latin")],
+            "detection": [(IMAGE, "image", 1, 4, 1, "Latin", "de", "Latin", 20),
+                          (PDF, "original", 1, 4, 1, "Latin", "de", "Latin", 30),
+                          (PDF, "original", 2, 4, 1, "Latin", "fr", "Latin", 10)],
             "errors": [(PREVIEW,)],
-            "raw": [(IMAGE, "tesseract", "eng+deu", json.dumps(dict(engine="tesseract", languages="eng+deu", text=WORDS,
+            "raw": [(IMAGE, "tesseract", "deu", json.dumps(dict(engine="tesseract", languages="deu", text=WORDS,
                                                                      words=[dict(text="Der")]))),
                     (IMAGE, "easyocr", "en", json.dumps(dict(engine="easyocr", languages="en", text=WORDS, words=[])))],
-            "results": [(PDF, "tesseract", "eng+deu", (f"derived/ocr-pdf/{CD}/{PDF}/x.pdf", 50, 2, "original", "overlay",
+            "results": [(PDF, "tesseract", "deu", (f"derived/ocr-pdf/{CD}/{PDF}/x.pdf", 50, 2, "original", "overlay",
                                                         1, 1, 0)),
                         (PREVIEW, "tesseract", "eng", (f"derived/ocr-pdf/{CD}/{PREVIEW}/eng.pdf", 40, 1, "preview",
                                                         "raster", 1, 0, 1))],
-            "ocr_parts": [(PDF, "original", "tesseract", "eng+deu", 1, 1,
+            "ocr_parts": [(PDF, "original", "tesseract", "deu", 1, 1,
                            (1, 2, f"derived/ocr-pdf/{CD}/{PDF}/x.pdf", 50, [1, 2], [WORDS, "Le renard"], 0, 2, 0)),
                           (PDF, "preview", "tesseract", "deu", 1, 1,
                            (1, 1, f"derived/ocr-pdf/{CD}/{PDF}/p.pdf", 50, [1], [WORDS], 0, 2, 0))],
@@ -125,14 +125,14 @@ def test_assessment_counts_actions_without_any_write(boundaries):
     assert boundaries == []
     assert all(re.match(r"\s*/\* \w+ \*/ (SELECT|WITH)", sql) for sql in client.queries)
     assert report["files"]["total"] == 3 and report["complete"]
-    assert report["files"]["by_action"] == {"new_ocr": 1, "require_detection": 1, "reuse_text": 1}
-    assert report["pages"]["by_action"] == {"new_ocr": 1, "require_detection": 1, "reuse_text": 2}
+    assert report["files"]["by_action"] == {"require_detection": 1, "reuse_text": 2}
+    assert report["pages"]["by_action"] == {"require_detection": 1, "reuse_text": 3}
     assert report["pages"]["by_reason"]["require_detection:detection_failed"] == 1
     assert report["overlapping"]["pages_pdf_from_word_boxes"] == 1
     assert "pages_with_several_engines_accepted" not in report["overlapping"]
-    assert report["files"]["bytes_by_action"]["new_ocr"] == 2000
+    assert report["files"]["bytes_by_action"]["reuse_text"] == 2100
     assert objects.stats == [f"derived/ocr-pdf/{CD}/{PDF}/x.pdf"]
-    sample = report["samples"]["reuse_text:detected_language_superset"][0]
+    sample = report["samples"]["reuse_text:required_pass"][0]
     assert sample["accepted"][0]["canonical"] == "deu" and "text" not in json.dumps(sample["accepted"]).lower().replace(
         "text_publication", "")
 
@@ -145,18 +145,19 @@ def test_preview_parts_cannot_supply_the_original(boundaries):
 def test_missing_artifact_is_reported_without_repair(boundaries):
     objects = FakeObjects({})
     report = run(FakeClient(), objects, check_objects=10)
-    assert report["missing_evidence"] == {"artifact_missing": 1}
-    assert report["files"]["by_action"]["unresolved"] == 1
+    # A missing searchable page gets new OCR (D1). It is reported as a repair.
+    assert report["missing_evidence"] == {} and report["repairs"] == {"artifact_missing": 2}
+    assert "unresolved" not in report["files"]["by_action"]
 
 
 def test_truncated_and_wrongly_owned_artifacts_are_reported(boundaries):
     client = FakeClient()
     report = run(client, FakeObjects({f"derived/ocr-pdf/{CD}/{PDF}/x.pdf": 7}), check_objects=10)
-    assert report["missing_evidence"] == {"artifact_truncated": 1}
+    assert report["repairs"] == {"artifact_truncated": 2}
     client.rows["ocr_parts"][0] = client.rows["ocr_parts"][0][:6] + (
         (1, 2, "derived/ocr-pdf/other/x.pdf", 50, [1, 2], [WORDS, "Le renard"], 0, 2, 0),)
     report = run(client, FakeObjects({}), check_objects=10)
-    assert report["missing_evidence"] == {"artifact_wrong_owner": 1}
+    assert report["repairs"] == {"artifact_wrong_owner": 2}
 
 
 def test_raster_reads_stay_in_the_temporary_folder(boundaries, monkeypatch):
@@ -223,3 +224,42 @@ def test_applied_automatic_plan_is_current_in_both_contracts(boundaries):
         report = run(client, contract=contract)
         assert report["pages"]["by_reason"][f"keep_current:applied_{'pass_matches_plan' if contract == 'upgrade' else 'plan_current'}"] == 1
         assert report["overlapping"]["pages_with_retired_compatible_history"] == 1
+
+
+# ---- provenance of earlier text -----------------------------------------------------------
+
+
+def _stored_part(numbers, texts, first=1, last=3):
+    return dict(page_numbers=numbers, page_texts=texts, first_page=first, last_page=last)
+
+
+def test_part_arrays_are_checked_before_pages_are_paired():
+    assert a.part_problem(_stored_part([1, 2], [WORDS, WORDS]), 3) == ""
+    assert a.part_problem(_stored_part([1, 2], [WORDS]), 3) == "page_arrays_unequal"
+    assert a.part_problem(_stored_part([2, 2], [WORDS, "other"]), 3) == "duplicate_page_identity"
+    assert a.part_problem(_stored_part([4], [WORDS]), 3) == "page_outside_part"
+    assert a.part_problem(_stored_part([1], [WORDS], last=5), 3) == "part_outside_source"
+
+
+def _batch(**values):
+    batch = a.Batch.__new__(a.Batch)
+    batch.previews, batch.plans, batch.marks = {}, {}, {}
+    for name, value in values.items():
+        setattr(batch, name, value)
+    return batch
+
+
+def test_earlier_preview_output_is_bound_to_the_current_preview():
+    batch = _batch(previews={"h": 100})
+    assert batch._preview_binding("h", "preview", [dict(written_us=150)]) == ""
+    # Output written before the current preview cannot be bound to its pages.
+    assert batch._preview_binding("h", "preview", [dict(written_us=50)]) == "source_unverified"
+    assert batch._preview_binding("x", "preview", [dict(written_us=50)]) == "source_unverified"
+    assert batch._preview_binding("h", "original", [dict(written_us=50)]) == ""
+
+
+def test_retained_ancestry_comes_from_the_stored_plans():
+    origin = dict(engine="tesseract", languages="deu", candidate_id="first", page_id=2, text_digest="d")
+    plan = dict(plan=dict(pages=[dict(page_id=2, retained=[dict(engine="tesseract", languages="eng", retained=origin)])]))
+    batch = _batch(plans={"h": [plan]})
+    assert batch._ancestry("h") == {("tesseract", "eng", 2, "d"): (2, "tesseract", "deu", "first", "d")}

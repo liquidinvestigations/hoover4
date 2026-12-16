@@ -161,27 +161,30 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Detection, then the search attributes of these files",
         track=TRACK_OCR),
     UpdateStep(
-        step_id="ocr", scope=SCOPE_DATASET, version=4,
+        step_id="ocr", scope=SCOPE_DATASET, version=5,
         stages=("ocr_image", "ocr_pdf", "image_pdf", "image_preview", "pdf", "ocr_detection", "ocr_plan"),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="OCR",
-        explanation="{files} files need automatic OCR. Earlier OCR text that contains the detected language is kept "
-                    "without a new OCR request. Other pages get OCR with the installed model of the detected language. "
-                    "Superseded variants are removed after the replacement is complete.",
+        explanation="{files} files need automatic OCR, have more than one OCR version, have another language "
+                    "decision now, or have a searchable PDF to repair. Each document gets one OCR pass: its main "
+                    "language, or the model of its script when no language is clear. Earlier OCR text of that pass "
+                    "is kept without a new OCR request. A page whose searchable PDF is missing or copies letters as "
+                    "black squares gets new OCR. A page that cannot be read again keeps its earlier text. Other "
+                    "versions are removed after the replacement is complete.",
         runs="OCR and searchable PDFs, then signals and indexing of the new text. Entity extraction "
              "and embedding of the new text follow.",
         track=TRACK_OCR, writes_text=True),
     UpdateStep(
-        step_id="pdf_text", scope=SCOPE_DATASET, version=3, stages=("pdf_text_layer",),
+        step_id="pdf_text", scope=SCOPE_DATASET, version=4, stages=("pdf_text_layer",),
         automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),
         title="Searchable PDF text",
         explanation="{files} files have searchable PDFs with an earlier text layer. That layer copied each "
-                    "letter outside the Western European alphabets as a black square. PDFs of languages "
-                    "with only Western European letters are kept. The other PDFs are read, and the parts "
-                    "with black squares are built again. An image PDF uses the stored OCR words. A PDF "
-                    "page gets a new OCR request.",
-        runs="Searchable PDF parts, then OCR text indexing of the rebuilt PDFs",
-        track=TRACK_OCR, writes_text=True),
+                    "letter outside the Western European alphabets as a black square. A PDF whose stored text "
+                    "has only Western European letters is kept. The other PDFs are read, and each part with "
+                    "black squares or without its file is marked for a repair. The PDF stays available until "
+                    "the OCR update replaces it with new OCR.",
+        runs="A check of the searchable PDF parts. The OCR update repairs the marked parts.",
+        track=TRACK_OCR),
     UpdateStep(
         step_id="text_rows", scope=SCOPE_DATASET, version=1, stages=("text_rows",),
         automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),

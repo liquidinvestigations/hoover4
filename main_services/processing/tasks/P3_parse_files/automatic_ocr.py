@@ -102,14 +102,23 @@ def require_engines(jobs, outputs, kind, view):
             raise RemoteOutage(f"Automatic OCR waits for the {engine} service")
 
 
-def detection_rows(client, cd, h, kind):
+def detection_rows(client, cd, h, kind, eligible=None):
+    """The current detection rows of the eligible pages of one source, with `boxes`.
+
+    `eligible` lists the eligible pages. A row of another page is ignored, so a page that
+    is no longer eligible does not fail the coverage check. `None` keeps every row.
+    """
     from tasks.P3_parse_files.ocr_detection import OCR_DETECTION_VERSION
-    return [dict(zip(("page_id", "has_text", "script", "language", "detector_version", "model"), row))
+    rows = [dict(zip(("page_id", "has_text", "script", "language", "detector_version", "model", "boxes"), row))
             for row in client.query(
-                "SELECT page_id, has_text, script, language, detector_version, model FROM ocr_detection FINAL "
+                "SELECT page_id, has_text, script, language, detector_version, model, box_count FROM ocr_detection FINAL "
                 "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND source_kind = {k:String} "
                 "AND detector_version = {v:UInt16} ORDER BY page_id",
                 parameters={"cd": cd, "h": h, "k": kind, "v": OCR_DETECTION_VERSION}).result_rows]
+    if eligible is None:
+        return rows
+    wanted = set(eligible)
+    return [row for row in rows if row["page_id"] in wanted]
 
 
 def expected_outputs(plan, parts):
@@ -138,7 +147,8 @@ def plan_sources(plan):
     from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by
     extractor = ocr_extracted_by if plan["source_kind"] == "image" else pdf_ocr_extracted_by
     return ({extractor(item["engine"], item["languages"]) for page in plan["pages"] for item in page["passes"]}
-            | {extractor(item["engine"], item["languages"]) for page in plan["pages"] for item in page.get("adopted", [])})
+            | {extractor(item["engine"], item["languages"]) for page in plan["pages"]
+               for item in page.get("adopted", []) + page.get("retained", [])})
 
 
 def pinned_plan(client, dataset, h, op_id, claim=None):
@@ -245,11 +255,17 @@ def _execute_file(params, file, total, selection=None):
         plan = pinned_plan(client, cd, h, params.op_id, claim)
         was_pinned = plan is not None
         view = capability_view()
+        render_failed = []
         if plan is None:
             require_observed(view)
             with ocr_phases.phase(params.op_id, h, "detection", parent=total):
-                ocr_detection._detect_file(params, file)
-            rows = detection_rows(client, cd, h, kind)
+                try:
+                    ocr_detection._detect_file(params, file)
+                except ocr_detection.NotDetectable as error:
+                    if kind == "image" or not error.pages:
+                        raise
+                    # D6: a page that does not render keeps its earlier text, or fails the file.
+                    render_failed = sorted(error.pages)
         if kind == "image":
             expected = [1]
             parts = [dict(part_index=1, first_page=1, last_page=1, s3_path="", size_bytes=file.file_size_bytes)]
@@ -261,15 +277,19 @@ def _execute_file(params, file, total, selection=None):
                 raise RuntimeError("Automatic OCR requires prepared PDF source parts")
             revision = source_digest(parts, parts[-1]["last_page"], expected)
         if plan is None:
-            if [row["page_id"] for row in rows] != sorted(expected):
+            rows = detection_rows(client, cd, h, kind, expected)
+            if sorted([row["page_id"] for row in rows] + render_failed) != sorted(expected):
                 raise RuntimeError("Automatic OCR detection does not cover every eligible page")
+            rows = sorted(rows + [render_failed_row(page) for page in render_failed], key=lambda row: row["page_id"])
             plan = make_plan(cd, h, revision, kind, rows, installed_models(view), PDF_SEGMENTATION_VERSION,
                              diagnostics=dict(availability=availability(view), origin=plan_origin(params, selection),
-                                              first_owner_op=params.op_id, selected_at=_utc_now()))
+                                              first_owner_op=params.op_id, selected_at=_utc_now(),
+                                              **selection_reason(selection)))
             from tasks.P3_parse_files.ocr_reconciliation import bounded_ranges, reconcile_plan
             # Earlier output is classified before any recognition request, so a capability
             # failure blocks only the pages without an accepted earlier result.
-            plan = reconcile_plan(client, params, file, kind, plan, [(1, 1)] if kind == "image" else bounded_ranges(parts))
+            plan = reconcile_plan(client, params, file, kind, plan, [(1, 1)] if kind == "image" else bounded_ranges(parts),
+                                  render_failed=tuple(render_failed))
             blocked = [page for page in plan["pages"] if page["status"] in ("incomplete", "unsupported", "failed")]
             if blocked:
                 write_plan(client, plan, blocked[0]["status"], blocked[0]["reason"])
@@ -300,7 +320,7 @@ def _execute_file(params, file, total, selection=None):
                 manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"], **claim_field(claim))).encode()))
         if require_current_claim(client, plan) > plan["claim_version"]:
             return completion(plan)
-        outputs = read_outputs(client, plan)
+        outputs = reusable_outputs(client, params.collectionname, plan, read_outputs(client, plan))
         jobs = expected_outputs(plan, parts)
         from tasks.P3_parse_files.ocr_reconciliation import adoption_jobs
         adoptions = adoption_jobs(plan, parts, jobs)
@@ -338,6 +358,50 @@ def _execute_file(params, file, total, selection=None):
             raise RuntimeError("Automatic OCR staged output does not cover the pinned plan")
         publish(client, params, file, plan, outputs)
     return completion(plan)
+
+
+def render_failed_row(page: int) -> dict:
+    """The plan row of a page that did not render. It has no text, so it gets no pass and does not vote."""
+    from tasks.ocr_recovery import RENDER_FAILED
+    from tasks.P3_parse_files.ocr_detection import OCR_DETECTION_VERSION
+    return dict(page_id=page, has_text=0, script="", language="und", detector_version=OCR_DETECTION_VERSION,
+                model=RENDER_FAILED, boxes=0)
+
+
+def reusable_outputs(client, collectionname: str, plan: dict, outputs: dict) -> dict:
+    """The staged outputs that a retry can reuse.
+
+    An output whose object is absent, or whose object has an open repair mark, is staged
+    again, even when its text matches.
+    """
+    from database.s3 import collection_bucket, get_s3_client
+    from tasks.ocr_repair_marks import open_marks
+    keys = {output["blob_key"] for output in outputs.values() if output.get("blob_key")}
+    if not keys:
+        return outputs
+    marked = {mark["blob_key"] for mark in open_marks(client, plan["dataset"], [plan["file_hash"]])}
+    bucket, objects, absent = collection_bucket(collectionname), get_s3_client(), set()
+    for key in sorted(keys):
+        if key in marked:
+            absent.add(key)
+            continue
+        try:
+            objects.stat_object(bucket, key)
+        except Exception as exc:  # noqa: BLE001 -- only an absent object is staged again
+            if getattr(exc, "code", "") not in ("NoSuchKey", "NoSuchBucket"):
+                raise
+            absent.add(key)
+    return {identity: output for identity, output in outputs.items() if output.get("blob_key") not in absent}
+
+
+def selection_reason(selection: dict | None) -> dict:
+    """The `selection_reason` of a scoped run: the reasons of the selection row, joined by commas.
+
+    A run without selection reasons gives none, and reconciliation reads the reason from
+    the earlier plan rows (`selection_diagnostics`).
+    """
+    reasons = (selection or {}).get("reasons") or []
+    return dict(selection_reason=",".join(sorted(reasons))) if reasons else {}
 
 
 def claim_field(claim):
@@ -505,6 +569,7 @@ def publish(client, params, file, plan, outputs):
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
     from tasks import ocr_phases
     with ocr_phases.phase(params.op_id, file.item_hash, "stage_publication") as record:
+        verify_coverage(plan, outputs)
         verify_artifacts(params.collectionname, outputs.values())
         record.extra["artifact_checks"] = sum(1 for item in outputs.values() if item.get("blob_key"))
         languages = {source: source_language(pages) for source, pages in publication_sources(plan, outputs).items()}
@@ -576,9 +641,19 @@ def publication_rows(client, dataset, file_hash, source_kind, sources):
 
 
 def _publish_serialized(client, params, file, plan, outputs, source_languages):
-    """Publish complete text and PDF manifests before retiring obsolete normal variants."""
+    """Publish complete text and PDF manifests before retiring obsolete normal variants.
+
+    The write order: the current text, each part, the result row, the dependent deletes,
+    the published receipt. Then `verify_live_publication` checks the live part and result
+    rows against the plan, and only then `retire_superseded` removes the other labels and the
+    surplus parts, and `resolve_marks` resolves the repair marks of the file. A retry of the
+    same claimed plan writes the same staged output, so an interrupted publication reaches
+    the same end state. A retry that finds the text current writes the part rows again when
+    they differ from the plan.
+    """
+    from database.s3 import collection_bucket
+    from tasks.ocr_repair_marks import resolve_marks
     from tasks.P3_parse_files.parse_common import insert_text_sources
-    from tasks.P3_parse_files.pdf_parts import store_part, write_row
     from tasks.P3_parse_files.insert_batch import current_batch
     from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by
     if require_current_claim(client, plan) > plan["claim_version"]:
@@ -591,6 +666,7 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
         extractor = ocr_extracted_by if plan["source_kind"] == "image" else pdf_ocr_extracted_by
         sources[extractor(engine, languages)] = sorted((int(page), text) for value in values for page, text in value["pages"])
     sources = publication_rows(client, params.collection_dataset, file.item_hash, plan["source_kind"], sources)
+    layout = part_layout(plan["source_kind"], groups)
     states = client.query("SELECT state, has_ocr_output FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
         "AND hash = {h:String} AND plan_digest = {p:String}",
         parameters={"cd": params.collection_dataset, "h": file.item_hash, "p": plan["plan_digest"]}).result_rows
@@ -600,9 +676,15 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
         except RuntimeError:
             pass
         else:
+            try:
+                verify_live_publication(client, params, file.item_hash, plan["source_kind"], groups)
+            except RuntimeError:
+                # The text is current. The part rows, for example of a repaired part, are written again.
+                write_parts(client, params, file, plan, groups)
+                verify_live_publication(client, params, file.item_hash, plan["source_kind"], groups)
             record_published_claim(client, plan)
-            pdf_pairs = {(item["engine"], item["languages"]) for item in outputs.values() if item.get("blob_key")}
-            retire_superseded(client, params, file.item_hash, set(sources), pdf_pairs)
+            retire_superseded(client, params, file.item_hash, set(sources), layout)
+            resolve_marks(client, params.collection_dataset, file.item_hash, bucket=collection_bucket(params.collectionname))
             supersede_prior_plans(client, plan)
             write_plan(client, plan, states[0][0], presence=int(states[0][1]))
             return
@@ -614,21 +696,7 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
             raise batch.errors[batch.index]
         batch.finish_file(batch.index)
     verify_text_publication(client, params, file.item_hash, sources)
-    for (engine, languages), values in groups.items():
-        with_engine = dataclasses.replace(params, engine=engine)
-        rows = artifact_rows(plan["source_kind"], values)
-        if not rows:
-            continue
-        for value, part, pages in rows:
-            part_file = dataclasses.replace(file, source_kind=plan["source_kind"],
-                part_index=part["part_index"], first_page=part["first_page"], last_page=part["last_page"])
-            store_part(client, with_engine, part_file, languages, key=value.get("blob_key", ""),
-                       size=value.get("size_bytes", 0), pages=pages, borrowed=value.get("borrowed", False))
-        write_row(client, "pdf_ocr_results", dict(collection_dataset=params.collection_dataset,
-            pdf_hash=file.item_hash, engine=engine, languages=languages, source_kind=plan["source_kind"],
-            form="overlay", blob_key=rows[0][0].get("blob_key", "") if len(rows) == 1 else "", blob_hash="",
-            page_count=max(part["last_page"] for _, part, _ in rows), size_bytes=sum(value.get("size_bytes", 0) for value, _, _ in rows),
-            run_time_ms=0, part_count=len(rows), text_complete=1))
+    write_parts(client, params, file, plan, groups)
     from tasks.P_admin.ocr_languages import EXTRACTED_BY_TABLES
     for table in EXTRACTED_BY_TABLES:
         if table != "text_content":
@@ -639,9 +707,161 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
     presence = int(any(bool(list(stored_page_bodies(pages, min_chars=2))) for pages in sources.values()))
     record_published_claim(client, plan)
     write_plan(client, plan, "published", presence=presence)
-    pdf_pairs = {(item["engine"], item["languages"]) for item in outputs.values() if item.get("blob_key")}
-    retire_superseded(client, params, file.item_hash, set(sources), pdf_pairs)
+    verify_live_publication(client, params, file.item_hash, plan["source_kind"], groups)
+    retire_superseded(client, params, file.item_hash, set(sources), layout)
+    resolve_marks(client, params.collection_dataset, file.item_hash, bucket=collection_bucket(params.collectionname))
     supersede_prior_plans(client, plan)
+
+
+def write_parts(client, params, file, plan, groups):
+    """Write the part rows and the result row of each published pass with a searchable PDF."""
+    from tasks.P3_parse_files.pdf_parts import store_part, write_row
+    for (engine, languages), values in groups.items():
+        with_engine = dataclasses.replace(params, engine=engine)
+        rows = artifact_rows(plan["source_kind"], values)
+        if not rows:
+            continue
+        waivers = part_waivers(plan["source_kind"], values)
+        for value, part, pages in rows:
+            part_file = dataclasses.replace(file, source_kind=plan["source_kind"],
+                part_index=part["part_index"], first_page=part["first_page"], last_page=part["last_page"])
+            store_part(client, with_engine, part_file, languages, key=value.get("blob_key", ""),
+                       size=value.get("size_bytes", 0), pages=pages, borrowed=value.get("borrowed", False),
+                       waived=waivers.get(int(part["part_index"]), []))
+        write_row(client, "pdf_ocr_results", result_row(params.collection_dataset, file.item_hash,
+                                                        plan["source_kind"], engine, languages, rows))
+
+
+def result_row(cd, h, source_kind, engine, languages, rows):
+    """The `pdf_ocr_results` row of one published pass and its `artifact_rows`."""
+    return dict(collection_dataset=cd, pdf_hash=h, engine=engine, languages=languages, source_kind=source_kind,
+                form="overlay", blob_key=rows[0][0].get("blob_key", "") if len(rows) == 1 else "", blob_hash="",
+                page_count=max(part["last_page"] for _, part, _ in rows),
+                size_bytes=sum(value.get("size_bytes", 0) for value, _, _ in rows),
+                run_time_ms=0, part_count=len(rows), text_complete=1)
+
+
+def part_layout(source_kind, groups):
+    """The `(segmentation, part_index)` keys of each published pass with a searchable PDF."""
+    from tasks.text_sources import PDF_SEGMENTATION_VERSION
+    layout = {}
+    for pair, values in groups.items():
+        rows = artifact_rows(source_kind, values)
+        if rows:
+            layout[pair] = {(PDF_SEGMENTATION_VERSION, int(part["part_index"])) for _, part, _ in rows}
+    return layout
+
+
+def live_part_rows(client, cd, h, source_kind, engine, languages):
+    """The live `pdf_ocr_parts` rows of one pass, by `(segmentation, part_index)`."""
+    return {(int(row[0]), int(row[1])): dict(first_page=int(row[2]), last_page=int(row[3]), blob_key=row[4],
+                                               size_bytes=int(row[5]), page_numbers=[int(page) for page in row[6]],
+                                               text_layer=int(row[7]), waived_pages=[int(page) for page in row[8]])
+            for row in client.query(
+                "SELECT segmentation, part_index, first_page, last_page, blob_key, size_bytes, page_numbers, text_layer, "
+                "waived_pages "
+                "FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} AND hash = {h:String} "
+                "AND source_kind = {k:String} AND engine = {e:String} AND languages = {l:String} AND is_deleted = 0",
+                parameters={"cd": cd, "h": h, "k": source_kind, "e": engine, "l": languages}).result_rows}
+
+
+def live_result_rows(client, cd, h, engine, languages):
+    """The live `pdf_ocr_results` rows of one pass."""
+    names = ("source_kind", "blob_key", "page_count", "size_bytes", "part_count", "text_complete")
+    return [dict(zip(names, row)) for row in client.query(
+        "SELECT source_kind, blob_key, page_count, size_bytes, part_count, text_complete FROM pdf_ocr_results FINAL "
+        "WHERE collection_dataset = {cd:String} AND pdf_hash = {h:String} AND engine = {e:String} "
+        "AND languages = {l:String} AND is_deleted = 0",
+        parameters={"cd": cd, "h": h, "e": engine, "l": languages}).result_rows]
+
+
+def verify_live_publication(client, params, h, source_kind, groups):
+    """Require the exact live part and result rows of each published pass. Raise `RuntimeError` otherwise.
+
+    Each part of the plan must have a live row with its range, object key, size, page set,
+    waived pages and the current text layer version. A live part with another segmentation or part index is
+    surplus. `retire_superseded` removes it after this check.
+    """
+    from tasks.text_sources import PDF_SEGMENTATION_VERSION, PDF_TEXT_LAYER_VERSION
+    cd = params.collection_dataset
+    for (engine, languages), values in sorted(groups.items()):
+        rows = artifact_rows(source_kind, values)
+        if not rows:
+            continue
+        live = live_part_rows(client, cd, h, source_kind, engine, languages)
+        waivers = part_waivers(source_kind, values)
+        for value, part, pages in rows:
+            expected = dict(first_page=int(part["first_page"]), last_page=int(part["last_page"]),
+                            blob_key=value.get("blob_key", ""), size_bytes=int(value.get("size_bytes", 0)),
+                            page_numbers=[int(page) for page, _ in pages], text_layer=PDF_TEXT_LAYER_VERSION,
+                            waived_pages=sorted(waivers.get(int(part["part_index"]), [])))
+            found = live.get((PDF_SEGMENTATION_VERSION, int(part["part_index"])))
+            if found != expected:
+                raise RuntimeError(f"Automatic OCR part {part['part_index']} of {engine} {languages} differs from "
+                                   f"the plan: expected {_part_summary(expected)}, found {_part_summary(found)}")
+        wanted = result_row(cd, h, source_kind, engine, languages, rows)
+        results = live_result_rows(client, cd, h, engine, languages)
+        keys = ("source_kind", "blob_key", "page_count", "size_bytes", "part_count", "text_complete")
+        if [{key: row[key] for key in keys} for row in results] != [{key: wanted[key] for key in keys}]:
+            raise RuntimeError(f"Automatic OCR result row of {engine} {languages} differs from the plan")
+
+
+def _part_summary(part):
+    if part is None:
+        return "no live row"
+    return (f"pages {part['first_page']}-{part['last_page']}, key {part['blob_key']}, size {part['size_bytes']}, "
+            f"{len(part['page_numbers'])} OCR pages, {len(part['waived_pages'])} waived, layer {part['text_layer']}")
+
+
+def verify_coverage(plan, outputs):
+    """Require exactly one staged result for each required page of each pass. Raise `RuntimeError` otherwise.
+
+    For each `(engine, languages)` of the plan: recognition outputs hold the pages of its
+    `passes`, adoption outputs hold the pages of its `adopted` and `retained` entries, and a
+    PDF with searchable output has one artifact for each source part. The error names the
+    missing, extra and duplicate pages.
+    """
+    from collections import Counter
+    expected = {}
+    for page in plan["pages"]:
+        for name, entries in (("recognized", page.get("passes", [])), ("adopted", page.get("adopted", [])),
+                              ("adopted", page.get("retained", []))):
+            for item in entries:
+                expected.setdefault((item["engine"], item["languages"]), dict(recognized=[], adopted=[]))[name].append(
+                    int(page["page_id"]))
+    found = {}
+    for output in outputs.values():
+        name = "adopted" if "adopted" in output else "recognized"
+        found.setdefault((output["engine"], output["languages"]), dict(recognized=[], adopted=[]))[name].extend(
+            int(page) for page, _ in output["pages"])
+    problems = []
+    for pair in sorted(set(expected) | set(found)):
+        for name in ("recognized", "adopted"):
+            wanted = Counter((expected.get(pair) or {}).get(name, []))
+            actual = Counter((found.get(pair) or {}).get(name, []))
+            missing = sorted(set(wanted) - set(actual))
+            extra = sorted(set(actual) - set(wanted))
+            repeated = sorted(page for page, count in (wanted + actual).items()
+                              if wanted.get(page, 0) > 1 or actual.get(page, 0) > 1)
+            if missing or extra or repeated:
+                problems.append(f"{pair[0]} {pair[1]} {name}: missing pages {missing}, extra pages {extra}, "
+                                f"duplicate pages {repeated}")
+    if plan["source_kind"] != "image":
+        parts = sorted(int(part["part_index"]) for part in plan.get("source_parts") or [])
+        groups = {}
+        for output in outputs.values():
+            groups.setdefault((output["engine"], output["languages"]), []).append(output)
+        for pair, values in sorted(groups.items()):
+            layers = sorted(int(part["part_index"]) for value, part, _ in artifact_rows(plan["source_kind"], values)
+                            if value.get("blob_key"))
+            if layers and layers != parts:
+                problems.append(f"{pair[0]} {pair[1]} searchable parts {layers}, expected {parts}")
+    retained = {int(page["page_id"]) for page in plan["pages"] if page.get("retained")}
+    waived = sorted({int(page) for output in outputs.values() for page in output.get("waived", [])} - retained)
+    if waived:
+        problems.append(f"waived pages {waived} hold no retained text")
+    if problems:
+        raise RuntimeError("Automatic OCR coverage differs from the plan: " + "; ".join(problems))
 
 
 def artifact_rows(source_kind, values):
@@ -652,7 +872,8 @@ def artifact_rows(source_kind, values):
     both outputs. An image without a searchable PDF has no row.
     """
     if source_kind == "image":
-        value = next((item for item in values if item.get("blob_key")), None)
+        value = (next((item for item in values if item.get("assembled") and item.get("blob_key")), None)
+                 or next((item for item in values if item.get("blob_key")), None))
         if value is None:
             return []
         pages = sorted((int(page), text) for item in values for page, text in item["pages"])
@@ -667,6 +888,19 @@ def artifact_rows(source_kind, values):
         pages = sorted((int(page), text) for item in members for page, text in item["pages"])
         rows.append((final, final["part"], pages))
     return rows
+
+
+def part_waivers(source_kind, values) -> dict:
+    """The waived pages of each part of one `(engine, languages)` pair, by part index.
+
+    A waived page holds retained text and keeps the source page of the part (D6 rule 6).
+    """
+    waivers = {}
+    for value in values:
+        if value.get("waived"):
+            index = 1 if source_kind == "image" else int(value["part"]["part_index"])
+            waivers.setdefault(index, set()).update(int(page) for page in value["waived"])
+    return {index: sorted(pages) for index, pages in waivers.items()}
 
 
 def supersede_prior_plans(client, plan):
@@ -705,8 +939,15 @@ def verify_text_publication(client, params, h, sources):
             raise RuntimeError("Automatic OCR has incomplete durable replacement text")
 
 
-def retire_superseded(client, params, h, keep_sources, keep_pairs):
-    """Remove obsolete normal output after replacement publication. Keep diagnostic rows."""
+def retire_superseded(client, params, h, keep_sources, keep_parts):
+    """Remove obsolete normal output after replacement publication. Keep diagnostic rows.
+
+    `keep_sources` are the published text labels. `keep_parts` maps each published
+    `(engine, languages)` with a searchable PDF to its `(segmentation, part_index)` keys.
+    Every other OCR label is deleted. A result and its parts of another pair get tombstones,
+    and so do the live parts of a kept pair with another segmentation or part index. No
+    object is deleted.
+    """
     from tasks.P_admin.ocr_languages import EXTRACTED_BY_TABLES
     values = {"cd": params.collection_dataset, "h": h, "keep": sorted(keep_sources)}
     # Raw OCR payloads and automatic plan/output records retain diagnostic provenance.
@@ -717,13 +958,26 @@ def retire_superseded(client, params, h, keep_sources, keep_pairs):
     pairs = client.query("SELECT engine, languages FROM pdf_ocr_results FINAL "
         "WHERE collection_dataset = {cd:String} AND pdf_hash = {h:String} AND is_deleted = 0", parameters=values).result_rows
     for engine, languages in pairs:
-        if (engine, languages) not in keep_pairs:
+        if (engine, languages) not in keep_parts:
             client.command("INSERT INTO pdf_ocr_parts SELECT * REPLACE (1 AS is_deleted, now64(6) AS updated_at) "
                 "FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} AND hash = {h:String} "
                 "AND engine = {e:String} AND languages = {l:String}", parameters=values | {"e": engine, "l": languages})
             client.command("INSERT INTO pdf_ocr_results SELECT * REPLACE (1 AS is_deleted, now64(6) AS updated_at) "
                 "FROM pdf_ocr_results FINAL WHERE collection_dataset = {cd:String} AND pdf_hash = {h:String} "
                 "AND engine = {e:String} AND languages = {l:String}", parameters=values | {"e": engine, "l": languages})
+    for (engine, languages), keys in sorted(keep_parts.items()):
+        surplus = client.query("SELECT segmentation, part_index FROM pdf_ocr_parts FINAL "
+            "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND engine = {e:String} "
+            "AND languages = {l:String} AND is_deleted = 0",
+            parameters=values | {"e": engine, "l": languages}).result_rows
+        surplus = [(int(segmentation), int(index)) for segmentation, index in surplus
+                   if (int(segmentation), int(index)) not in keys]
+        if surplus:
+            client.command("INSERT INTO pdf_ocr_parts SELECT * REPLACE (1 AS is_deleted, now64(6) AS updated_at) "
+                "FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} AND hash = {h:String} "
+                "AND engine = {e:String} AND languages = {l:String} "
+                "AND (segmentation, part_index) IN {surplus:Array(Tuple(UInt16, UInt16))}",
+                parameters=values | {"e": engine, "l": languages, "surplus": surplus})
 
 
 @activity.defn

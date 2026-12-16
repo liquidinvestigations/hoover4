@@ -3,7 +3,9 @@
 `fixtures/update_histories.json.gz` holds the histories of `generate_update_histories.py`.
 The `legacy-` histories come from the code before the update tracks: one coordinator run
 and one operation with OCR, NER and vector steps. The `tracks-` histories come from the
-current code: one coordinator run and one operation of each GPU or OCR track. A deployment
+code with tracks: one coordinator run and one operation of each GPU or OCR track. The
+`selection-` histories hold an `ocr` step whose snapshot names a selection generation. The
+`repair-` histories hold a `pdf_text` step that only marks parts. A deployment
 replays the legacy histories of running workflows on the current code, so each one must
 give the recorded commands.
 """
@@ -108,6 +110,37 @@ def test_the_tracks_histories_hold_the_new_commands():
     assert ocr and not any("ExtractEntitiesForPlan" in _text(e) or "ChunkEmbedForPlan" in _text(e) for e in ocr)
     assert any("update_windows" in _text(e) for e in tracks.values() if e["workflow_type"] == "RunProcessingUpdate")
 
+
+
+def test_a_selection_snapshot_starts_a_scoped_ocr_run():
+    """An `ocr` snapshot with a generation starts `RerunOcr` with the `base` selection of that generation."""
+    selection = {k: e for k, e in HISTORIES.items() if k.startswith("selection-")}
+    runs = [e for e in selection.values() if e["workflow_type"] == "RunProcessingUpdate"]
+    assert runs and all("ocr-selection-generation-v1" in _patches(e) for e in runs)
+    ocr = [e for e in selection.values() if e["workflow_type"] == "RerunOcr"]
+    assert ocr and all("automatic-ocr-scoped-v1" in _patches(e) for e in ocr)
+    assert all(_input(e)["selection"] == {"generation_id": "g-1", "mode": "base", "origin_mode": ""} for e in ocr)
+    # The `repair-` histories come from later code, which holds the marker too.
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("selection-", "repair-"))]:
+        assert "ocr-selection-generation-v1" not in _patches(entry)
+
+
+def test_a_repair_history_starts_no_ocr_run_for_pdf_text():
+    repair = {k: e for k, e in HISTORIES.items() if k.startswith("repair-")}
+    runs = [e for e in repair.values() if e["workflow_type"] == "RunProcessingUpdate"]
+    assert runs and all("pdf-text-repair-marks-v1" in _patches(e) for e in runs)
+    # The fake scan reports an earlier tombstone. Behind the patch the step starts no `RerunOcr`.
+    assert all("scan_pdf_text_layers" in _text(e) and "update-pdf-text-" not in _text(e) for e in runs)
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("repair-")]:
+        assert "pdf-text-repair-marks-v1" not in _patches(entry)
+
+
+def _input(entry: dict) -> dict:
+    """The decoded first input of the workflow of a history."""
+    import base64
+
+    attributes = entry["history"]["events"][0]["workflowExecutionStartedEventAttributes"]
+    return json.loads(base64.b64decode(attributes["input"]["payloads"][0]["data"]))
 
 
 def _signals(entry: dict) -> list:

@@ -119,19 +119,29 @@ Detection examines every eligible page in batches of 32.
 Renderer and service failures remain retryable errors.
 Successful negative detection, unknown script, and unsupported coverage have separate states.
 
-[The planner](../automatic_ocr.py) selects installed Tesseract models first.
-It uses supported EasyOCR script groups when Tesseract cannot cover the detected script.
-Unknown language uses installed script coverage and records its reason.
-Unknown script remains incomplete.
+[The planner](../automatic_ocr.py) gives every page with text of one PDF the same pass, from a vote of its pages (`document_decision`).
+The votes are the detection rows of the eligible pages with text, a resolved script and at least one box. The box count is the weight.
+The script with the largest box sum wins. A tie goes to the script of the lowest page.
+Among the pages of that script, a language votes only when it maps to that script. Another language counts as `und`.
+The first language wins when its share of the voting boxes is at least `VOTE_MIN_SHARE` (0.6) and Tesseract has its model.
+Every other document with a resolved script gets the script model, for example `Latin`. No document gets a pass of two languages.
+A document without a vote gets the script of `document_script`, which is `Latin` when no page has a script.
+An image keeps the decision of its one page.
+The planner selects installed Tesseract models first.
+It uses supported EasyOCR script groups when Tesseract cannot cover the winning script.
 Manual dataset and collection language settings do not control new work.
 
 [Automatic execution](automatic_ocr.py) stores complete page decisions in `automatic_ocr_plans`.
+A plan of policy 3 stores the vote as `document_decision`, with its inputs, its result, its pass and `decision_identity`.
+The `detector_digest` of a page holds six detection fields without the box count, so the digest of an earlier plan stays comparable.
+Execution reads the detection rows of the current eligible pages only. A row of a page that is no longer eligible is ignored.
 The plan identity includes source, detector, policy, stage, and capability identities.
 The capability identity holds the model list of each engine only.
 The list comes from the engine's `/health` answer.
 While the engine does not answer, the list comes from the newest stored observation of the same service.
 So an engine outage does not change the plan digest or the `ocr` step target.
 The plan field `diagnostics` stays outside the digest. It holds the engine availability, `origin`, `first_owner_op`, `selected_at`, and the newest earlier plan row with `previous_plan_digest`, `previous_state` and `selection_reason`.
+In a scoped run, `selection_reason` holds the reasons of the selection row, joined by commas.
 The claim stores the `diagnostics` of the new selection, also when a candidate of the same digest is stored.
 A configured engine without a stored observation that does not answer is `unknown`.
 Then no new plan is made.
@@ -160,28 +170,60 @@ Image PDFs use stored OCR words and require at least five qualifying words.
 
 [Reconciliation](ocr_reconciliation.py) runs after the planner and before the plan is claimed.
 It reads the stored OCR output of the file with the reader of `assess-ocr-recovery` and calls [the classifier](../ocr_recovery.py).
-A page keeps earlier text when the stored language set contains the detected language.
-The text is published under the detected-language identity, for example `eng+deu` with German as `tesseract` `deu`.
+The classifier computes the decision of the file once. Its passes are the required passes of every page with text.
+A page keeps earlier text only when the engine and the sorted language set of the result equal a required pass.
+Adoption never relabels a result. A legacy `eng+deu` result, or a `deu` result for a required `eng` pass, is replaced with new OCR.
 The plan records the original engine and language set, the reason, and the candidate content digest.
-A page with unknown language keeps earlier output under its original identity.
-Each engine keeps its own compatible result.
+Each required pass is decided alone. An adopted pass leaves the other required passes of the page in `passes`.
 Successful detection without text replaces earlier OCR text with an empty result.
 Output that an earlier automatic publication retired is reported and not restored.
-Only the pages without a compatible earlier result request OCR.
+Only the pages without an equal earlier result request OCR.
 
 Adopted text is staged in `automatic_ocr_output` with its own request identity.
 An image PDF is built again from stored word boxes.
 A PDF part is assembled with qpdf from stored OCR pages and source pages, so native text and pages without OCR stay.
 When a pass also has new OCR in the same part, the part is assembled from the new artifact and the stored pages.
-A stored part that covers the whole part with the same identity is referenced without a copy.
+A stored part that covers the whole part with the same identity and the same OCR pages is referenced without a copy.
+A stored part whose OCR pages differ, for example after a page is no longer eligible, is assembled again.
+The artifact of a part of an automatic output is the assembled output, else the recognition output, as in publication.
 Automatic publication deletes no object, so a referenced object stays.
 
-A file fails without a change when a compatible page text or artifact cannot be recovered.
-Missing or failed detection fails the file and keeps earlier output.
+An accepted page whose searchable page is missing, truncated, of another owner, marked for a repair, waived, or a text layer 1 page with a character outside Windows-1252 gets new OCR for that pass (D1).
+The plan diagnostics list such a candidate in `defective` with its reason.
+
+### Earlier text of a page that cannot be read again
+
+A page whose current detection is undecodable (`model = undecodable`), or that does not render for detection, keeps usable earlier text of the same source revision, source kind and physical page (D6).
+Detection stores the rows of the pages that render and raises `NotDetectable` with the other pages, and execution plans those pages without text.
+The classifier chooses an exact match of the required pass first, then a candidate whose label is published now, then the candidate rank and identity.
+A document with a voted pass publishes the text in its base pass. A document without votes keeps the identity of the earlier text.
+The plan page holds the entry in `retained`, with the original engine, languages, candidate, page and text digest. A later adoption keeps that origin.
+Retained text is not a recognition result, so a later page with current detection never adopts retained text of another identity.
+A valid searchable page of the earlier text is kept. Without one, the part keeps the source page and `pdf_ocr_parts.waived_pages` lists the page. An image keeps no searchable PDF.
+When the source or the page identity of the earlier text cannot be verified (`retained_text_unverified`), or an unrendered page has no earlier text (`render_failed`), the file fails with `OcrRecoveryUnresolved` and keeps its earlier output.
+`UNRESOLVED_REASONS` lists every reason that raises it.
+A stored part whose page arrays are unequal, repeat a page, or leave the part range or the source is rejected with that reason.
+Preview output written before the current preview is not bound to it (`source_unverified`), and a part of a plan with another source revision is `source_changed`.
+
+### Repair of searchable parts
+
+Open repair marks ([ocr_repair_marks.py](../ocr_repair_marks.py)) name the exact publications of parts that need new OCR.
+The assessment reader gives each artifact of a marked object its reason, so recovery does not adopt it.
+A plan of a file with open marks holds `repair`: the marks and the epoch of the failed publication. A retry of one repair keeps the plan identity, and a later failure of the same part gets a new one.
+Before a retry reuses staged output, execution checks each staged object. An absent or marked object is staged again.
+After the live parts are verified and the other labels retired, publication sets `repaired` on a mark whose part has a new live row with the current layer, and `retired` on a mark whose part has no live row.
+A retry that finds the text current writes the part rows again when they differ from the plan.
+Missing or failed detection of a page that renders fails the file and keeps earlier output.
 Earlier automatic output becomes stale after a source revision change or an output stage version change.
 Earlier output outside automatic plans becomes stale when an OCR or image PDF stage version changes.
 The plan digest excludes diagnostic lists, so the same decisions give the same plan identity.
 
+Before publication, `verify_coverage` checks that each required page of each pass has exactly one staged result, and that a searchable pass has one artifact for each source part.
+The error names the missing, extra and duplicate pages.
+Publication writes the current text, each part, the result row, the dependent deletes and the published receipt, in this order.
+Then `verify_live_publication` compares the live part and result rows of each pass with the plan: keys, sizes, ranges, OCR pages, waived pages and the text layer version.
+Only then `retire_superseded` deletes the rows of the other OCR labels and gives a tombstone to the surplus parts of a kept pass, with another segmentation or part index. It deletes no object.
+A publication that ends between these writes leaves new text with old parts under one label. A retry of the same claimed plan writes the same staged output and reaches the same end state.
 Publication verifies stored text and artifact sizes before it removes superseded normal variants.
 Diagnostic plans and request payloads remain stored.
 Entity extraction, signal extraction, embedding, and indexing run before the plan becomes applied.

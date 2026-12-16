@@ -4,11 +4,16 @@ It starts a local Temporal test server, so it never touches the queues of a stac
 activities answer by activity name, and a dynamic workflow answers each child that the
 update workflows start by name (`Operation`, `ExtractEntitiesForPlan`, `IndexDatasetPlan`).
 
-Two sets exist, and each one needs the code of its own revision:
+Three sets exist, and each one needs the code of its own revision:
 
 - ``legacy``: the update workflows before the tracks. Run the script from a checkout of that
   revision, with ``--set legacy``.
-- ``tracks``: the current code, with ``--set tracks``.
+- ``tracks``: the update workflows with tracks and an `ocr` snapshot without a selection
+  generation, with ``--set tracks``.
+- ``selection``: an `ocr` step whose snapshot names a selection generation. The step starts a
+  scoped `RerunOcr`. Use the current code, with ``--set selection``.
+- ``repair``: an `ocr` and `pdf_text` operation whose `pdf_text` scan reports earlier
+  tombstones and starts no `RerunOcr`. Use the current code, with ``--set repair``.
 
     python tests/replay/generate_update_histories.py --set tracks --out fixtures/update_histories.json.gz
 
@@ -46,6 +51,8 @@ QUEUES = ("processing-common-queue", "operations-queue", "processing-nlp-queue",
           "processing-indexing-queue", "processing-ocr-queue", "processing-clamav-queue",
           "processing-embed-queue")
 CALLS: Counter = Counter()
+#: The set that the generator writes. The fake snapshot reads it.
+SET = {"name": ""}
 
 
 def _first(name: str, workflow_id: str) -> bool:
@@ -81,8 +88,9 @@ def fake_activity(args: Sequence[RawValue]):
     if name == "operation_start_params":
         return {}
     if name == "snapshot_processing_update":
-        return {"steps": [{"step_id": s, "fingerprint": "F-" + s, "detail": "{}", "pending": 1}
-                          for s in arg["steps"]]}
+        detail = json.dumps({"generation_id": "g-1"}) if SET["name"] in ("selection", "repair") else "{}"
+        return {"steps": [{"step_id": s, "fingerprint": "F-" + s, "detail": detail if s == "ocr" else "{}",
+                           "pending": 1} for s in arg["steps"]]}
     if name == "update_windows":
         return {"ocr": 3, "ner": 5, "embed": 7}
     if name == "settle_update_step":
@@ -94,8 +102,10 @@ def fake_activity(args: Sequence[RawValue]):
     if name == "count_new_blobs":
         return 0
     if name == "list_automatic_ocr_files":
-        return [{"item_hash": h} for h in ("a1", "a2", "a3", "a4")] if first else []
+        return [{"item_hash": h, "kind": "original"} for h in ("a1", "a2", "a3", "a4")] if first else []
     if name == "run_automatic_ocr_files":
+        if arg.get("contract") == 2:
+            return {h: {"original": {"outcome": "published", "digest": "plan-" + h, "epoch": 1}} for h in arg["hashes"]}
         return {h: "plan-" + h for h in arg["hashes"]}
     if name == "list_entity_update_hashes":
         return ["e1", "e2"] if first else []
@@ -104,7 +114,7 @@ def fake_activity(args: Sequence[RawValue]):
     if name == "verify_update_vector_plan":
         return 1
     if name == "scan_pdf_text_layers":
-        return {"unbuilt_parts": 0}
+        return {"unbuilt_parts": 1 if SET["name"] == "repair" else 0}
     if name in ("refresh_update_checks",):
         return 0
     return None
@@ -153,6 +163,7 @@ async def children_of(client, history) -> list:
 
 
 async def generate(set_name: str) -> dict:
+    SET["name"] = set_name
     out = {}
     real = {w.__name__ for w in workflows_of(set_name)}
     async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -182,18 +193,21 @@ async def generate(set_name: str) -> dict:
             # run ignores the request, as an older worker that takes the signal does.
             from tasks.P_admin.updates.workflows import ProcessingUpdates
 
-            handle = await client.start_workflow(ProcessingUpdates.run, id=f"coordinator-{uuid.uuid4().hex[:6]}",
-                                                 task_queue="processing-common-queue")
-            await env.sleep(timedelta(minutes=5))
-            await handle.signal("request_check", {"upgrade": True})
-            await env.sleep(timedelta(minutes=3))
-            await handle.terminate("the generator records the passes")
-            await record("coordinator", handle.id, handle.result_run_id)
+            if set_name not in ("selection", "repair"):
+                handle = await client.start_workflow(ProcessingUpdates.run, id=f"coordinator-{uuid.uuid4().hex[:6]}",
+                                                     task_queue="processing-common-queue")
+                await env.sleep(timedelta(minutes=5))
+                await handle.signal("request_check", {"upgrade": True})
+                await env.sleep(timedelta(minutes=3))
+                await handle.terminate("the generator records the passes")
+                await record("coordinator", handle.id, handle.result_run_id)
 
             from tasks.P_admin.updates.workflows import RunProcessingUpdate
 
             scenarios = ([("update-ocr", ["ocr", "pdf_text"], "ocr"), ("update-ner", ["entities"], "ner"),
                           ("update-vectors", ["vectors"], "vectors")] if set_name == "tracks" else
+                         [("update-ocr", ["ocr"], "ocr")] if set_name == "selection" else
+                         [("update-ocr", ["ocr", "pdf_text"], "ocr")] if set_name == "repair" else
                          [("update-mixed", ["ocr", "entities", "vectors"], "")])
             for prefix, steps, track in scenarios:
                 params = update_params(set_name, steps, track)
@@ -209,7 +223,7 @@ def main() -> None:
     import logging
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--set", choices=("legacy", "tracks"), required=True)
+    parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair"), required=True)
     parser.add_argument("--out", type=Path, default=HERE / "fixtures" / "update_histories.json.gz")
     options = parser.parse_args()
     existing = {}

@@ -21,8 +21,8 @@ from tasks.P_admin.updates.registry import STEPS_BY_ID, fingerprint
 URLS = {"tesseract": "http://tesseract:8000/ocr", "easyocr": "http://user:secret@gpu:9000/ocr"}
 TESSERACT = ["Latin", "eng"]
 EASYOCR = ["ar", "en", "fa"]
-ROWS = [dict(page_id=1, has_text=True, script="Latin", language="en", detector_version=3),
-        dict(page_id=2, has_text=True, script="Arabic", language="ar", detector_version=3, model="Arabic")]
+ROWS = [dict(page_id=1, has_text=True, script="Latin", language="en", detector_version=3, boxes=10),
+        dict(page_id=2, has_text=True, script="Arabic", language="ar", detector_version=3, model="Arabic", boxes=40)]
 T0 = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
 
 
@@ -101,6 +101,26 @@ def settings():
 
 
 @pytest.fixture(autouse=True)
+def selection_store(monkeypatch):
+    """The OCR target reads its input revision, and the selector counts a generation, without a database."""
+    from contextlib import contextmanager
+    import database.clickhouse
+    from tasks.P_admin import automatic_ocr as admin
+
+    @contextmanager
+    def collection_client(_name):
+        yield None
+
+    def generation(client, cd, wanted, revision):
+        client.query("generation", parameters=dict(wanted))
+        return dict(generation_id="g", built=False)
+
+    monkeypatch.setattr(database.clickhouse, "get_collection_client", collection_client)
+    monkeypatch.setattr(admin, "input_revision", lambda client, cd: "detection=t|marks=")
+    monkeypatch.setattr(admin, "select_generation", generation)
+
+
+@pytest.fixture(autouse=True)
 def fresh_view():
     """The tests fill the per-minute cache with fake views. Other tests must not read them."""
     automatic_ocr._view.cache_clear()
@@ -140,7 +160,7 @@ def test_a_fresh_worker_with_easyocr_unreachable_keeps_both_identities(monkeypat
     assert {k: unreachable[k] for k in ("fingerprint", "sealed", "files", "caps")} == \
         {k: answering[k] for k in ("fingerprint", "sealed", "files", "caps")}
     assert answering["files"] == 3 and answering["refused"] == ""
-    # The Arabic page needs EasyOCR: no request goes to the unreachable service.
+    # The Arabic page has more boxes, so the document needs EasyOCR. No request goes to the unreachable service.
     assert unreachable["refused"] == "Automatic OCR waits for the easyocr service"
 
 

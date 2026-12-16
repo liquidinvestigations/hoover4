@@ -8,7 +8,8 @@ A render failure stores no negative result for its page.
 The update step selects missing current-version page identities.
 An image that the service cannot decode stores a row with `model` `undecodable`.
 `NotDetectable` marks a PDF page that does not render, so an update continues with the
-other files of its plan and the file stays selected.
+other files of its plan and the file stays selected. The rows of the other pages of the
+file are stored first, and `NotDetectable.pages` names the pages that did not render.
 
 """
 
@@ -50,7 +51,14 @@ UNDECODABLE = "undecodable"
 
 
 class NotDetectable(RuntimeError):
-    """The page cannot be rendered. Another try uses the same file."""
+    """The page cannot be rendered. Another try uses the same file.
+
+    `pages` lists the pages of the file that did not render, when the caller knows them.
+    """
+
+    def __init__(self, message: str, pages: Sequence[int] = ()):
+        super().__init__(message)
+        self.pages = list(pages)
 
 
 def spaced_pages(pages: Sequence[int], limit: int = MAX_DETECTED_PAGES) -> List[int]:
@@ -128,13 +136,24 @@ def render_page(path: str, page: int) -> Optional[bytes]:
             return handle.read()
 
 
-def pdf_rows(collection_dataset: str, file_hash: str, kind: str, path: str, pages: Sequence[int]) -> List[dict]:
-    """Return one successful detection row for each requested PDF page."""
+def pdf_rows(collection_dataset: str, file_hash: str, kind: str, path: str, pages: Sequence[int],
+             failed: Optional[List[int]] = None) -> List[dict]:
+    """Return one successful detection row for each requested PDF page that renders.
+
+    Without `failed`, the first page that does not render raises `NotDetectable`. With a
+    list, that page is added to it and the next pages continue.
+    """
     rows = []
     for page in pages:
-        rendered = render_page(path, page)
-        if not rendered:
-            raise NotDetectable(f"OCR detection render returned no image for page {page}")
+        try:
+            rendered = render_page(path, page)
+            if not rendered:
+                raise NotDetectable(f"OCR detection render returned no image for page {page}", [page])
+        except NotDetectable:
+            if failed is None:
+                raise
+            failed.append(page)
+            continue
         rows.append(_row(collection_dataset, file_hash, kind, page, detect_text(rendered)))
     return rows
 
@@ -191,11 +210,15 @@ def _detect_file(params: StageBatchParams, file: BatchFile) -> str | SkippedOutc
             clock = HeartbeatClock()
             pages = [page for page in stored_pdf_pages(client, cd, file.item_hash, file.source_kind)
                      if page not in current]
+            failed: List[int] = []
             with source_file(client, params, file) as path:
                 for start in range(0, len(pages), PAGE_BATCH):
                     clock.beat(f"Detecting OCR pages {start}/{len(pages)}")
-                    rows = pdf_rows(cd, file.item_hash, file.source_kind, path, pages[start:start + PAGE_BATCH])
-                    store_rows(client, rows)
+                    rows = pdf_rows(cd, file.item_hash, file.source_kind, path, pages[start:start + PAGE_BATCH], failed)
+                    if rows:
+                        store_rows(client, rows)
+            if failed:
+                raise NotDetectable(f"OCR detection render failed for pages {failed}", failed)
     log.info("[P3] OCR detection of %s: %d rows in %d ms", file.item_hash, len(rows),
              int((time.time() - started) * 1000))
     return "ocr_detection_ok"

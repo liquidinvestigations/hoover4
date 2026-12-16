@@ -7,9 +7,12 @@ The claim then pins the decision, so a retry uses the same candidates.
 
 The plan of `ocr_plan` version 2 has these additions.
 
-* A page with accepted earlier text has `passes = []` and an `adopted` list. Each entry
-  names the candidate, its form, its engine, its original language set, the published
-  language set (`languages`), the text source, the reason and the remaining work.
+* A page with accepted earlier text has an `adopted` list, and `passes` keeps only the
+  required passes without an adopted candidate. Each entry names the candidate, its form,
+  its engine, its original language set, the published language set (`languages`), the
+  text source, the reason and the remaining work. Since recovery policy 2 the published
+  language set equals the original set, because only a candidate equal to a required pass
+  is adopted.
 * Each page has a `recovery` record with the classifier action and reason.
 * `reconciliation` records the recovery policy version and the identity of each adopted
   candidate: form, record, engine, languages, source kind, content digest, source plan and
@@ -20,6 +23,12 @@ The plan of `ocr_plan` version 2 has these additions.
   so the same output decisions give the same plan identity after other history changes.
 * `output_contract` records the stage versions of the stored output without the
   installed models. A later stage change makes the output of this plan stale.
+* A page with retained earlier text (D6) has a `retained` list in place of `adopted`. Each
+  entry names the published pass and holds `retained`: the original engine, languages,
+  candidate, page and text digest. Retained text is not a recognition result of the pass.
+* `repair` names the open repair marks of the file and the epoch of the failed publication
+  (`ocr_repair_marks.repair_identity`). It is in the plan digest, so a second failure of the
+  same part gets a new plan identity, and a retry of one repair keeps it.
 * `diagnostics` gets `previous_plan_digest`, `previous_state` and `selection_reason` from
   the newest earlier plan row of the file (`selection_diagnostics`). The plan digest
   excludes `diagnostics`.
@@ -33,6 +42,9 @@ Execution reads the evidence with these changes to the assessment.
 * A historical result outside automatic plans is retired when the recognition stages
   differ from `RECOVERY_STAGES`, the versions that recovery policy 1 accepts.
 * A preview result with a page after the last page of the current preview is retired.
+* A searchable PDF part of an automatic plan with another source revision is retired
+  (`source_changed`). Its object key names the plan.
+* Each page that did not render for detection (`render_failed`) is passed to the classifier.
 * Artifact objects of live candidates get a metadata check before classification.
 
 Adoption output is staged as automatic output with its own identity (`adoption_jobs`).
@@ -55,6 +67,14 @@ RASTER_READS = 64
 #: Retired values that execution adds to the assessment values.
 SOURCE_CHANGED = "source_changed"
 STAGE_CONTRACT_CHANGED = "stage_contract_changed"
+#: The `unresolved` reasons for which `apply_decision` raises `OcrRecoveryUnresolved`. Each one
+#: says that the page identity or the source of the earlier text cannot be verified, so the
+#: previous publication stays (D6 rule 7). A defective or missing searchable page gets new OCR
+#: and is not in this list. An `unresolved` reason of the planner (`planner_*`) does not raise.
+UNRESOLVED_REASONS = (
+    "raw_json_unreadable", "engine_identity_mismatch", "raster_not_read", "raster_without_object", "raster_missing",
+    "raster_unreadable", "raster_page_count_mismatch", "overlay_without_page_text", "retained_text_unverified",
+    recovery.RENDER_FAILED)
 
 
 def bounded_ranges(stored: list[dict]) -> list[tuple[int, int]]:
@@ -77,9 +97,23 @@ def _preview_pages(client, cd: str, h: str) -> int:
     return int(rows[0][0]) if rows else 0
 
 
+def _key_plans(candidate) -> set:
+    """The plan digests that the object keys of an automatic searchable part name."""
+    digests = set()
+    for artifact in candidate.artifacts:
+        parts = artifact.key.split("/")
+        if len(parts) > 4 and parts[0] == "derived" and parts[1] == "automatic-ocr":
+            digests.add(parts[4])
+    return digests
+
+
 def _stale_reason(candidate, plans: dict, revision: str, current_contract: str, legacy_stale: bool,
                   preview_pages: int) -> str:
     from tasks.automatic_ocr import plan_output_contract
+    if candidate.form == recovery.FORM_PDF_PARTS:
+        # A part of a plan that fails the source revision check is not an independent candidate.
+        if any(plans[name]["source_revision"] != revision for name in _key_plans(candidate) if name in plans):
+            return SOURCE_CHANGED
     if candidate.form == recovery.FORM_AUTOMATIC:
         plan = plans.get(candidate.plan_digest)
         if plan is None or plan["source_revision"] != revision:
@@ -96,10 +130,11 @@ def _stale_reason(candidate, plans: dict, revision: str, current_contract: str, 
 
 def read_evidence(client, collectionname: str, cd: str, h: str, kind: str, revision: str,
                   eligible: list[int], ranges: list[tuple[int, int]], folder: str, op_id: str = "",
-                  plan_rows: list | None = None) -> tuple:
+                  plan_rows: list | None = None, render_failed: tuple = ()) -> tuple:
     """Return `(evidence, described, payloads)` for execution. See the module docstring.
 
     When `plan_rows` is a list, the stored plan rows of the file are added to it.
+    `render_failed` lists the eligible pages that did not render for detection.
 
     The `history` phase line times the load of the stored earlier output, with its bytes and
     payload count. The `evidence` phase line times the raster reads and the artifact checks.
@@ -128,7 +163,8 @@ def read_evidence(client, collectionname: str, cd: str, h: str, kind: str, revis
             if reason:
                 described[candidate.candidate_id]["retired"] = reason
         evidence = replace(evidence, applied=None, source_revision=revision, eligible=tuple(eligible),
-                           source_ranges=tuple(ranges), candidates=tuple(candidates))
+                           source_ranges=tuple(ranges), candidates=tuple(candidates),
+                           render_failed=tuple(sorted(render_failed)))
         artifacts = [artifact for candidate in candidates if not candidate.retired for artifact in candidate.artifacts]
         states, _ = stat_states(objects, artifacts, len(artifacts))
         record.extra.update(candidates=len(candidates), artifact_checks=len(artifacts))
@@ -141,15 +177,20 @@ def execution_contract(plan: dict) -> recovery.Contract:
     return recovery.Contract(plan["capabilities"], plan["capability_digest"], POLICY_VERSION, service_configured())
 
 
-def reconcile_plan(client, params, file, kind: str, plan: dict, ranges: list[tuple[int, int]]) -> dict:
+def reconcile_plan(client, params, file, kind: str, plan: dict, ranges: list[tuple[int, int]],
+                   render_failed: tuple = ()) -> dict:
     """Classify the stored evidence of the file and record the decision in the unclaimed plan."""
     eligible = [page["page_id"] for page in plan["pages"]]
     rows = []
     with tempfile.TemporaryDirectory(prefix="hoover4-ocr-reconcile-") as folder:
         evidence, described, _ = read_evidence(client, params.collectionname, params.collection_dataset,
                                                file.item_hash, kind, plan["source_revision"], eligible, ranges, folder,
-                                               op_id=params.op_id, plan_rows=rows)
-    plan.setdefault("diagnostics", {}).update(selection_diagnostics(rows, plan))
+                                               op_id=params.op_id, plan_rows=rows, render_failed=render_failed)
+    found = selection_diagnostics(rows, plan)
+    if plan.get("diagnostics", {}).get("selection_reason"):
+        # A scoped run records the reasons of its selection row.
+        found.pop("selection_reason")
+    plan.setdefault("diagnostics", {}).update(found)
     from tasks import ocr_phases
     with ocr_phases.phase(params.op_id, file.item_hash, "classify"):
         decision = recovery.classify_file(evidence, execution_contract(plan))
@@ -188,9 +229,13 @@ def selection_diagnostics(rows: list[dict], plan: dict) -> dict:
 
 
 def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recovery.FileEvidence) -> dict:
-    """Write page adoptions and recovery records into the plan, then seal it."""
+    """Write page adoptions, retained text and recovery records into the plan, then seal it.
+
+    It raises `OcrRecoveryUnresolved` for a page whose reason is in `UNRESOLVED_REASONS`.
+    """
     from temporalio.exceptions import ApplicationError
     from tasks.automatic_ocr import output_contract, seal_plan
+    from tasks.ocr_repair_marks import repair_identity
     pages = {page["page_id"]: page for page in plan["pages"]}
     candidates = {candidate.candidate_id: candidate for candidate in evidence.candidates}
     used, diagnostics = set(), {}
@@ -198,16 +243,30 @@ def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recove
         if item.action == recovery.REQUIRE_DETECTION:
             raise RuntimeError("Automatic OCR detection is not current for every eligible page")
         if item.action == recovery.UNRESOLVED and not item.reason.startswith("planner_"):
-            raise ApplicationError(f"Earlier OCR output cannot be recovered without new OCR: {item.reason}",
-                                   type="OcrRecoveryUnresolved", non_retryable=True)
+            if item.reason not in UNRESOLVED_REASONS:
+                raise RuntimeError(f"Automatic OCR recovery has no rule for the reason {item.reason}")
+            raise ApplicationError(f"Earlier OCR output cannot be verified, so the previous publication stays: "
+                                   f"{item.reason}", type="OcrRecoveryUnresolved", non_retryable=True)
         page = pages[item.page_id]
         page["recovery"] = dict(action=item.action, reason=item.reason)
-        notes = {name: sorted(getattr(item, name)) for name in ("replaced", "duplicates", "retired_compatible")
-                 if getattr(item, name)}
+        notes = {name: sorted(getattr(item, name)) for name in ("replaced", "duplicates", "retired_compatible",
+                                                                 "defective") if getattr(item, name)}
         if notes:
             diagnostics[str(item.page_id)] = notes
-        if item.accepted:
-            page.update(status="ready", passes=[], adopted=[dict(
+        retained = [accepted for accepted in item.accepted if accepted.retained]
+        if retained:
+            # D6: earlier text of a page without usable detection. The page keeps its status.
+            page["retained"] = [dict(
+                candidate_id=accepted.candidate_id, form=accepted.form, engine=accepted.engine,
+                original_languages=accepted.original_languages, languages=accepted.canonical_languages,
+                extracted_by=accepted.extracted_by, reason=accepted.reason, work=sorted(accepted.work),
+                retained=accepted.retained) for accepted in retained]
+            used.update(accepted.candidate_id for accepted in retained)
+        elif item.accepted:
+            # Each required pass is decided alone. A pass without an adopted candidate stays.
+            adopted = {(accepted.engine, accepted.canonical_languages) for accepted in item.accepted}
+            page.update(status="ready", passes=[entry for entry in page["passes"]
+                                                if (entry["engine"], entry["languages"]) not in adopted], adopted=[dict(
                 candidate_id=accepted.candidate_id, form=accepted.form, engine=accepted.engine,
                 original_languages=accepted.original_languages, languages=accepted.canonical_languages,
                 extracted_by=accepted.extracted_by, reason=accepted.reason, work=sorted(accepted.work))
@@ -219,6 +278,9 @@ def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recove
     plan["reconciliation_diagnostics"] = dict(decision_digest=decision.decision_digest,
                                               rejected=sorted(decision.rejected), pages=diagnostics)
     plan["output_contract"] = output_contract()
+    repair = repair_identity(list(evidence.marks))
+    if repair:
+        plan["repair"] = repair
     return seal_plan(plan)
 
 
@@ -243,7 +305,7 @@ def adoption_jobs(plan: dict, parts: list[dict], recognition: list) -> list[dict
                   for identity, engine, languages, part, _ in recognition}
     groups = {}
     for page in plan["pages"]:
-        for entry in page.get("adopted", []):
+        for entry in page.get("adopted", []) + page.get("retained", []):
             groups.setdefault((entry["engine"], entry["languages"]), {})[page["page_id"]] = entry
     jobs = []
     for (engine, languages), entries in sorted(groups.items()):
@@ -277,7 +339,11 @@ def _changed(reason: str):
 
 def adoption_output(client, params, file, plan: dict, job: dict, payloads: dict, candidates: dict,
                     outputs: dict, folder: str) -> dict:
-    """Stage the text of adopted pages and their searchable PDF without an OCR request."""
+    """Stage the text of adopted and retained pages and their searchable PDF without an OCR request.
+
+    A retained page without a valid searchable page (`WORK_WAIVE`) keeps the source page in
+    the part, and the output lists it in `waived`.
+    """
     texts, adopted = [], []
     for page in job["pages"]:
         entry = job["entries"][page]
@@ -286,13 +352,18 @@ def adoption_output(client, params, file, plan: dict, job: dict, payloads: dict,
             raise _changed(entry["candidate_id"])
         texts.append((page, payload["pages"][page] or ""))
         adopted.append(dict(page=page, candidate_id=entry["candidate_id"], form=entry["form"],
-                            original_languages=entry["original_languages"], reason=entry["reason"]))
+                            original_languages=entry["original_languages"], reason=entry["reason"],
+                            **({"retained": entry["retained"]} if entry.get("retained") else {})))
     output = dict(engine=job["engine"], languages=job["languages"], pages=texts, adopted=adopted,
                   recovery_policy=plan["reconciliation"]["policy_version"])
+    waived = sorted(page for page in job["pages"] if recovery.WORK_WAIVE in job["entries"][page]["work"])
+    if waived:
+        output["waived"] = waived
     if plan["source_kind"] == "image":
         return _image_artifact(client, params, file, plan, job, payloads, candidates, output)
     output.update(part=job["part"], borrowed=False)
-    with_text = [page for page, text in texts if "".join(text.split())]
+    # A waived page keeps the base page of the part, as a page without text does.
+    with_text = [page for page, text in texts if "".join(text.split()) and page not in waived]
     if not with_text:
         if not job["merge"]:
             output.update(blob_key=job["part"]["s3_path"].split("/", 3)[-1], size_bytes=job["part"]["size_bytes"])
@@ -327,6 +398,12 @@ def _reusable_artifact(job: dict, with_text: list[int], candidates: dict):
     artifact = found.pop()
     if (artifact.first_page, artifact.last_page) != (job["part"]["first_page"], job["part"]["last_page"]):
         return None
+    # An equal range is not enough. The stored part must have OCR text on the same pages, so a
+    # page that is no longer eligible, or no longer adopted, makes the part be built again.
+    stored = {page.page_id for page in candidate.pages
+              if page.chars > 0 and artifact.first_page <= page.page_id <= artifact.last_page}
+    if stored != set(with_text):
+        return None
     return artifact
 
 
@@ -342,6 +419,10 @@ def _image_artifact(client, params, file, plan, job, payloads, candidates, outpu
     if isinstance(words, list):
         output["raw_json"] = json.dumps(dict(text=text, words=words), sort_keys=True)
     if not service_configured() or qualifying_words(text) < recovery.IMAGE_PDF_MIN_WORDS:
+        return output
+    if recovery.WORK_WAIVE in entry["work"]:
+        # No valid searchable page and no word boxes: the image keeps no searchable PDF.
+        output["waived"] = [1]
         return output
     if recovery.WORK_PDF_WORDS not in entry["work"]:
         artifact = _artifact_for(candidates[entry["candidate_id"]], 1)

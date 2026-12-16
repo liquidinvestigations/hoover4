@@ -33,7 +33,7 @@ The evidence of one file has these parts.
 | `no_text_replace` | Detection found no text. Historical text is replaced by the empty result. |
 | `new_ocr` | No historical result is compatible. The automatic planner selects the pass. |
 | `require_detection` | Current detection is missing, outdated or failed. |
-| `unresolved` | A required page identity or artifact cannot be recovered without OCR. |
+| `unresolved` | A page identity or a source cannot be verified. The previous publication stays. |
 
 A page with accepted text lists the extra work in `work`. One page can need text
 publication and PDF reconstruction together. The file action is the page action with the
@@ -41,17 +41,40 @@ highest rank in `ACTION_ORDER`.
 
 These identity rules apply.
 
-* Language membership is an exact code in the stored language string. Script models, script
-  groups and substrings are no proof of a language.
-* Simplified and traditional Han, and Serbian Cyrillic and Latin, are separate identities.
-* The canonical identity keeps the original engine and uses the engine code of the detected
-  language. A historical `eng+deu` page with detected `de` publishes as `tesseract` `deu`.
-* When more than one candidate gives the same canonical identity, an exact language set
-  wins over a superset. A tie uses `FORM_RANK`, then the candidate identity.
-  The other candidates stay in `duplicates`.
-* An unknown language keeps each recoverable result under its original identity.
+* `classify_file` computes the decision of the file once (`automatic_ocr.file_decision`).
+  Every page with text has the passes of that decision: the required passes.
+* A candidate is accepted for a required pass only when its engine and its sorted language
+  set equal the pass. Adoption never relabels another pass, so a historical `eng+deu` or
+  `deu` result for a required `eng` pass is replaced.
+* Each required pass is decided alone. A page can adopt one pass and need new OCR for
+  another.
+* When more than one candidate matches one pass, `FORM_RANK` breaks the tie, then the
+  candidate identity. The other candidates stay in `duplicates`.
 * A candidate identity includes a digest of its page texts. A candidate whose pages do not
-  match its recorded digest is rejected.
+  match its recorded digest, or whose stored page arrays are not one text for each unique
+  page of its part (`invalid`), is rejected.
+* An accepted candidate whose searchable PDF is missing, defective, marked for repair
+  (`Artifact.marked`) or waived for the page is not adopted. The page gets new OCR for that
+  pass (D1).
+* A page whose current detection is negative (`model = undecodable`) or that does not render
+  (`FileEvidence.render_failed`) keeps usable earlier text (D6). The earlier candidate of the
+  same source kind and physical page is chosen: an exact match of the required pass first,
+  then a verified current publication, then `FORM_RANK` and the candidate identity. Its text
+  goes into the base pass when the document has a voted pass, else into its own identity.
+  The accepted entry holds `retained`: the original engine, languages, candidate, page and
+  text digest. A later adoption keeps the first `retained` identity (`Candidate.ancestry`).
+  Without a valid searchable page the part keeps the source page (`WORK_WAIVE`). When the
+  source or the page identity of the earlier text cannot be verified, the page is
+  `unresolved` and the previous publication stays.
+* Retained text is not a recognition result. A candidate page with retained ancestry of
+  another identity is never accepted for a required pass.
+
+The rules by recovery policy version:
+
+| Version | Rule |
+|---|---|
+| 1 | Each page chose its pass. A candidate with the detected language in its language set was adopted under that language. An unknown language kept each result under its original identity. |
+| 2 | One decision for each file. A candidate must equal a required pass. Unknown pages keep no original identity. A defective, missing or marked artifact gives new OCR. Undecodable and unrendered pages keep earlier text with its provenance (D6). |
 """
 
 import dataclasses
@@ -59,13 +82,11 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
-from tasks.automatic_ocr import (EASY_SCRIPT_GROUPS, LANGUAGE_SCRIPTS, POLICY_VERSION, TESSERACT_LANGUAGES,
-                                 choose_pass, digest, document_script)
-from tasks.text_sources import (ENGINE_EASYOCR, ENGINE_TESSERACT, ocr_extracted_by, pdf_ocr_extracted_by,
-                                split_languages)
+from tasks.automatic_ocr import POLICY_VERSION, digest, file_decision
+from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by, split_languages
 
 #: The version of the classification rules. A manifest records it with each adoption.
-RECOVERY_POLICY_VERSION = 1
+RECOVERY_POLICY_VERSION = 2
 
 DETECTION_CURRENT = "current"
 DETECTION_MISSING = "missing"
@@ -96,6 +117,8 @@ WORK_TEXT = "text_publication"
 WORK_INDEX = "dependent_indexing"
 WORK_PDF_WORDS = "pdf_from_word_boxes"
 WORK_PDF_PAGES = "pdf_from_saved_pages"
+#: Retained text without a valid searchable page. The part keeps the source page and records it as waived.
+WORK_WAIVE = "waived_searchable_page"
 
 ARTIFACT_PRESENT = "present"
 ARTIFACT_UNCHECKED = "unchecked"
@@ -111,15 +134,12 @@ BLACK_SQUARE = "■"
 CURRENT_TEXT_LAYER = 2
 #: An image PDF needs at least this many qualifying words, as in automatic image output.
 IMAGE_PDF_MIN_WORDS = 5
-
-_TESSERACT_IDENTITY = {code: (language, "") for language, code in TESSERACT_LANGUAGES.items()}
-_TESSERACT_IDENTITY.update({"chi_sim": ("zh", "HanS"), "chi_tra": ("zh", "HanT"),
-                            "srp": ("sr", "Cyrillic"), "srp_latn": ("sr", "Latin")})
-_EASYOCR_IDENTITY = {code: (code, "") for codes in EASY_SCRIPT_GROUPS.values() for code in codes}
-_EASYOCR_IDENTITY.update({"ch_sim": ("zh", "HanS"), "ch_tra": ("zh", "HanT"),
-                          "rs_cyrillic": ("sr", "Cyrillic"), "rs_latin": ("sr", "Latin")})
-_IDENTITIES = {ENGINE_TESSERACT: _TESSERACT_IDENTITY, ENGINE_EASYOCR: _EASYOCR_IDENTITY}
-
+#: Retired values that say the source of a candidate cannot be verified. Under D6 such text
+#: keeps the previous publication. It is never replaced by an empty page.
+RETIRED_UNVERIFIED = ("source_changed", "stage_contract_changed", "source_unverified")
+#: The detection `model` that execution gives a PDF page that does not render. The page has
+#: no stored detection row.
+RENDER_FAILED = "render_failed"
 
 def text_digest(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
@@ -163,6 +183,10 @@ class Artifact:
     state: str = ARTIFACT_UNCHECKED
     #: 0 when the record does not store the version.
     text_layer: int = 0
+    #: The reason of an open repair mark of this object, or empty.
+    marked: str = ""
+    #: The pages of the part that keep the source page without a text layer.
+    waived: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -181,6 +205,11 @@ class Candidate:
     #: The reason that the page texts are not recovered, for example `raster_not_read`. It is empty after recovery.
     recovery: str = ""
     plan_digest: str = ""
+    #: The reason that the stored record is rejected, for example `page_arrays_unequal`.
+    invalid: str = ""
+    #: `(page_id, engine, languages, candidate_id, text_digest)` of each page that holds
+    #: retained earlier text. The values name the first origin of the text.
+    ancestry: tuple = ()
 
     @property
     def candidate_id(self) -> str:
@@ -189,6 +218,13 @@ class Candidate:
 
     def page(self, page_id: int) -> Optional[PageText]:
         return next((page for page in self.pages if page.page_id == page_id), None)
+
+    def origin(self, page_id: int) -> Optional[dict]:
+        """The retained origin of the text of a page, or None when the text is this candidate's own."""
+        found = next((item for item in self.ancestry if item[0] == page_id), None)
+        if found is None:
+            return None
+        return dict(engine=found[1], languages=found[2], candidate_id=found[3], page_id=found[0], text_digest=found[4])
 
 
 def pages_digest(pages: Iterable[PageText]) -> str:
@@ -211,11 +247,18 @@ class Detection:
     model: str = ""
     language: str = "und"
     detector_version: int = 0
+    #: The detection box count. `None` when unknown. The document vote raises for a page
+    #: with text and a resolved script without it.
+    boxes: Optional[int] = None
 
     def row(self) -> dict:
-        """The detection fields in the shape that the automatic planner reads."""
+        """The six detection fields of the `detector_digest` of a plan page."""
         return dict(page_id=self.page_id, has_text=int(self.has_text), script=self.script,
                     language=self.language, detector_version=self.detector_version, model=self.model)
+
+    def vote_row(self) -> dict:
+        """The detection fields with `boxes`, in the shape that the document vote reads."""
+        return dict(self.row(), boxes=self.boxes)
 
     @property
     def digest(self) -> str:
@@ -257,6 +300,10 @@ class FileEvidence:
     published: tuple = ()
     #: The current source ranges as `(first_page, last_page)`.
     source_ranges: tuple = ()
+    #: The eligible pages that did not render for detection in this execution.
+    render_failed: tuple = ()
+    #: The open repair marks of the file (`ocr_repair_marks.open_marks`).
+    marks: tuple = ()
 
 
 @dataclass
@@ -271,6 +318,8 @@ class Accepted:
     empty: bool = False
     work: list = field(default_factory=list)
     missing: list = field(default_factory=list)
+    #: D6: the origin of retained text, or empty for an adopted result.
+    retained: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -287,6 +336,9 @@ class PageDecision:
     planned: list = field(default_factory=list)
     work: list = field(default_factory=list)
     missing: list = field(default_factory=list)
+    #: `[candidate_id, reason]` of matching candidates that are not adopted, because their
+    #: searchable PDF needs a repair or their text is retained text of another identity.
+    defective: list = field(default_factory=list)
 
 
 @dataclass
@@ -308,31 +360,8 @@ class FileDecision:
         return dataclasses.asdict(self)
 
 
-def language_identity(engine: str, code: str) -> Optional[tuple]:
-    """`(language, variant)` of one stored engine code, or None for a script model or unknown code."""
-    return _IDENTITIES.get(engine, {}).get(code)
-
-
-def detected_identity(found: Detection) -> Optional[tuple]:
-    """`(language, variant)` of a detected page, or None when detection names no reliable language."""
-    language, script = found.language or "und", found.script or ""
-    if language == "und":
-        return None
-    if language == "sr":
-        return ("sr", "Latin" if script == "Latin" else "Cyrillic") if script in ("Latin", "Cyrillic") else None
-    if LANGUAGE_SCRIPTS.get(language) != script:
-        return None
-    if language == "zh":
-        return "zh", "HanT" if found.model == "HanT" else "HanS"
-    return language, ""
-
-
 def _extractor(source_kind: str):
     return ocr_extracted_by if source_kind == "image" else pdf_ocr_extracted_by
-
-
-def _sort_key(candidate: Candidate, exact: bool) -> tuple:
-    return (0 if exact else 1, FORM_RANK.get(candidate.form, 9), candidate.candidate_id)
 
 
 def _usable(candidate: Candidate, page_id: int) -> Optional[str]:
@@ -351,8 +380,28 @@ def _artifact_for(candidate: Candidate, page_id: int) -> Optional[Artifact]:
     return next((item for item in candidate.artifacts if item.first_page <= page_id <= item.last_page and item.key), None)
 
 
-def _artifact_work(evidence: FileEvidence, contract: Contract, candidate: Candidate, accepted: Accepted, page_id: int):
-    """Add the searchable PDF work and missing evidence of one accepted page."""
+def _artifact_problem(candidate: Candidate, page: PageText, artifact: Optional[Artifact]) -> Optional[str]:
+    """The reason that the searchable page of `artifact` cannot be kept for this page text, or None."""
+    if artifact is None:
+        return "artifact_missing"
+    if artifact.marked:
+        return "artifact_marked"
+    if page.page_id in artifact.waived:
+        return "artifact_waived"
+    if artifact.state not in (ARTIFACT_PRESENT, ARTIFACT_UNCHECKED):
+        return "artifact_" + artifact.state
+    if artifact.text_layer < CURRENT_TEXT_LAYER and not page.cp1252:
+        return "text_layer_defective"
+    return None
+
+
+def _artifact_work(evidence: FileEvidence, contract: Contract, candidate: Candidate, accepted: Accepted, page_id: int,
+                   retain: bool = False):
+    """Add the searchable PDF work and missing evidence of one accepted page.
+
+    `retain` is the D6 rule: a page without a valid searchable page is waived (`WORK_WAIVE`)
+    and is not missing.
+    """
     if not contract.searchable_pdf:
         return
     page = candidate.page(page_id)
@@ -361,47 +410,62 @@ def _artifact_work(evidence: FileEvidence, contract: Contract, candidate: Candid
     if evidence.source_kind != "image" and page.chars == 0:
         return
     artifact = _artifact_for(candidate, page_id)
-    usable = artifact is not None and artifact.state in (ARTIFACT_PRESENT, ARTIFACT_UNCHECKED)
-    layer_ok = usable and (artifact.text_layer >= CURRENT_TEXT_LAYER or page.cp1252)
+    problem = _artifact_problem(candidate, page, artifact)
     if evidence.source_kind == "image":
-        if usable and layer_ok and candidate.retired == "":
+        if problem is None and candidate.retired == "":
             return
         if candidate.word_boxes:
             accepted.work.append(WORK_PDF_WORDS)
-        elif artifact is not None and not usable:
-            accepted.missing.append("artifact_" + artifact.state)
+        elif retain:
+            accepted.work.append(WORK_WAIVE)
+        elif problem is not None and artifact is not None:
+            accepted.missing.append(problem)
         else:
             accepted.missing.append("word_boxes_missing")
         return
-    if artifact is None:
-        accepted.missing.append("artifact_missing")
-    elif not usable:
-        accepted.missing.append("artifact_" + artifact.state)
-    elif not layer_ok:
-        accepted.missing.append("text_layer_defective")
-    elif (candidate.retired or candidate.languages != accepted.canonical_languages
+    if problem is not None:
+        if retain:
+            accepted.work.append(WORK_WAIVE)
+        else:
+            accepted.missing.append(problem)
+    elif (candidate.retired or candidate.engine != accepted.engine
+          or candidate.languages != accepted.canonical_languages
           or (artifact.first_page, artifact.last_page) not in evidence.source_ranges):
         accepted.work.append(WORK_PDF_PAGES)
 
 
-def _accept(evidence, contract, candidate, page_id, canonical, reason) -> Accepted:
+def _accept(evidence, contract, candidate, page_id, canonical, reason, engine: str = "", retained: dict | None = None
+            ) -> Accepted:
+    """The accepted entry of one candidate page under `(engine, canonical)`. `engine` defaults to the candidate's."""
     page = candidate.page(page_id)
-    extracted_by = _extractor(evidence.source_kind)(candidate.engine, canonical)
-    accepted = Accepted(candidate.candidate_id, candidate.form, candidate.engine, candidate.languages,
-                        canonical, extracted_by, reason, empty=page.chars == 0)
+    engine = engine or candidate.engine
+    extracted_by = _extractor(evidence.source_kind)(engine, canonical)
+    accepted = Accepted(candidate.candidate_id, candidate.form, engine, candidate.languages,
+                        canonical, extracted_by, reason, empty=page.chars == 0, retained=dict(retained or {}))
     if extracted_by not in evidence.published or candidate.retired:
         accepted.work += [WORK_TEXT, WORK_INDEX]
-    _artifact_work(evidence, contract, candidate, accepted, page_id)
+    _artifact_work(evidence, contract, candidate, accepted, page_id, retain=bool(retained))
     return accepted
 
 
-def _language_matches(candidate: Candidate, wanted: tuple) -> Optional[tuple]:
-    """`(canonical code, exact)` when the stored language set holds the detected language."""
-    codes = split_languages(candidate.languages)
-    for code in codes:
-        if language_identity(candidate.engine, code) == wanted:
-            return code, len(codes) == 1
+def language_set(languages: str) -> tuple:
+    """The sorted language codes of a stored language string."""
+    return tuple(sorted(split_languages(languages)))
+
+
+def matching_pass(candidate: Candidate, required: list) -> Optional[tuple]:
+    """The required `(engine, languages)` pass whose engine and sorted language set equal the candidate's, or None."""
+    for engine, languages in required:
+        if candidate.engine == engine and language_set(candidate.languages) == language_set(languages):
+            return engine, languages
     return None
+
+
+def page_passes(decision: dict, found: Detection) -> dict:
+    """The planned status, reason and passes of one page under the file decision."""
+    if not found.has_text:
+        return dict(status="no_text", reason="detected_no_text", passes=[])
+    return dict(status=decision["status"], reason=decision["pass_reason"], passes=list(decision["passes"]))
 
 
 def _applied_page(evidence: FileEvidence, contract: Contract, found: Detection, planned: dict) -> Optional[str]:
@@ -423,114 +487,180 @@ def _applied_page(evidence: FileEvidence, contract: Contract, found: Detection, 
     return None
 
 
+def _voted(decision: dict) -> bool:
+    """Whether the file decision has a pass from a vote. A document without votes gets no default language (D6 rule 5)."""
+    return decision.get("status") == "ready" and int(decision.get("vote_pages", 1) or 0) > 0
+
+
+def _retain(evidence: FileEvidence, contract: Contract, found: Detection, candidates: list, decision: dict,
+            result: PageDecision, cause: str) -> bool:
+    """Apply D6 to a page without usable current detection. Return False when no earlier text exists.
+
+    `cause` is `undecodable` or `render_failed`. See the module docstring.
+    """
+    page_id = found.page_id
+    usable = [item for item in candidates if not item.retired and _usable(item, page_id) is None
+              and item.page(page_id).chars > 0]
+    blocked = sorted(item.candidate_id for item in candidates if not usable and (
+        item.recovery or (item.page(page_id) is not None and item.page(page_id).chars > 0
+                          and (item.retired in RETIRED_UNVERIFIED or item.page(page_id).squares))))
+    if not usable:
+        if not blocked:
+            return False
+        # D6 rule 7: the earlier text cannot be verified. The previous publication stays.
+        result.action, result.reason = UNRESOLVED, "retained_text_unverified"
+        result.retained = blocked
+        return True
+    required = [(item["engine"], item["languages"]) for item in decision.get("passes", [])] if _voted(decision) else []
+    extractor = _extractor(evidence.source_kind)
+
+    def origin(item):
+        return item.origin(page_id) or dict(engine=item.engine, languages=item.languages,
+                                            candidate_id=item.candidate_id, page_id=page_id,
+                                            text_digest=item.page(page_id).digest)
+
+    def rank(item):
+        first = origin(item)
+        exact = any(first["engine"] == engine and language_set(first["languages"]) == language_set(languages)
+                    for engine, languages in required)
+        return (0 if exact else 1, 0 if extractor(item.engine, item.languages) in evidence.published else 1,
+                FORM_RANK.get(item.form, 9), item.candidate_id)
+
+    usable.sort(key=rank)
+    chosen = usable[0]
+    # The base pass: the Tesseract pass of the decision when it has one.
+    engine, languages = (sorted(required, key=lambda item: (item[0] != "tesseract", item))[0] if required
+                         else (chosen.engine, chosen.languages))
+    accepted = _accept(evidence, contract, chosen, page_id, languages, "retained_" + cause, engine=engine,
+                       retained=origin(chosen))
+    result.accepted.append(accepted)
+    result.retained = [chosen.candidate_id]
+    result.duplicates = [item.candidate_id for item in usable[1:]]
+    result.work = list(accepted.work)
+    result.action = (REUSE_TEXT if WORK_TEXT in accepted.work else ARTIFACT_ONLY if accepted.work else KEEP_CURRENT)
+    result.reason = "retained_" + cause
+    return True
+
+
 def classify_page(evidence: FileEvidence, contract: Contract, found: Detection,
-                  candidates: list, fallback: dict) -> PageDecision:
-    """Decide one eligible page. `candidates` holds valid candidates of the file's source kind."""
+                  candidates: list, decision: dict) -> PageDecision:
+    """Decide one eligible page. `candidates` holds valid candidates of the file's source kind.
+
+    `decision` is the file decision (`automatic_ocr.file_decision`). Its passes are the
+    required passes of each page with text.
+    """
     detection = found.state
     if found.state == DETECTION_CURRENT:
         detection = ("current_no_text" if not found.has_text else
                      "current_unknown_language" if (found.language or "und") == "und" else "current_text")
-    decision = PageDecision(found.page_id, "", "", detection)
+    result = PageDecision(found.page_id, "", "", detection)
     live = [item for item in candidates if not item.retired and _usable(item, found.page_id) is None]
     with_text = [item for item in live if item.page(found.page_id).chars > 0]
     if found.state != DETECTION_CURRENT:
-        decision.action, decision.reason = REQUIRE_DETECTION, "detection_" + found.state
-        decision.retained = sorted(item.candidate_id for item in live)
-        return decision
+        if found.state == DETECTION_MISSING and found.page_id in evidence.render_failed:
+            if _retain(evidence, contract, found, candidates, decision, result, RENDER_FAILED):
+                return result
+            result.action, result.reason = UNRESOLVED, RENDER_FAILED
+            return result
+        result.action, result.reason = REQUIRE_DETECTION, "detection_" + found.state
+        result.retained = sorted(item.candidate_id for item in live)
+        return result
     if found.model == UNDECODABLE and not found.has_text:
-        if with_text:
-            decision.action, decision.reason = UNRESOLVED, "undecodable_with_historical_text"
-            decision.retained = sorted(item.candidate_id for item in with_text)
-        else:
-            decision.action, decision.reason = NO_TEXT, "detected_undecodable"
-        return decision
-    planned = choose_pass(found.row(), contract.capabilities, fallback)
+        if not _retain(evidence, contract, found, candidates, decision, result, UNDECODABLE):
+            result.action, result.reason = NO_TEXT, "detected_undecodable"
+        return result
+    planned = page_passes(decision, found)
+    required = [(item["engine"], item["languages"]) for item in planned["passes"]] if planned["status"] == "ready" else []
     current = _applied_page(evidence, contract, found, planned)
     if current:
-        decision.action, decision.reason = KEEP_CURRENT, current
-        _note_retired(decision, candidates, found)
-        return decision
+        result.action, result.reason = KEEP_CURRENT, current
+        _note_retired(result, candidates, found, required)
+        return result
     if not found.has_text:
         if with_text:
-            decision.action, decision.reason = NO_TEXT_REPLACE, "detected_no_text_replaces_history"
-            decision.replaced = sorted(item.candidate_id for item in with_text)
+            result.action, result.reason = NO_TEXT_REPLACE, "detected_no_text_replaces_history"
+            result.replaced = sorted(item.candidate_id for item in with_text)
         else:
-            decision.action, decision.reason = NO_TEXT, "detected_no_text"
-        return decision
-    wanted = detected_identity(found)
+            result.action, result.reason = NO_TEXT, "detected_no_text"
+        return result
     groups = {}
     for candidate in live:
-        if wanted is not None:
-            match = _language_matches(candidate, wanted)
-            if match:
-                groups.setdefault((candidate.engine, match[0]), []).append((candidate, match[1], "detected_language"))
+        matched = matching_pass(candidate, required)
+        if matched:
+            groups.setdefault(matched, []).append(candidate)
+    adopted = set()
+    for (engine, languages), members in sorted(groups.items()):
+        members.sort(key=lambda member: (FORM_RANK.get(member.form, 9), member.candidate_id))
+        chosen = None
+        for member in members:
+            first = member.origin(found.page_id)
+            if first and (first["engine"], language_set(first["languages"])) != (engine, language_set(languages)):
+                # Retained text of another identity is no recognition result of this pass.
+                result.defective.append([member.candidate_id, "retained_text"])
                 continue
-        pass_ids = [(item["engine"], item["languages"]) for item in planned.get("passes", [])]
-        if planned.get("status") == "ready" and (candidate.engine, candidate.languages) in pass_ids:
-            groups.setdefault((candidate.engine, candidate.languages), []).append((candidate, True, "planned_pass"))
-        elif wanted is None and (found.language or "und") == "und":
-            groups.setdefault((candidate.engine, candidate.languages), []).append(
-                (candidate, True, "unknown_language_retained"))
-    for (engine, canonical), members in sorted(groups.items()):
-        members.sort(key=lambda member: _sort_key(member[0], member[1]))
-        chosen, exact, reason = members[0]
-        if reason == "detected_language":
-            reason = "detected_language_exact" if exact else "detected_language_superset"
-        decision.accepted.append(_accept(evidence, contract, chosen, found.page_id, canonical, reason))
-        decision.duplicates += [member[0].candidate_id for member in members[1:]]
-    accepted_ids = {item.candidate_id for item in decision.accepted} | set(decision.duplicates)
-    decision.replaced = sorted(item.candidate_id for item in with_text if item.candidate_id not in accepted_ids)
-    _note_retired(decision, candidates, found)
-    if not decision.accepted:
+            accepted = _accept(evidence, contract, member, found.page_id, languages, "required_pass")
+            if accepted.missing:
+                # D1: a defective, missing or marked searchable page gets new OCR for this pass.
+                result.defective.append([member.candidate_id, accepted.missing[0]])
+                continue
+            chosen = accepted
+            break
+        if chosen is None:
+            continue
+        adopted.add((engine, languages))
+        result.accepted.append(chosen)
+        refused = {item[0] for item in result.defective}
+        result.duplicates += [member.candidate_id for member in members
+                              if member.candidate_id != chosen.candidate_id and member.candidate_id not in refused]
+    defective = {item[0] for item in result.defective}
+    accepted_ids = {item.candidate_id for item in result.accepted} | set(result.duplicates)
+    result.replaced = sorted(item.candidate_id for item in with_text
+                             if item.candidate_id not in accepted_ids or item.candidate_id in defective)
+    _note_retired(result, candidates, found, required)
+    missing = [item for item in required if item not in adopted]
+    for item in result.accepted:
+        result.work += [work for work in item.work if work not in result.work]
+        result.missing += [reason for reason in item.missing if reason not in result.missing]
+    if not result.accepted or missing:
         unverified = sorted((item.recovery, item.candidate_id) for item in candidates
-                            if not item.retired and item.recovery and _could_match(item, wanted, found))
+                            if not item.retired and item.recovery and matching_pass(item, missing))
         if unverified:
-            decision.action, decision.reason = UNRESOLVED, unverified[0][0]
-            decision.retained = [candidate_id for _, candidate_id in unverified]
-            decision.missing = sorted({reason for reason, _ in unverified})
+            result.action, result.reason = UNRESOLVED, unverified[0][0]
+            result.retained = [candidate_id for _, candidate_id in unverified]
+            result.missing = sorted(set(result.missing) | {reason for reason, _ in unverified})
         elif planned.get("status") != "ready":
-            decision.action, decision.reason = UNRESOLVED, "planner_" + planned.get("reason", "unavailable")
+            result.action, result.reason = UNRESOLVED, "planner_" + planned.get("reason", "unavailable")
         else:
-            decision.action = NEW_OCR
-            decision.reason = ("language_script_mismatch" if wanted is None and found.language != "und"
-                               else "no_compatible_history")
-            decision.planned = [dict(engine=item["engine"], languages=item["languages"]) for item in planned["passes"]]
-        return decision
-    for item in decision.accepted:
-        decision.work += [work for work in item.work if work not in decision.work]
-        decision.missing += [missing for missing in item.missing if missing not in decision.missing]
-    if decision.missing:
-        decision.action, decision.reason = UNRESOLVED, decision.missing[0]
-    elif WORK_TEXT in decision.work:
-        decision.action, decision.reason = REUSE_TEXT, decision.accepted[0].reason
-    elif decision.work:
-        decision.action, decision.reason = ARTIFACT_ONLY, decision.accepted[0].reason
+            result.action = NEW_OCR
+            result.reason = result.defective[0][1] if result.defective else "no_compatible_history"
+            result.planned = [dict(engine=engine, languages=languages) for engine, languages in missing]
+        return result
+    if result.missing:
+        result.action, result.reason = UNRESOLVED, result.missing[0]
+    elif WORK_TEXT in result.work:
+        result.action, result.reason = REUSE_TEXT, result.accepted[0].reason
+    elif result.work:
+        result.action, result.reason = ARTIFACT_ONLY, result.accepted[0].reason
     else:
-        decision.action, decision.reason = KEEP_CURRENT, "historical_result_published"
-    return decision
+        result.action, result.reason = KEEP_CURRENT, "historical_result_published"
+    return result
 
 
-def _could_match(candidate: Candidate, wanted: Optional[tuple], found: Detection) -> bool:
-    """Whether a result without recovered page text has a language set that fits the page."""
-    if wanted is not None:
-        return _language_matches(candidate, wanted) is not None
-    return (found.language or "und") == "und"
-
-
-def _note_retired(decision: PageDecision, candidates: list, found: Detection) -> None:
-    """List retired results that would match this page. A later publication already replaced them."""
-    wanted = detected_identity(found)
+def _note_retired(decision: PageDecision, candidates: list, found: Detection, required: list) -> None:
+    """List retired results that equal a required pass. A later publication already replaced them."""
     for item in candidates:
         if not item.retired or _usable(item, found.page_id) is not None:
             continue
         if item.page(found.page_id).chars == 0:
             continue
-        if wanted is None or _language_matches(item, wanted):
+        if matching_pass(item, required):
             decision.retired_compatible.append(item.candidate_id)
     decision.retired_compatible.sort()
 
 
 def _validate(evidence: FileEvidence, candidate: Candidate) -> Optional[str]:
+    if candidate.invalid:
+        return candidate.invalid
     if candidate.source_kind != evidence.source_kind:
         return "source_kind_mismatch"
     if candidate.content_digest != pages_digest(candidate.pages):
@@ -556,11 +686,12 @@ def classify_file(evidence: FileEvidence, contract: Contract) -> FileDecision:
     else:
         eligible = sorted(set(evidence.eligible))
         found = {item.page_id: item for item in evidence.detections}
-        current = [item.row() for item in found.values() if item.state == DETECTION_CURRENT]
-        fallback = document_script(current)
+        current = [found[page_id].vote_row() for page_id in eligible
+                   if page_id in found and found[page_id].state == DETECTION_CURRENT]
+        planned = file_decision(evidence.source_kind, current, contract.capabilities)
         for page_id in eligible:
             decision.pages.append(classify_page(evidence, contract, found.get(page_id, Detection(page_id, DETECTION_MISSING)),
-                                                candidates, fallback))
+                                                candidates, planned))
         for candidate in candidates:
             outside = [page.page_id for page in candidate.pages if page.page_id not in eligible and page.chars > 0]
             if outside:

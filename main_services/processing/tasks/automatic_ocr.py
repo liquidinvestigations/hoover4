@@ -10,7 +10,18 @@ import time
 
 log = logging.getLogger(__name__)
 
-POLICY_VERSION = 2
+#: Policy 3 gives every page with text of one document the pass of the document vote
+#: (`document_decision`). Policy 2 chose a pass for each page.
+POLICY_VERSION = 3
+#: The policies whose applied plans the `ocr` step accepts. The selection compares a
+#: policy 2 plan with the document vote (`P_admin/automatic_ocr.py`).
+ACCEPTED_POLICY_VERSIONS = (2, 3)
+#: The smallest share of the first language among the voting languages of a document
+#: that gives that language. A smaller share gives the script model.
+VOTE_MIN_SHARE = 0.6
+#: The detection fields of a page in its `detector_digest`. The box count is not one of
+#: them, so a plan digest of policy 2 stays comparable.
+DETECTOR_FIELDS = ("page_id", "has_text", "script", "language", "detector_version", "model")
 AUTOMATIC_OCR_PATCH = "automatic-ocr-v1"
 PAGE_BATCH = 32
 ARTIFACT_SEGMENTATION_VERSION = 1
@@ -215,7 +226,9 @@ def capabilities() -> dict:
 #: Earlier `ocr_plan` versions whose applied plans satisfy the current output contract.
 #: Version 1 plans ran new OCR for each page. Version 2 adds the reconciliation manifest
 #: and keeps the same text and artifacts for the same detection, capabilities and stages.
-COMPATIBLE_PLAN_VERSIONS = (1,)
+#: Version 3 adds the document decision. The selection of the `ocr` step selects a
+#: version 2 plan whose page passes differ from the document decision.
+COMPATIBLE_PLAN_VERSIONS = (1, 2)
 #: The stages, besides `ocr_plan`, whose versions name the stored OCR output contract.
 OUTPUT_STAGES = ("ocr_image", "ocr_pdf", "image_pdf", "image_preview", "pdf_preview", "pdf", "index_text")
 
@@ -321,18 +334,149 @@ def choose_pass(found: dict, installed: dict, fallback: dict | None = None) -> d
     return dict(status="unsupported", reason="script_coverage_unavailable", passes=[])
 
 
+def _votes(rows: list[dict]) -> list[dict]:
+    """The detection rows that vote: text, a resolved script and at least one box.
+
+    A row with text and a resolved script without `boxes` raises. The vote has no default
+    weight.
+    """
+    votes = []
+    for row in rows:
+        if not row.get("has_text") or not resolved_script(row):
+            continue
+        if row.get("boxes") is None:
+            raise ValueError(f"The detection row of page {row.get('page_id')} has no box count")
+        if int(row["boxes"]) > 0:
+            votes.append(row)
+    return votes
+
+
+def _language_votes(script: str, votes: list[dict]) -> list[list]:
+    """`[language, boxes, pages]` of each language that votes under `script`, first language first.
+
+    A language votes only when it maps to `script` (Serbian also maps to Latin). Every other
+    page counts as `und` and gives no vote.
+    """
+    totals = {}
+    for row in votes:
+        language = row.get("language") or "und"
+        if LANGUAGE_SCRIPTS.get(language) != script and not (language == "sr" and script == "Latin"):
+            continue
+        boxes, pages = totals.get(language, (0, 0))
+        totals[language] = (boxes + int(row["boxes"]), pages + 1)
+    return [[language, boxes, pages] for language, (boxes, pages) in
+            sorted(totals.items(), key=lambda item: (-item[1][0], item[0]))]
+
+
+def document_decision(rows: list[dict], installed: dict) -> dict:
+    """The one OCR pass of every page with text of a document, from a vote of its pages.
+
+    `rows` are the current detection rows of the eligible pages, with `boxes`. The vote:
+
+    1. The script with the largest box sum wins. A tie goes to the script of the lowest page.
+    2. For `Han`, the `HanT` or `HanS` hint with the larger box sum wins, and a tie gives
+       `HanS`. For another script, the model with the largest box sum is the hint.
+    3. Among the pages of that script, the languages of the script vote with their boxes.
+       `share` is the box sum of the first language over the sum of all voting languages.
+
+    The precedence gives the `reason`:
+
+    * `no_text`: no page has text.
+    * `unresolved_script`: no page votes. `document_script` gives the fallback script.
+    * `no_known_language`: no language votes. The pass is the script model.
+    * `winner`: `share >= VOTE_MIN_SHARE`, and the first language has an installed model.
+    * `script_model`: every other case.
+
+    No reason gives a pass of two languages. `decision_identity` is a digest of the vote
+    inputs, its result and the pass.
+    """
+    text_pages = sum(1 for row in rows if row.get("has_text"))
+    votes = _votes(rows)
+    script, hint, languages, share, language = "", "", [], 0.0, "und"
+    if not text_pages:
+        reason = "no_text"
+    elif not votes:
+        reason = "unresolved_script"
+        fallback = document_script(rows)
+        script, hint = fallback["script"], fallback["model"]
+    else:
+        scripts = {}
+        for row in votes:
+            boxes, first = scripts.get(row["script"], (0, row["page_id"]))
+            scripts[row["script"]] = (boxes + int(row["boxes"]), min(first, row["page_id"]))
+        script = min(scripts, key=lambda name: (-scripts[name][0], scripts[name][1]))
+        chosen = [row for row in votes if row["script"] == script]
+        models = {}
+        for row in chosen:
+            models[row.get("model") or ""] = models.get(row.get("model") or "", 0) + int(row["boxes"])
+        if script == "Han":
+            hint = "HanT" if models.get("HanT", 0) > models.get("HanS", 0) else "HanS"
+        else:
+            hint = min(models, key=lambda name: (-models[name], name))
+        languages = _language_votes(script, chosen)
+        if not languages:
+            reason = "no_known_language"
+        else:
+            exact = languages[0][1] / sum(item[1] for item in languages)
+            # The identity stores a rounded share. The threshold compares the exact share.
+            share = round(exact, 6)
+            first = languages[0][0]
+            model = ("chi_tra" if hint == "HanT" else "chi_sim") if first == "zh" else (
+                "srp_latn" if first == "sr" and script == "Latin" else TESSERACT_LANGUAGES.get(first))
+            if exact >= VOTE_MIN_SHARE and model and model in installed.get("tesseract", []):
+                reason, language = "winner", first
+            else:
+                reason = "script_model"
+    if reason == "no_text":
+        chosen_pass = dict(status="no_text", reason="detected_no_text", passes=[])
+    else:
+        chosen_pass = choose_pass(dict(has_text=1, script=script, model=hint, language=language), installed)
+    decision = dict(reason=reason, script=script, model=hint, language=language, languages=languages, share=share,
+                    threshold=VOTE_MIN_SHARE, text_pages=text_pages, vote_pages=len(votes),
+                    vote_boxes=sum(int(row["boxes"]) for row in votes),
+                    status=chosen_pass["status"], pass_reason=chosen_pass["reason"], passes=chosen_pass["passes"])
+    decision["decision_identity"] = digest(decision)
+    return decision
+
+
+def file_decision(kind: str, rows: list[dict], installed: dict) -> dict:
+    """The decision of one OCR source. A PDF gets `document_decision`.
+
+    An image keeps the decision of its one page (`choose_pass`), in the same fields.
+    """
+    if kind != "image":
+        return document_decision(rows, installed)
+    decision = dict(reason="image_page", detection={key: rows[0].get(key) for key in DETECTOR_FIELDS} if rows else {})
+    chosen = choose_pass(rows[0], installed, document_script(rows)) if rows else dict(
+        status="no_text", reason="detected_no_text", passes=[])
+    decision.update(status=chosen["status"], pass_reason=chosen["reason"], passes=chosen["passes"])
+    decision["decision_identity"] = digest(decision)
+    return decision
+
+
+def detector_digest(row: dict) -> str:
+    """The digest of the six detection fields of one page (`DETECTOR_FIELDS`)."""
+    return digest({key: row.get(key) for key in DETECTOR_FIELDS if key in row})
+
+
 def make_plan(dataset: str, file_hash: str, source_revision: str, kind: str,
               rows: list[dict], installed: dict, segmentation: int, diagnostics: dict | None = None) -> dict:
     """Build deterministic page decisions and a document publication identity.
 
     `installed` holds the model list of each engine. `diagnostics` (for example the
-    `availability` of the engines) goes into the plan outside its digest.
+    `availability` of the engines) goes into the plan outside its digest. The plan stores
+    `file_decision` as `document_decision`, and every page with text gets its pass. A page
+    without text keeps `no_text`.
     """
     pages = []
-    fallback = document_script(rows)
+    decision = file_decision(kind, rows, installed)
     for found in sorted(rows, key=lambda row: row["page_id"]):
-        page = dict(page_id=found["page_id"], detector_version=found.get("detector_version", 0), detector_digest=digest(found),
-                    model=found.get("model", ""), script=found.get("script", ""), language=found.get("language", "und"), **choose_pass(found, installed, fallback))
+        chosen = (dict(status=decision["status"], reason=decision["pass_reason"],
+                       passes=[dict(item) for item in decision["passes"]])
+                  if found.get("has_text") else dict(status="no_text", reason="detected_no_text", passes=[]))
+        page = dict(page_id=found["page_id"], detector_version=found.get("detector_version", 0),
+                    detector_digest=detector_digest(found), model=found.get("model", ""), script=found.get("script", ""),
+                    language=found.get("language", "und"), **chosen)
         for item in page["passes"]:
             item["pass_id"] = digest(dict(page_id=page["page_id"], **item))
         page["page_digest"] = digest(page)
@@ -341,7 +485,7 @@ def make_plan(dataset: str, file_hash: str, source_revision: str, kind: str,
                 source_kind=kind, segmentation=segmentation, artifact_segmentation=ARTIFACT_SEGMENTATION_VERSION,
                 artifact_page_batch=PAGE_BATCH, policy_version=POLICY_VERSION,
                 capability_digest=capability_digest(installed), capabilities=installed, pages=pages, expected_pages=len(pages),
-                page_digest=digest([page["page_digest"] for page in pages]))
+                page_digest=digest([page["page_digest"] for page in pages]), document_decision=decision)
     plan["plan_digest"] = digest(plan)
     if diagnostics is not None:
         plan["diagnostics"] = diagnostics

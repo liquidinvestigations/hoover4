@@ -280,24 +280,33 @@ def test_an_operation_without_steps_fails_before_any_work(monkeypatch):
     assert not started
 
 
-def test_pdf_text_layer_skips_only_windows_1252_language_passes():
-    from tasks.P_admin.updates.pdf_text_layer import keeps_every_letter
-
-    assert keeps_every_letter("tesseract", "eng")
-    assert keeps_every_letter("tesseract", "eng+deu+fra")
-    assert keeps_every_letter("easyocr", "en+fr+de")
-    assert not keeps_every_letter("tesseract", "eng+rus")
-    assert not keeps_every_letter("easyocr", "en+ru")
-    assert not keeps_every_letter("tesseract", "ron")
-    # Codes of one engine do not apply to the other.
-    assert not keeps_every_letter("easyocr", "eng")
+def _part(texts, **values):
+    return dict(dict(collection_dataset="c_ds", hash="h", source_kind="original", engine="tesseract", languages="eng",
+                     segmentation=1, part_index=1, first_page=1, last_page=1, blob_key="derived/x.pdf", size_bytes=9,
+                     page_numbers=list(range(1, len(texts) + 1)), page_texts=texts, borrows_source=0,
+                     publication_epoch=7), **values)
 
 
-def test_pdf_text_layer_languages_have_windows_1252_letters():
-    from tasks.P_admin.updates.pdf_text_layer import WINDOWS_1252_LANGUAGES
+def test_pdf_text_layer_promotes_windows_1252_text_without_a_read():
+    from tasks.P_admin.updates.pdf_text_layer import part_result
 
-    samples = {"deu": "äöüßÄÖÜ„“", "fra": "àâæçéèêëîïôœùûüÿŒŸ«»", "spa": "áéíñóúü¿¡", "por": "ãõâêôç",
-               "swe": "åäöÅÄÖ", "isl": "ðþæöÐÞ", "est": "õäöüšž", "gle": "áéíóú"}
-    for code, letters in samples.items():
-        assert code in WINDOWS_1252_LANGUAGES["tesseract"]
-        letters.encode("cp1252")
+    reads = []
+    def read(key):
+        reads.append(key)
+        return "squares"
+    assert part_result(_part(["Straße, Ærø, «oui»"]), read) == "current"
+    # The language of the pass does not decide: a Russian pass with Western text is promoted too.
+    assert part_result(_part(["hello"], languages="rus"), read) == "current"
+    assert part_result(_part(["Привет"], borrows_source=1), read) == "current"
+    assert part_result(_part(["Привет"], blob_key=""), read) == "current"
+    assert reads == []
+
+
+def test_pdf_text_layer_reads_other_text_and_marks_the_part():
+    from tasks.P_admin.updates.pdf_text_layer import part_result
+
+    # FX3d: an `eng` part whose stored text holds one Cyrillic word.
+    fx3d = _part(["The report says Привет"])
+    assert part_result(fx3d, lambda key: "squares") == "text_layer_defective"
+    assert part_result(fx3d, lambda key: "kept") == "current"
+    assert part_result(fx3d, lambda key: "missing") == "object_missing"
