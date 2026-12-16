@@ -4,12 +4,22 @@ The stage stores evidence for automatic routing and search attributes.
 An image takes one row. Each eligible PDF page takes one row.
 Requests use bounded page batches and retain completed detection rows.
 An image under the OCR size gate stores a successful negative row.
-A render failure stores no negative result for its page.
 The update step selects missing current-version page identities.
-An image that the service cannot decode stores a row with `model` `undecodable`.
-`NotDetectable` marks a PDF page that does not render, so an update continues with the
-other files of its plan and the file stays selected. The rows of the other pages of the
-file are stored first, and `NotDetectable.pages` names the pages that did not render.
+
+Each row has a `status`:
+
+- `rendered`: the page or the image was read, and the row holds the detection result.
+- `render_failed`: `pdftoppm` ended with an error for the page. The row has no text and
+  `model` `render_failed`. The page is covered, so the update step does not select it again.
+  Automatic OCR keeps the earlier text of the page, or ends the file with a terminal error.
+- `rejected`: the service refused the image (413 or 422). The row has no text and `model`
+  `undecodable`.
+
+A row written before the column has an empty status, which means unknown. A failed page
+does not stop its file: the loop stores it and continues with the next page. A render
+timeout or a service failure stores the rows of the pages before it, and the page stays
+missing, so a later run examines it again. An explicit retry (`again`) examines the
+`render_failed` and `rejected` pages again and keeps the other rows.
 
 """
 
@@ -48,6 +58,10 @@ KIND_IMAGE = "image"
 #: The `model` of a row for an image that the service cannot decode. The row has no text, so
 #: the update step selects it no more and OCR sends no request. A retry sends the same bytes.
 UNDECODABLE = "undecodable"
+#: The `model` of a row for a page that did not render. It equals `ocr_recovery.RENDER_FAILED`.
+RENDER_FAILED = "render_failed"
+#: The `status` values of a row.
+STATUS_RENDERED, STATUS_RENDER_FAILED, STATUS_REJECTED = "rendered", "render_failed", "rejected"
 
 
 class NotDetectable(RuntimeError):
@@ -73,7 +87,7 @@ def _row(collection_dataset: str, file_hash: str, kind: str, page: int, found: O
     if found is None:
         return dict(collection_dataset=collection_dataset, hash=file_hash, source_kind=kind, page_id=page,
                     detector_version=OCR_DETECTION_VERSION, has_text=0, box_count=0, script="",
-                    model=UNDECODABLE, language="und", run_time_ms=0)
+                    model=UNDECODABLE, language="und", run_time_ms=0, status=STATUS_REJECTED)
     from tasks.automatic_ocr import LANGUAGE_SCRIPTS
 
     script, model = found.get("script") or "", found.get("model") or ""
@@ -88,7 +102,14 @@ def _row(collection_dataset: str, file_hash: str, kind: str, page: int, found: O
     return dict(collection_dataset=collection_dataset, hash=file_hash, source_kind=kind, page_id=page,
                 detector_version=OCR_DETECTION_VERSION, has_text=1 if found.get("has_text") else 0,
                 box_count=int(found.get("box_count") or 0), script=script, model=model, language=language,
-                run_time_ms=int(found.get("run_time_ms") or 0))
+                run_time_ms=int(found.get("run_time_ms") or 0), status=STATUS_RENDERED)
+
+
+def render_failed_row(collection_dataset: str, file_hash: str, kind: str, page: int) -> dict:
+    """The row of a PDF page that did not render. It has no text and does not vote."""
+    return dict(collection_dataset=collection_dataset, hash=file_hash, source_kind=kind, page_id=page,
+                detector_version=OCR_DETECTION_VERSION, has_text=0, box_count=0, script="",
+                model=RENDER_FAILED, language="und", run_time_ms=0, status=STATUS_RENDER_FAILED)
 
 
 def store_rows(client, rows: List[dict]) -> None:
@@ -137,13 +158,15 @@ def render_page(path: str, page: int) -> Optional[bytes]:
 
 
 def pdf_rows(collection_dataset: str, file_hash: str, kind: str, path: str, pages: Sequence[int],
-             failed: Optional[List[int]] = None) -> List[dict]:
-    """Return one successful detection row for each requested PDF page that renders.
+             failed: Optional[List[int]] = None, rows: Optional[List[dict]] = None) -> List[dict]:
+    """Return one detection row for each requested PDF page.
 
     Without `failed`, the first page that does not render raises `NotDetectable`. With a
-    list, that page is added to it and the next pages continue.
+    list, that page is added to it, it gets a `render_failed` row, and the next pages
+    continue. With `rows`, the rows are appended to that list, so the caller keeps the rows
+    of the earlier pages when a later page raises.
     """
-    rows = []
+    rows = [] if rows is None else rows
     for page in pages:
         try:
             rendered = render_page(path, page)
@@ -153,6 +176,7 @@ def pdf_rows(collection_dataset: str, file_hash: str, kind: str, path: str, page
             if failed is None:
                 raise
             failed.append(page)
+            rows.append(render_failed_row(collection_dataset, file_hash, kind, page))
             continue
         rows.append(_row(collection_dataset, file_hash, kind, page, detect_text(rendered)))
     return rows
@@ -185,7 +209,12 @@ def read_image(client, collection_dataset: str, file_hash: str, path: str) -> by
         return handle.read()
 
 
-def _detect_file(params: StageBatchParams, file: BatchFile) -> str | SkippedOutcome:
+def _detect_file(params: StageBatchParams, file: BatchFile, again: bool = False) -> str | SkippedOutcome:
+    """Store the missing detection rows of one source.
+
+    With `again`, the pages whose current row is `render_failed` or `rejected` are examined
+    again, and their new rows replace the old ones.
+    """
     from database.clickhouse import get_collection_client
     from tasks.P3_parse_files.pdf_parts import source_file
 
@@ -196,10 +225,13 @@ def _detect_file(params: StageBatchParams, file: BatchFile) -> str | SkippedOutc
     with get_collection_client(params.collectionname) as client:
         current = {int(row[0]) for row in client.query(
             "SELECT page_id FROM ocr_detection FINAL WHERE collection_dataset = {cd:String} "
-            "AND hash = {h:String} AND source_kind = {k:String} AND detector_version = {v:UInt16}",
+            "AND hash = {h:String} AND source_kind = {k:String} AND detector_version = {v:UInt16} "
+            "AND NOT ({again:UInt8} AND model IN ({failed:String}, {rejected:String}))",
             parameters={"cd": cd, "h": file.item_hash, "k": "image" if "image" in file.routes else file.source_kind,
-                        "v": OCR_DETECTION_VERSION}).result_rows}
+                        "v": OCR_DETECTION_VERSION, "again": int(again), "failed": RENDER_FAILED,
+                        "rejected": UNDECODABLE}).result_rows}
         rows = []
+        failed: List[int] = []
         if "image" in file.routes:
             if 1 not in current:
                 rows = image_rows(cd, file.item_hash, read_image(client, cd, file.item_hash, file.file_path))
@@ -210,15 +242,19 @@ def _detect_file(params: StageBatchParams, file: BatchFile) -> str | SkippedOutc
             clock = HeartbeatClock()
             pages = [page for page in stored_pdf_pages(client, cd, file.item_hash, file.source_kind)
                      if page not in current]
-            failed: List[int] = []
             with source_file(client, params, file) as path:
                 for start in range(0, len(pages), PAGE_BATCH):
                     clock.beat(f"Detecting OCR pages {start}/{len(pages)}")
-                    rows = pdf_rows(cd, file.item_hash, file.source_kind, path, pages[start:start + PAGE_BATCH], failed)
-                    if rows:
-                        store_rows(client, rows)
-            if failed:
-                raise NotDetectable(f"OCR detection render failed for pages {failed}", failed)
+                    rows = []
+                    try:
+                        pdf_rows(cd, file.item_hash, file.source_kind, path, pages[start:start + PAGE_BATCH],
+                                 failed, rows)
+                    finally:
+                        # A timeout or a service failure keeps the rows of the pages before it.
+                        if rows:
+                            store_rows(client, rows)
+    if failed:
+        log.warning("[P3] OCR detection of %s: pages %s did not render", file.item_hash, failed)
     log.info("[P3] OCR detection of %s: %d rows in %d ms", file.item_hash, len(rows),
              int((time.time() - started) * 1000))
     return "ocr_detection_ok"

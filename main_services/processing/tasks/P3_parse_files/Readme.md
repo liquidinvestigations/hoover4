@@ -215,14 +215,25 @@ The plan diagnostics list such a candidate in `defective` with its reason.
 ### Earlier text of a page that cannot be read again
 
 A page whose current detection is undecodable (`model = undecodable`), or that does not render for detection, keeps usable earlier text of the same source revision, source kind and physical page.
-Detection stores the rows of the pages that render and raises `NotDetectable` with the other pages, and execution plans those pages without text.
+Detection stores a `render_failed` row (`status = render_failed`, `model = render_failed`, no text) for a page that does not render, and continues with the next page. Execution reads those rows and plans the pages without text. A later run does not render them again. An explicit retry of the failed files step examines them again.
 The classifier chooses an exact match of the required pass first, then a candidate whose label is published now, then the candidate rank and identity.
 A ready file decision publishes the text in its base pass, also the `Latin` fallback of a document without votes. Only a file decision without a pass keeps the identity of the earlier text.
 The plan page holds the entry in `retained`, with the original engine, languages, candidate, page and text digest. A later adoption keeps that origin.
 Retained text is not a recognition result, so a later page with current detection never adopts retained text of another identity.
 A valid searchable page of the earlier text is kept. Without one, the part keeps the source page and `pdf_ocr_parts.waived_pages` lists the page. An image keeps no searchable PDF.
 When the source or the page identity of the earlier text cannot be verified (`retained_text_unverified`), or an unrendered page has no earlier text (`render_failed`), the file fails with `OcrRecoveryUnresolved` and keeps its earlier output.
-`UNRESOLVED_REASONS` lists every reason that raises it.
+`UNRESOLVED_REASONS` lists every reason that raises it. The details of the error are the reason, the page and the plan digest.
+
+### Terminal errors
+
+A scoped run that asks for terminal outcomes (`AutomaticOcrScope.terminal`) returns the outcome `terminal` for a cause that belongs to the file.
+The terminal causes are the reasons of `OcrRecoveryUnresolved` and `PdfPageMismatch`. Another attempt with the same inputs gives the same result.
+Every other failure raises: each service status (400, 413, 422, 5xx), a timeout, a connection error, `RemoteOutage`, a cancellation, and a failure of publication, indexing or verification. A 400 for a missing model fails the operation.
+A terminal outcome writes an `automatic_ocr_dispositions` row, a `processing_errors` row of `run_automatic_ocr_files` with the error text, and the selection row `terminal`.
+The disposition holds the mode, the target of the generation, the source revision, the plan digest of the attempt, the cause, the stage, the page and the attempt count.
+It also holds the publication epoch of the newest applied plan of the file when the attempt started. The disposition is valid only while that epoch is unchanged.
+So a later failure of an older attempt is never valid, and a verified publication of the file ends the validity. A publication that is not verified does not change it.
+A `retry` run writes a `retry` disposition, which does not replace the disposition of the original mode.
 A stored part whose page arrays are unequal, repeat a page, or leave the part range or the source is rejected with that reason.
 Preview output written before the current preview is not bound to it (`source_unverified`), and a part of a plan with another source revision is `source_changed`.
 
@@ -727,7 +738,7 @@ rendered at 200 dpi in the worker. The worker sets the language from the script 
 
 Each successful image or page detection stores one `ocr_detection` row.
 An image under the OCR size gate stores a row without text.
-Corrupt images are skipped and do not count as errors. Image metadata records `image_undecodable` when ffprobe reports invalid data, and image OCR and automatic OCR record `ocr_skipped_undecodable` after a 422 answer. Automatic OCR then publishes the image as one page without text, so its update step completes.
+Corrupt images are skipped and do not count as errors. Image metadata records `image_undecodable` when ffprobe reports invalid data, and image OCR records `ocr_skipped_undecodable` after a 422 answer. Automatic OCR raises for every service status, a 422 too, because the status does not separate a defective image from a failure of the service. The image keeps a file error and stays selected.
 Other files that do not open are also skipped outcomes with no `processing_errors` row:
 
 - A table that every reader refuses.
@@ -736,8 +747,11 @@ Other files that do not open are also skipped outcomes with no `processing_error
 - A file with no PDF header.
 - An archive or mail container that opens no member. A container that opens some members and loses others stays an error.
 - A Tika parse failure. Tika service failures and size failures stay errors.
-An image or rendered page that the service cannot decode stores a row without text and with `model` `undecodable`. The update step then selects it no more, and OCR sends no request for it.
-A PDF render failure raises a retryable error before detection rows are stored.
+Each row has a `status`: `rendered`, `render_failed` or `rejected`. A row written before the column has an empty status, which means unknown.
+An image or rendered page that the service cannot decode (413 or 422) stores a `rejected` row without text and with `model` `undecodable`. The update step then selects it no more, and OCR sends no request for it.
+A page that `pdftoppm` does not render stores a `render_failed` row without text and with `model` `render_failed`. The loop continues with the next page, so one failed page does not discard the other pages of its batch.
+A render timeout or a service failure stores the rows of the pages before it and raises. The page stays missing, so a later run examines it again.
+An explicit retry (`_detect_file(..., again=True)`) examines the `render_failed` and `rejected` pages again and keeps the other rows.
 The update step selects earlier detection versions and files without current output. The stage selects no OCR language and no OCR pass.
 A box without the Tesseract service skips the stage. `index_text_pages` writes each value of a
 document with text to `ocr_script` and `ocr_language`. The group workflow uses the patch

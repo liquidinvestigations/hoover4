@@ -44,7 +44,8 @@ Selector contracts, one for each step:
   set on its search rows.
 * `ocr_detection` selects, when the Tesseract service is configured, live images and live
   PDF sources with eligible page identities missing from current-version detection.
-  Settlement: the count is zero.
+  A page with a `render_failed` row is covered with an exception. The detail counts the
+  files with such a page in `render_failed`. Settlement: the count is zero.
 * `tables` selects earlier or failed table readings and missing JSON or delimited readings.
   A current publication remains selected until every matching downstream receipt exists.
   Settlement requires zero selected files.
@@ -684,7 +685,22 @@ def select_ocr_detection(client, ctx: ScopeContext) -> Selection:
         for start in range(0, len(stale), PATHS_SCAN_PAGE):
             extra = _count(client, extra_sql, {**parameters, "d_stale": stale[start:start + PATHS_SCAN_PAGE]}, ctx.scope_id)
             files, size = files + extra[0], size + extra[1]
-    return Selection(files, size, files, hash_sql if files else "", parameters, {"ocr_detection": "on"})
+    return Selection(files, size, files, hash_sql if files else "", parameters,
+                     {"ocr_detection": "on", "render_failed": render_failed_files(client, ctx.scope_id)})
+
+
+def render_failed_files(client, collection_dataset: str) -> int:
+    """The live files with a current `render_failed` detection row.
+
+    Such a page is covered with an exception, so the step does not select it. The count
+    is reported apart from the missing pages.
+    """
+    from tasks.stage_versions import STAGE_VERSIONS
+
+    return int(client.query(
+        "SELECT uniqExact(hash) FROM ocr_detection FINAL WHERE collection_dataset = {cd:String} "
+        "AND detector_version = {v:UInt16} AND model = 'render_failed' AND hash IN (" + _LIVE + ")",
+        parameters={"cd": collection_dataset, "v": STAGE_VERSIONS["ocr_detection"]}).result_rows[0][0])
 
 
 def required_page_columns() -> List[List[str]]:

@@ -114,7 +114,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="All processing stages for these files",
         track=TRACK_MAIN, writes_text=True),
     UpdateStep(
-        step_id="failed_files", scope=SCOPE_DATASET, version=1, stages=tuple(sorted(STAGE_VERSIONS)),
+        step_id="failed_files", scope=SCOPE_DATASET, version=2, stages=tuple(sorted(STAGE_VERSIONS)),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="Failed files",
         explanation="{files} files have a processing error. The failed stages run again for them. "
@@ -153,7 +153,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Image preview creation and verification",
         track=TRACK_MAIN),
     UpdateStep(
-        step_id="ocr_detection", scope=SCOPE_DATASET, version=4, stages=("ocr_detection",),
+        step_id="ocr_detection", scope=SCOPE_DATASET, version=5, stages=("ocr_detection",),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="OCR detection",
         explanation="{files} files have no detected text, script or language. Each image and each page "
@@ -161,7 +161,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Detection, then the search attributes of these files",
         track=TRACK_OCR),
     UpdateStep(
-        step_id="ocr", scope=SCOPE_DATASET, version=5,
+        step_id="ocr", scope=SCOPE_DATASET, version=6,
         stages=("ocr_image", "ocr_pdf", "image_pdf", "image_preview", "pdf", "ocr_detection", "ocr_plan"),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="OCR",

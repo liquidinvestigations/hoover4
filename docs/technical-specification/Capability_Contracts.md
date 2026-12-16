@@ -35,7 +35,7 @@ Source ownership uses [main_services/processing/tasks/P6_index_data](../../main_
 
 ## F-ingest-12
 
-Re-run selected Error pairs through their affected plans. Store a filtered selection snapshot before mutation. Count recovery only when this operation records a matching document outcome and an `ok` or `skipped` task run. Delete older Error rows for every selected pair and every pair with a current Error. Count supported unresolved pairs as still failing and unsupported task names separately. Keep one logical Error row per source execution across recorder retries.
+Re-run selected Error pairs through their affected plans. Store a filtered selection snapshot before mutation. Count recovery only when this operation records a matching document outcome and an `ok` or `skipped` task run. Delete older Error rows for every selected pair and every pair with a current Error. Count supported unresolved pairs as still failing and unsupported task names separately. Retry automatic OCR errors in a scoped run without reopening their plans, and count them recovered when that run verified or reused the file. Keep one logical Error row per source execution across recorder retries.
 
 Source ownership uses [main_services/processing/tasks/P_admin/rerun_selection.py](../../main_services/processing/tasks/P_admin/rerun_selection.py).
 
@@ -55,7 +55,7 @@ Source ownership uses [main_services/processing/tasks/P3_parse_files/pdf_parts.p
 
 Detect every eligible image and PDF page in bounded batches of 32.
 Store detector version, model, script, language, and successful text-presence decisions.
-Keep renderer and detector failures retryable.
+Store the outcome of each page: rendered, render failed or rejected. Store a page that does not render without text, and continue with the next page. Keep the rows of earlier pages when a render timeout or a service failure stops the file, and keep that page missing.
 Choose installed Tesseract coverage first and supported EasyOCR groups when required.
 Build the capability identity of plans and of the OCR update from the engine model lists only.
 Read a list from the engine health answer, or from the newest stored observation while the engine does not answer.
@@ -67,6 +67,8 @@ Record the availability, the origin, the first owner operation, the selection ti
 Run a scoped automatic OCR run only on the sources of one complete selection generation, after a `(hash, source kind)` cursor. Do not run unfinished plans or remove PDF members in it.
 Bind each claim of a scoped run to its step, mode, source kind and generation, so that two runs of one operation do not share a claim.
 Return one outcome for each source of a scoped run: published, reused or terminal. Keep the source pending until a verified outcome.
+Return terminal only for a cause that the worker observes itself: a page that does not render and has no earlier text, a PDF whose page counts differ, and an unresolved recovery. Record a disposition, a file error and the terminal selection row, and continue the run. Keep a disposition valid only while the newest applied publication of the file is the one that its attempt observed. Fail the run for every other failure, which includes every service status, so a shared outage settles nothing.
+Retry automatic OCR errors of the failed files step in a scoped retry run. Examine the pages that did not render or that the service rejected again, and keep the other detection rows. A terminal retry does not replace the disposition of the original mode.
 Reuse the applied publication of a source in a scoped run and in ingestion when the plan identity, the source revision, the mode and advanced coverage, the repair state, the document decision, the passes with their page sets and the live publication with its objects match the current inputs. Refuse the reuse while a repair is open or the plan is not applied. Complete the reuse through the metadata coordinator only while the publication epoch is unchanged. Write no plan, claim, staged output or prepared receipt for a reused source.
 Read the EasyOCR groups from the fixed list that the EasyOCR image installs and reports. No setting selects OCR languages.
 Give every page with text of one PDF the same OCR pass from a vote of its eligible pages, weighted by detection box counts.
@@ -83,7 +85,7 @@ Decide each required pass alone.
 Check before publication that each required page of each pass has exactly one staged result, and name the missing, extra and duplicate pages.
 After the published receipt, verify the live part and result rows of each pass against the plan. Then retire the other labels and the surplus parts of a kept pass, without an object deletion.
 Select for the OCR update the sources without an accepted applied plan, the sources with more than one live text label, result row or part set of one engine, the sources whose applied plan has another document decision, and the sources with an open repair mark or an unresolved recovery.
-Count that work in a complete selection generation of the current target and input revision. When a file has live OCR output under two source kinds, count nothing, write no generation row, and show the message with the file on the step. Run the OCR step as a scoped run over that generation. Settle it when the generation has no pending source, no live source has more than one entry of one engine, except sources with a terminal error, and no selected source keeps a repair mark written before the generation.
+Count that work in a complete selection generation of the current target and input revision. When a file has live OCR output under two source kinds, count nothing, write no generation row, and show the message with the file on the step. Run the OCR step as a scoped run over that generation. Give a source with a valid base disposition a terminal row. Settle it when the generation has no pending source, no live source has more than one entry of one engine, except sources with a terminal error, and no selected source keeps a repair mark written before the generation. Report terminal errors and retained earlier text as separate counts.
 Give an accepted page whose searchable PDF is missing, truncated, of another owner, marked for a repair, waived, or written by text layer 1 with a character outside Windows-1252 new OCR for that pass on that page.
 Keep the usable earlier text of a page whose current detection is undecodable or that does not render. Choose an exact match of the required pass, then a current publication, then the candidate rank. Publish it in the base pass of a ready document decision, also the `Latin` fallback of a document without votes. Publish it under its own identity only when the decision has no pass. Record its original engine, languages, candidate, page and text digest, and keep that origin through later adoptions. Never accept retained text as a recognition result of another identity.
 Keep a valid searchable page of retained text. Without one, keep the source page in the part and record the page in `waived_pages`.

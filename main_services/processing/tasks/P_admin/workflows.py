@@ -213,6 +213,13 @@ AUTOMATIC_OCR_OUTAGE_PATCH = "automatic-ocr-outage-wait"
 AUTOMATIC_OCR_SCOPED_PATCH = "automatic-ocr-scoped-v1"
 
 
+#: A scoped run with the marker of this id asks `run_automatic_ocr_files` for terminal
+#: outcomes (`AutomaticOcrScope.terminal`). A file with a terminal cause then gets a
+#: disposition and a file error, and the run continues. Every other failure still fails the
+#: run after its page, and nothing settles.
+AUTOMATIC_OCR_TERMINAL_PATCH = "automatic-ocr-terminal-errors-v1"
+
+
 def _scoped(params) -> bool:
     """Whether the automatic run reads a selection generation (`AUTOMATIC_OCR_SCOPED_PATCH`)."""
     return params.selection is not None and workflow.patched(AUTOMATIC_OCR_SCOPED_PATCH)
@@ -223,7 +230,19 @@ def _automatic_scope(params, scoped: bool, **fields):
     from tasks.P_admin.automatic_ocr import AutomaticOcrScope
     if scoped:
         fields.update(selection=params.selection, after_kind=params.after_kind, contract=2)
+        if workflow.patched(AUTOMATIC_OCR_TERMINAL_PATCH):
+            fields.update(terminal=True)
     return AutomaticOcrScope(params.collectionname, params.collection_dataset, params.op_id, params.after, **fields)
+
+
+def _terminal(result: dict) -> int:
+    """The sources of a contract 2 result with the outcome `terminal`."""
+    return sum(1 for kinds in result.values() for entry in kinds.values() if entry["outcome"] == "terminal")
+
+
+def _terminal_count(params) -> dict:
+    """The result field of the terminal sources of a run. A run without one has no field."""
+    return {"terminal_files": params.automatic_terminal_files} if params.automatic_terminal_files else {}
 
 
 def _published(result: dict, scoped: bool) -> dict:
@@ -365,7 +384,11 @@ class RerunOcr:
                                                        automatic_files=params.automatic_files + len(hashes)))
 
     async def _automatic_progress(self, params):
-        """Finish independent files before reporting the operation's failed files."""
+        """Finish independent files before reporting the operation's failed files.
+
+        A scoped source with a terminal cause does not count as failed
+        (`AUTOMATIC_OCR_TERMINAL_PATCH`).
+        """
         from tasks.P3_parse_files.parse_common import record_errors_from_results, source_execution_id
         from tasks.failure_chain import is_cancellation
         from tasks.workflow_window import run_with_window
@@ -380,29 +403,36 @@ class RerunOcr:
             if params.automatic_failed_files:
                 raise ApplicationError(f"{params.automatic_failed_files} automatic OCR files failed", non_retryable=True)
             return {"plans":params.phase_one_plans,"files":params.automatic_files,"batches":params.plans,
+                    **_terminal_count(params),
                     "execution_counts":{"plans_run":params.phase_one_plans,"failed_plans":params.failed_plans,
                                         "failed_dataset_steps":params.failed_dataset_steps}}
         hashes = [file["item_hash"] for file in files]
         started = workflow.now()
         run_options = _automatic_ocr_run_options(options)
         async def one(file_hash):
+            """Run one file. Returns 1 when its source ended with a terminal outcome."""
             pinned = dataclasses.replace(scope, hashes=[file_hash])
-            pinned.plans = _published(await workflow.execute_activity("run_automatic_ocr_files", pinned,
-                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **run_options), scoped)
+            result = await workflow.execute_activity("run_automatic_ocr_files", pinned,
+                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **run_options)
+            pinned.plans = _published(result, scoped)
             if scoped and not pinned.plans:
-                return
+                return _terminal(result)
             plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, file_hash)
             await OcrRunPlan()._text_steps(plan, [file_hash], suffix="-automatic", strict=True)
             await workflow.execute_activity("verify_automatic_ocr_files", pinned, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
+            return _terminal(result) if scoped else 0
         results = await run_with_window([lambda h=h: one(h) for h in hashes], 4)
         failed = []
         failed_hashes = []
+        terminal = 0
         for file_hash, result in zip(hashes, results):
             if isinstance(result, BaseException):
                 if is_cancellation(result):
                     raise result
                 failed.append(result)
                 failed_hashes.append(file_hash)
+            else:
+                terminal += result or 0
         await record_errors_from_results(failed,
             source_execution_ids=[source_execution_id(workflow.info().run_id,"automatic-ocr-file",index) for index in range(len(failed))],
             task_ids=["run_automatic_ocr_files"]*len(failed), starts=[started]*len(failed),
@@ -410,7 +440,8 @@ class RerunOcr:
             item_hashes=failed_hashes,op_id=params.op_id)
         workflow.continue_as_new(dataclasses.replace(params, **_cursor(params, files, scoped), plans=params.plans+1,
             automatic_files=params.automatic_files+len(hashes)-len(failed),
-            automatic_failed_files=params.automatic_failed_files+len(failed)))
+            automatic_failed_files=params.automatic_failed_files+len(failed),
+            automatic_terminal_files=params.automatic_terminal_files+terminal))
 
     async def _automatic_tracks(self, params):
         """The automatic run of an OCR-track operation: OCR per file, publication per page.
@@ -418,7 +449,9 @@ class RerunOcr:
         It lists at most 32 files, and runs the OCR of up to `ocr_window` files at once.
         Then one regex scan and one indexing publish the text of the files whose OCR
         succeeded, and one activity verifies them. It makes no NER or embedding request.
-        A file whose OCR failed gets a file error and stays selected. When the page
+        A file whose OCR failed gets a file error and stays selected, and the run fails at
+        its end. A scoped source with a terminal cause gets its disposition and file error
+        in the activity, and does not fail the run (`AUTOMATIC_OCR_TERMINAL_PATCH`). When the page
         publication fails, each successful file is published alone, so one file cannot
         stop the others, and only a file whose own publication fails gets a file error.
         """
@@ -436,7 +469,7 @@ class RerunOcr:
             if params.automatic_failed_files:
                 raise ApplicationError(f"{params.automatic_failed_files} automatic OCR files failed", non_retryable=True)
             return {"plans": params.phase_one_plans, "files": params.automatic_files, "batches": params.plans,
-                    "publication_fallbacks": params.publication_failures,
+                    "publication_fallbacks": params.publication_failures, **_terminal_count(params),
                     "execution_counts": {"plans_run": params.phase_one_plans, "failed_plans": params.failed_plans,
                                          "failed_dataset_steps": params.failed_dataset_steps}}
         hashes = [file["item_hash"] for file in files]
@@ -450,7 +483,7 @@ class RerunOcr:
 
         results = await run_with_window([lambda h=h: ocr(h) for h in hashes],
                                         params.ocr_window or AUTOMATIC_OCR_FILE_WINDOW)
-        failed, failed_hashes, plans = [], [], {}
+        failed, failed_hashes, plans, terminal = [], [], {}, 0
         for file_hash, result in zip(hashes, results):
             if isinstance(result, BaseException):
                 if is_cancellation(result):
@@ -459,6 +492,7 @@ class RerunOcr:
                 failed_hashes.append(file_hash)
             else:
                 plans.update(_published(result, scoped))
+                terminal += _terminal(result) if scoped else 0
         # A scoped source with the outcome `reused` or `terminal` needs no publication.
         succeeded = [h for h in hashes if h not in failed_hashes and (not scoped or h in plans)]
         fallback = False
@@ -494,6 +528,7 @@ class RerunOcr:
         workflow.continue_as_new(dataclasses.replace(params, **_cursor(params, files, scoped), plans=params.plans + 1,
             automatic_files=params.automatic_files + len(hashes) - len(failed),
             automatic_failed_files=params.automatic_failed_files + len(failed),
+            automatic_terminal_files=params.automatic_terminal_files + terminal,
             publication_failures=params.publication_failures + int(fallback)))
 
     async def _publish_automatic(self, params, scope, hashes: list, plans: dict, suffix: str) -> None:

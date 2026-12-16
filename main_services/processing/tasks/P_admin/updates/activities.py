@@ -1011,9 +1011,11 @@ def list_update_detection_plans(params: VirusPlansParams) -> List[str]:
 def detect_update_files(params: TablePlanParams) -> int:
     """Examine the selected files of one plan, one at a time, and store their rows.
 
-    An image that the service cannot decode stores an `undecodable` row and leaves the
-    selection. A PDF that does not render stays selected, and settlement reports it.
-    The other files of the plan continue.
+    An image that the service cannot decode stores a `rejected` row and leaves the
+    selection. A PDF page that does not render stores a `render_failed` row, and the other
+    pages of the file continue (`ocr_detection._detect_file`). The selector reports such
+    pages apart. A file that cannot be examined is logged, and the other files of the plan
+    continue.
     """
     import shutil
 

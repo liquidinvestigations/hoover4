@@ -13,9 +13,6 @@ from tasks.automatic_ocr import (ACCEPTED_POLICY_VERSIONS, UNAVAILABLE, UNKNOWN,
 from tasks.heartbeat import HeartbeatClock, with_heartbeat
 from tasks.P3_parse_files.batch_runner import BatchResult, StageBatchParams, run_batch
 
-# The `ocr_skips` reason of an image that the OCR service refuses (422). The normal OCR stage uses it too.
-OCR_INPUT_UNDECODABLE = "ocr_skipped_undecodable"
-
 
 def write_plan(client, plan, state, reason="", presence=0):
     from database.clickhouse import insert_durable
@@ -105,6 +102,8 @@ def require_engines(jobs, outputs, kind, view):
 
 def detection_rows(client, cd, h, kind, eligible=None):
     """The current detection rows of the eligible pages of one source, with `boxes`.
+
+    A page that did not render has a row with `model` `render_failed` and no text.
 
     `eligible` lists the eligible pages. A row of another page is ignored, so a page that
     is no longer eligible does not fail the coverage check. `None` keeps every row.
@@ -281,25 +280,30 @@ def _execute_file(params, file, total, selection=None, reuse=False):
         view = capability_view()
         render_failed = []
         expected, parts, revision = source_state(client, cd, h, kind, file)
+        retry = (selection or {}).get("mode") == RETRY_MODE
+        if plan is None and retry:
+            # An explicit retry examines the pages that did not render or that the service
+            # refused again before anything else. The other detection rows stay.
+            require_observed(view)
+            with ocr_phases.phase(params.op_id, h, "detection", parent=total):
+                ocr_detection._detect_file(params, file, again=True)
         if plan is None and reuse and not waiting_engines(view):
             current = reuse_publication(client, params, h, kind, expected, revision, view, selection, total)
             if current is not None:
                 return completion(current, "reused")
         if plan is None:
             require_observed(view)
-            with ocr_phases.phase(params.op_id, h, "detection", parent=total):
-                try:
+            if not retry:
+                with ocr_phases.phase(params.op_id, h, "detection", parent=total):
                     ocr_detection._detect_file(params, file)
-                except ocr_detection.NotDetectable as error:
-                    if kind == "image" or not error.pages:
-                        raise
-                    # A page that does not render keeps its earlier text, or fails the file.
-                    render_failed = sorted(error.pages)
         if plan is None:
             rows = detection_rows(client, cd, h, kind, expected)
-            if sorted([row["page_id"] for row in rows] + render_failed) != sorted(expected):
+            if sorted(row["page_id"] for row in rows) != sorted(expected):
                 raise RuntimeError("Automatic OCR detection does not cover every eligible page")
-            rows = sorted(rows + [render_failed_row(page) for page in render_failed], key=lambda row: row["page_id"])
+            # A page that does not render keeps its earlier text, or ends the file with
+            # `OcrRecoveryUnresolved`, a terminal cause.
+            render_failed = sorted(row["page_id"] for row in rows if row["model"] == ocr_detection.RENDER_FAILED)
+            rows = [render_failed_row(row["page_id"]) if row["page_id"] in render_failed else row for row in rows]
             plan = make_plan(cd, h, revision, kind, rows, installed_models(view), PDF_SEGMENTATION_VERSION,
                              diagnostics=dict(availability=availability(view), origin=plan_origin(params, selection),
                                               first_owner_op=params.op_id, selected_at=_utc_now(),
@@ -340,6 +344,9 @@ def _execute_file(params, file, total, selection=None, reuse=False):
         if require_current_claim(client, plan) > plan["claim_version"]:
             return completion(plan)
         outputs = reusable_outputs(client, params.collectionname, plan, read_outputs(client, plan))
+        if retry:
+            # An explicit retry requests a staged skip of an image again.
+            outputs = {identity: output for identity, output in outputs.items() if not output.get("skipped")}
         jobs = expected_outputs(plan, parts)
         from tasks.P3_parse_files.ocr_reconciliation import adoption_jobs
         adoptions = adoption_jobs(plan, parts, jobs)
@@ -445,6 +452,8 @@ def completion(plan, outcome="published"):
 
 #: The mode of an advanced selection. Its coverage comes from the advanced settings.
 ADVANCED_MODE = "advanced"
+#: The mode of an explicit retry of the failed files step.
+RETRY_MODE = "retry"
 
 
 class ReuseRefused(Exception):
@@ -780,20 +789,9 @@ def image_output(params, file, engine, languages, plan):
     from tasks.P3_parse_files.ocr_detection import read_image
     with get_collection_client(params.collectionname) as client:
         image = read_image(client, params.collection_dataset, file.item_hash, file.file_path)
-    try:
-        outcome = run_ocr(engine, languages, image)
-    except Exception as exc:
-        import requests
-        if isinstance(exc, requests.HTTPError) and getattr(exc.response, "status_code", None) == 422:
-            # The OCR service read the bytes and found no image it can process. A retry gets
-            # the same 422. Like the normal OCR stage, store a skip and publish an empty page.
-            from tasks.ocr_targets import STAGE_IMAGE, record_ocr_skips
-            with get_collection_client(params.collectionname) as client:
-                record_ocr_skips(client, params.collection_dataset, file.item_hash, STAGE_IMAGE,
-                                 engine, [languages], OCR_INPUT_UNDECODABLE, getattr(params, "op_id", ""))
-            return dict(engine=engine, languages=languages, pages=[(1, "")], raw_json="",
-                        skipped=OCR_INPUT_UNDECODABLE)
-        raise
+    # Every service status fails the request. A 422 can also come from a missing model or
+    # another failure of the service, so the file stays selected and the operation fails.
+    outcome = run_ocr(engine, languages, image)
     if outcome.engine != engine or outcome.languages != languages:
         raise RuntimeError("OCR service changed the pinned pass identity")
     result = dict(engine=engine, languages=languages, pages=[(1, outcome.text)], raw_json=outcome.raw_json)

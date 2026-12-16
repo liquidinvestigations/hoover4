@@ -397,7 +397,7 @@ change the operation and Error tables, and add document outcomes. The Error repl
 preserves historical rows and creates `processing_errors_identity_ready` last.
 
 **The readiness sentinel names the table that the last table-creating migration creates**.
-It is `ocr_repair_marks_ready`. Update both sentinel copies when a later table-creating migration
+It is `automatic_ocr_dispositions_ready`. Update both sentinel copies when a later table-creating migration
 is added.
 
 ## Table generation ownership
@@ -464,6 +464,10 @@ The `ocr` update step builds a `base` generation when it counts its work (`tasks
 `ocr_repair_marks` names one exact publication of a searchable PDF part that needs new OCR: the pass, segmentation, part index, object key, size and the `updated_at` of the part row in microseconds (`publication_epoch`), with a `reason` and a `state` (`open`, `repaired` or `retired`). Read it with FINAL.
 `ocr_object_checks` holds one row for each range of part objects that the object check read. The newest row of a dataset is its cursor, and `complete = 1` ends a cycle.
 `pdf_ocr_parts.waived_pages` lists the pages of a part that hold retained earlier text and keep the source page without a text layer.
+`ocr_detection.status` is `rendered`, `render_failed` or `rejected`. A row written before the column has an empty status, which means unknown.
+A `render_failed` row also has `model = render_failed` and no text.
+`automatic_ocr_dispositions` holds one row for each terminal error of automatic OCR of a source in one mode: the cause, the stage, the page, the target and the publication epoch that the attempt observed.
+A row is valid only while the newest applied publication epoch of the file equals `observed_publication_epoch` and its target equals the current target of the mode. The key holds both values, so a later failure of an older attempt adds a row that is never valid.
 
 ## NER completion identities
 
@@ -472,4 +476,4 @@ Earlier completion defaults to stage version 1 and remains selectable for replac
 Provider identities remain separate.
 The `entities` processing update stores verified search publication in `processing_output_receipts`.
 Its identity includes provider, extractor, page, source version, and digest.
-The collection readiness sentinel is `ocr_repair_marks_ready`.
+The collection readiness sentinel is `automatic_ocr_dispositions_ready`.

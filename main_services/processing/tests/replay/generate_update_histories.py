@@ -14,6 +14,10 @@ Three sets exist, and each one needs the code of its own revision:
   scoped `RerunOcr`. Use the current code, with ``--set selection``.
 - ``repair``: an `ocr` and `pdf_text` operation whose `pdf_text` scan reports earlier
   tombstones and starts no `RerunOcr`. Use the current code, with ``--set repair``.
+- ``terminal``: an `ocr` step with a selection generation whose scoped run asks for terminal
+  outcomes, and one source ends with a terminal error. Use the current code, with ``--set terminal``.
+- ``retry``: a `failed_files` step with automatic OCR errors, which starts a scoped `retry`
+  run of `RerunOcr`. Use the current code, with ``--set retry``.
 
     python tests/replay/generate_update_histories.py --set tracks --out fixtures/update_histories.json.gz
 
@@ -88,8 +92,10 @@ def fake_activity(args: Sequence[RawValue]):
     if name == "operation_start_params":
         return {}
     if name == "snapshot_processing_update":
-        detail = json.dumps({"generation_id": "g-1"}) if SET["name"] in ("selection", "repair") else "{}"
-        return {"steps": [{"step_id": s, "fingerprint": "F-" + s, "detail": detail if s == "ocr" else "{}",
+        detail = json.dumps({"generation_id": "g-1"}) if SET["name"] in ("selection", "repair", "terminal") else "{}"
+        failed = json.dumps({"automatic_tasks": ["run_automatic_ocr_files"], "manual_tasks": ["run_automatic_ocr_files"]})
+        return {"steps": [{"step_id": s, "fingerprint": "F-" + s,
+                           "detail": detail if s == "ocr" else failed if s == "failed_files" else "{}",
                            "pending": 1} for s in arg["steps"]]}
     if name == "update_windows":
         return {"ocr": 3, "ner": 5, "embed": 7}
@@ -105,7 +111,9 @@ def fake_activity(args: Sequence[RawValue]):
         return [{"item_hash": h, "kind": "original"} for h in ("a1", "a2", "a3", "a4")] if first else []
     if name == "run_automatic_ocr_files":
         if arg.get("contract") == 2:
-            return {h: {"original": {"outcome": "published", "digest": "plan-" + h, "epoch": 1}} for h in arg["hashes"]}
+            # A run that asks for terminal outcomes gets one for the second file.
+            return {h: {"original": {"outcome": "terminal" if arg.get("terminal") and h == "a2" else "published",
+                                     "digest": "plan-" + h, "epoch": 1}} for h in arg["hashes"]}
         return {h: "plan-" + h for h in arg["hashes"]}
     if name == "list_entity_update_hashes":
         return ["e1", "e2"] if first else []
@@ -117,6 +125,12 @@ def fake_activity(args: Sequence[RawValue]):
         return {"unbuilt_parts": 1 if SET["name"] == "repair" else 0}
     if name in ("refresh_update_checks",):
         return 0
+    if name == "select_historical_errors":
+        return {"selected_errors": 4, "plan_hashes": []}
+    if name == "select_automatic_ocr_retry":
+        return {"generation_id": "g-retry", "rows": 4, "origin_mode": "base"}
+    if name == "reconcile_selected_errors":
+        return {"recovered_errors": 3, "still_failing_errors": 1, "unknown_task_errors": 0}
     return None
 
 
@@ -193,7 +207,7 @@ async def generate(set_name: str) -> dict:
             # run ignores the request, as an older worker that takes the signal does.
             from tasks.P_admin.updates.workflows import ProcessingUpdates
 
-            if set_name not in ("selection", "repair"):
+            if set_name not in ("selection", "repair", "terminal", "retry"):
                 handle = await client.start_workflow(ProcessingUpdates.run, id=f"coordinator-{uuid.uuid4().hex[:6]}",
                                                      task_queue="processing-common-queue")
                 await env.sleep(timedelta(minutes=5))
@@ -206,7 +220,8 @@ async def generate(set_name: str) -> dict:
 
             scenarios = ([("update-ocr", ["ocr", "pdf_text"], "ocr"), ("update-ner", ["entities"], "ner"),
                           ("update-vectors", ["vectors"], "vectors")] if set_name == "tracks" else
-                         [("update-ocr", ["ocr"], "ocr")] if set_name == "selection" else
+                         [("update-ocr", ["ocr"], "ocr")] if set_name in ("selection", "terminal") else
+                         [("update-failed", ["failed_files"], "main")] if set_name == "retry" else
                          [("update-ocr", ["ocr", "pdf_text"], "ocr")] if set_name == "repair" else
                          [("update-mixed", ["ocr", "entities", "vectors"], "")])
             for prefix, steps, track in scenarios:
@@ -223,7 +238,7 @@ def main() -> None:
     import logging
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair"), required=True)
+    parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair", "terminal", "retry"), required=True)
     parser.add_argument("--out", type=Path, default=HERE / "fixtures" / "update_histories.json.gz")
     options = parser.parse_args()
     existing = {}

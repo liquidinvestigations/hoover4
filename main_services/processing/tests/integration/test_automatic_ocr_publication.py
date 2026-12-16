@@ -320,12 +320,13 @@ def test_failed_detection_batch_resumes_without_negative_rows(collection, tmp_pa
         with pytest.raises(RuntimeError, match="renderer failure"):
             ocr_detection._detect_file(scope, file)
     with clickhouse.get_collection_client(collection) as client:
-        assert client.query("SELECT count(), sum(has_text) FROM ocr_detection FINAL").result_rows == [(32, 32)]
+        # The rows of the pages before the failure are kept, the failed page stays missing.
+        assert client.query("SELECT count(), sum(has_text) FROM ocr_detection FINAL").result_rows == [(39, 39)]
     with parser_insert_batch() as buffer:
         buffer.index = 0
         ocr_detection._detect_file(scope, file)
     assert rendered.count(1) == 1
-    assert rendered.count(33) == 2
+    assert rendered.count(33) == 1 and rendered.count(40) == 2
     with clickhouse.get_collection_client(collection) as client:
         assert client.query("SELECT count(), sum(has_text) FROM ocr_detection FINAL").result_rows == [(70, 70)]
         assert client.query("SELECT text FROM text_content").result_rows == [("Prior OCR text",)]

@@ -414,7 +414,8 @@ async def run_common_worker():
     from .P4_extract_entities.scan_regex_entities import scan_regex_entities_for_hashes
     from .P5_chunk_embed.workflows import ChunkEmbedForPlan
     from .P6_index_data.workflows import IndexDatasetPlan, RefreshDocumentLocations
-    from .P_admin.automatic_ocr import list_automatic_ocr_files, verify_automatic_ocr_files, verify_ingested_automatic_ocr
+    from .P_admin.automatic_ocr import (list_automatic_ocr_files, select_automatic_ocr_retry, verify_automatic_ocr_files,
+                                        verify_ingested_automatic_ocr)
     from .P_admin.activities import (
         collect_eta_samples,
         drop_collection_database,
@@ -713,6 +714,7 @@ async def run_common_worker():
 
             select_historical_errors,
             reconcile_selected_errors,
+            select_automatic_ocr_retry,
             clear_unattributed_entities,
             list_finished_plans,
 

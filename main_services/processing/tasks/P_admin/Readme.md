@@ -41,8 +41,10 @@ exactly one source of truth in Python.
   in [updates/workflows.py](updates/workflows.py), the steps in [updates/registry.py](updates/registry.py), the counts and
   settlement reads in [updates/selectors.py](updates/selectors.py), and the stage versions in
   [tasks/stage_versions.py](../stage_versions.py)
-- A file that a table reader or the OCR detector cannot process stays selected by its update step,
-  and settlement reports it. The `ocr_detection` message names the first 5 such files, and the
+- A file that a table reader cannot process stays selected by its update step,
+  and settlement reports it. A PDF page that the OCR detector cannot render gets a
+  `render_failed` row, so the `ocr_detection` step does not select it again, and its check
+  detail counts such files in `render_failed`. The `ocr_detection` message names the first 5 such files, and the
   update log names the reason of each. The other files of its plan continue. A service failure
   keeps its Temporal retry.
 - Activities: `ensure_collection_database`, `drop_collection_database`,
@@ -157,7 +159,7 @@ are in [updates/registry.py](updates/registry.py), in run order.
 |---|---|---|---|---|
 | `search_schema` | collection | Search tables that miss a column of the current page schema | `ALTER TABLE ADD COLUMN`. A type difference rebuilds the collection index. | No search table differs from the schema. |
 | `unfinished` | dataset | Unfinished plans and live files without a plan | `ExecutePlans` with every stage | No unfinished plan or file without a plan remains. |
-| `failed_files` | dataset | Files with a current processing error | The historical error selection, `ExecutePlans` on the failed stages, then the reconciliation | The reconciliation recorded the outcome of each selected pair. |
+| `failed_files` | dataset | Files with a current processing error | The historical error selection, `ExecutePlans` on the failed stages, a scoped `retry` run of `RerunOcr` for the automatic OCR errors, then the reconciliation | The reconciliation recorded the outcome of each selected pair. |
 | `virus_scan` | dataset | With `clamav_enabled` on: live files of at most 500 MiB without a completed scan, except files whose last attempt is `skipped_size` or `incomplete`. Earlier `failed` and `skipped_disabled` attempts are selected. | `UpdateDatasetVirusScan` runs `scan_update_files` for each plan on the ClamAV queue. Then it reads pages of at most 100 plans with a verdict. `stale_virus_plan_hashes` lists the files of one plan whose search rows hold another `virus_hit` than their verdict. `IndexDatasetPlan` writes those rows again. `retire_cached_searches` then changes the search cache epoch. | No selected file remains, and no search row of an infected file has `virus_hit` 0. |
 | `tables` | dataset | Earlier or failed table readings, missing JSON or delimited readings, and published tables without complete matching receipts | `UpdateDatasetTables` resumes parsing, entities, signals, embedding, and both indexes for the published generation | Every selected file has complete matching output receipts. |
 | `archive_members` | dataset | Successful split archives without a current complete manifest receipt | Re-extract, scan, reconcile removed descendants, and finish dependent processing | Current manifest receipts are complete. |
@@ -432,12 +434,13 @@ A new detection, an upload with OCR content or a new repair mark changes the fin
 The generation key joins `input` with the input revision of the dataset.
 The check detail holds `generation_id`. A snapshot with a `generation_id` makes the step start a scoped `base` run over that generation, behind `workflow.patched("ocr-selection-generation-v1")`.
 A row leaves `pending` only by a verified outcome: `applied`, `reused` or `terminal`. A deleted file becomes `dropped` at execution.
+A source with a valid `base` disposition (`automatic_ocr_dispositions`, see the Readme of [P3_parse_files](../P3_parse_files/Readme.md)) gets the row `terminal` when the generation is built, so the run does not select it again until its publication epoch or the target changes.
 
 The settlement first marks `applied` the pending rows whose plan, claimed by a run of the generation, is applied. A crash between the apply command and the row update leaves such a row.
 The step settles when the generation has no `pending` row, no live file has more than one text label, result row or part set of one engine and source kind, and no selected file keeps an open repair mark written before the generation.
 A mark written while the step runs changes the input revision, so the coordinator counts the next `ocr` run.
 A file with a `terminal` row keeps its earlier entries and does not block the settlement.
-The message reports the pending files, the files with more than one entry, the files with a searchable PDF that still needs a repair, the files with a terminal error that keep their entries, and the files with a terminal error.
+The message reports the pending files, the files with more than one entry, the files with a searchable PDF that still needs a repair, the files with a terminal error that keep their entries, the files with a terminal error, and the applied files that keep earlier text on a page that cannot be read again. The terminal errors and the retained exceptions are separate counts.
 
 ### Object check
 
@@ -462,6 +465,16 @@ The listing, execution and verification activities receive the selection, and ea
 `run_automatic_ocr_files` with `contract = 2` returns `{hash: {source_kind: {outcome, digest, epoch}}}`, and `outcome` is `published`, `reused` or `terminal`.
 Without `contract = 2` it returns `{hash: plan digest}`.
 Only `published` sources go to publication and verification.
+Behind `workflow.patched("automatic-ocr-terminal-errors-v1")` a scoped run sends `terminal = True`. A source with a terminal cause then returns `terminal` with its disposition and file error, and the run continues. A file with any other failure gets a file error, and the run fails after its last page, so nothing settles. A cancellation stops the run.
+
+### Retry of automatic OCR errors
+
+Behind `workflow.patched("failed-files-automatic-ocr-v1")` the `failed_files` step retries the errors of the stage `ocr_plan` in a scoped run.
+`select_historical_errors` with `scoped_ocr` reopens no plan and clears no NLP or regex state for a file whose only selected errors are automatic OCR errors.
+`select_automatic_ocr_retry` writes a `retry` generation with one row for each live OCR source of those files, and the step starts `RerunOcr` with `{mode: retry, origin_mode: base}`.
+The retry examines the pages with a `render_failed` or `rejected` detection row again and keeps the other rows. It requests a staged image skip of the plan again.
+A `retry` disposition does not replace the `base` disposition. Only a verified publication of the file ends it.
+The reconciliation counts the automatic OCR errors of a file with an `applied` or `reused` retry row as recovered.
 `verify_automatic_ocr_files` sets the selection row to `applied` after the apply command, so a row stays `pending` until a verified outcome.
 A source whose applied publication matches its current inputs gets the outcome `reused`, and `run_automatic_ocr_files` sets its row to `reused`. The conditions are in the Readme of [P3_parse_files](../P3_parse_files/Readme.md).
 A run without a selection calls no patch for it and keeps its earlier commands.

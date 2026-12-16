@@ -87,6 +87,8 @@ class RerunOcrParams:
     selection: dict | None = None
     #: The source kind of the cursor of a scoped run. The cursor is `(after, after_kind)`.
     after_kind: str = ""
+    #: Sources of a scoped run that ended with a terminal error, over every page so far.
+    automatic_terminal_files: int = 0
 
 
 @dataclass

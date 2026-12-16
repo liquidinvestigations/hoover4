@@ -109,6 +109,9 @@ OCR_SELECTION_PATCH = "ocr-selection-generation-v1"
 #: The patch of a `pdf_text` step that marks the parts to repair and starts no `RerunOcr`.
 #: The `ocr` step repairs the marked parts.
 PDF_TEXT_MARKS_PATCH = "pdf-text-repair-marks-v1"
+#: The patch of a `failed_files` step that retries the automatic OCR errors through a scoped
+#: `retry` run of `RerunOcr` (`select_automatic_ocr_retry`), and reopens no plan for them.
+FAILED_FILES_OCR_PATCH = "failed-files-automatic-ocr-v1"
 #: The live operations that one coordinator state can name.
 MAX_ACTIVE_OPS = 64
 IDLE_WAIT = timedelta(minutes=2)
@@ -509,14 +512,23 @@ class RunProcessingUpdate:
         raise ApplicationError(f"no work for update step {step_id}", non_retryable=True)
 
     async def _failed_files(self, params: RunUpdateParams, step: StepParams) -> str:
+        """Retry the selected errors. Behind `FAILED_FILES_OCR_PATCH` the automatic OCR errors run scoped.
+
+        The scoped `retry` run examines the pages that did not render or that the service
+        refused again, and keeps the other detection rows. A source that ends with a
+        terminal cause again gets a `retry` disposition, which does not replace the
+        disposition of the original mode.
+        """
         detail = json.loads(step.step.detail or "{}")
         tasks = list(detail.get("automatic_tasks" if params.automatic else "manual_tasks") or [])
         if not tasks:
             return "no failed file to retry"
+        scoped_ocr = workflow.patched(FAILED_FILES_OCR_PATCH)
+        scope = {"op_id": params.op_id, "collectionname": params.collectionname,
+                 "collection_dataset": params.collection_dataset}
         selection = await workflow.execute_activity(
             "select_historical_errors",
-            {"op_id": params.op_id, "collectionname": params.collectionname,
-             "collection_dataset": params.collection_dataset, "task_names": tasks},
+            {**scope, "task_names": tasks, **({"scoped_ocr": True} if scoped_ocr else {})},
             start_to_close_timeout=timedelta(minutes=60),
             heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
         counts = {}
@@ -526,14 +538,25 @@ class RunProcessingUpdate:
                 {"collectionname": params.collectionname, "collection_dataset": params.collection_dataset,
                  "base_temp_dir": "/tmp/hoover4", "op_id": params.op_id},
                 id=f"update-retry-{params.op_id}", **self._child(params))
+        retry, ocr = {}, {}
+        if scoped_ocr:
+            retry = await workflow.execute_activity(
+                "select_automatic_ocr_retry", scope, start_to_close_timeout=timedelta(minutes=30),
+                heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
+            if retry.get("rows"):
+                ocr = await workflow.execute_child_workflow(
+                    "RerunOcr", {**scope, "automatic_mode": True, **self._ocr_profile(params),
+                                 "selection": {"generation_id": retry["generation_id"], "mode": "retry",
+                                               "origin_mode": retry["origin_mode"]}},
+                    id=f"update-retry-ocr-{params.op_id}", **self._child(params))
         reconciliation = await workflow.execute_activity(
             "reconcile_selected_errors",
-            {"op_id": params.op_id, "collectionname": params.collectionname,
-             "collection_dataset": params.collection_dataset},
+            {**scope, **({"retry_generation": retry["generation_id"]} if retry.get("rows") else {})},
             start_to_close_timeout=timedelta(minutes=60),
             heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
+        extra = {"ocr_files": retry.get("rows", 0), "ocr_terminal_files": ocr.get("terminal_files", 0)} if scoped_ocr else {}
         return json.dumps({"selected_errors": selection.get("selected_errors", 0),
-                           "plans_run": counts.get("plans_run", 0), **reconciliation}, sort_keys=True)
+                           "plans_run": counts.get("plans_run", 0), **reconciliation, **extra}, sort_keys=True)
 
     async def _ocr(self, params: RunUpdateParams, step: StepParams) -> str:
         """Run the OCR step. A snapshot with a selection generation starts a scoped `base` run over it.

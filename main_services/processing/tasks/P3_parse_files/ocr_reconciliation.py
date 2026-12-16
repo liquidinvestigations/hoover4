@@ -231,7 +231,8 @@ def selection_diagnostics(rows: list[dict], plan: dict) -> dict:
 def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recovery.FileEvidence) -> dict:
     """Write page adoptions, retained text and recovery records into the plan, then seal it.
 
-    It raises `OcrRecoveryUnresolved` for a page whose reason is in `UNRESOLVED_REASONS`.
+    It raises `OcrRecoveryUnresolved` for a page whose reason is in `UNRESOLVED_REASONS`. The
+    details of the error are the reason, the page and the digest of the unsealed plan.
     """
     from temporalio.exceptions import ApplicationError
     from tasks.automatic_ocr import output_contract, seal_plan
@@ -246,7 +247,8 @@ def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recove
             if item.reason not in UNRESOLVED_REASONS:
                 raise RuntimeError(f"Automatic OCR recovery has no rule for the reason {item.reason}")
             raise ApplicationError(f"Earlier OCR output cannot be verified, so the previous publication stays: "
-                                   f"{item.reason}", type="OcrRecoveryUnresolved", non_retryable=True)
+                                   f"{item.reason}", item.reason, item.page_id, plan.get("plan_digest", ""),
+                                   type="OcrRecoveryUnresolved", non_retryable=True)
         page = pages[item.page_id]
         page["recovery"] = dict(action=item.action, reason=item.reason)
         notes = {name: sorted(getattr(item, name)) for name in ("replaced", "duplicates", "retired_compatible",

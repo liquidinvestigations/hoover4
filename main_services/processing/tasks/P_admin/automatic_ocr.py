@@ -34,6 +34,9 @@ class AutomaticOcrScope:
     after_kind: str = ""
     #: 2: `run_automatic_ocr_files` returns `{hash: {source_kind: completion}}`.
     contract: int = 0
+    #: With `contract = 2` and a `selection`: a terminal cause returns the outcome `terminal`
+    #: with a disposition and a file error, in place of a raised error (`terminal_cause`).
+    terminal: bool = False
 
 
 #: The live OCR sources of a dataset: images, PDFs without a defect, and PDF previews.
@@ -321,7 +324,8 @@ def build_generation(client, cd: str, wanted: dict, revision: str, installed: di
     """Write a base generation: `building`, then one row for each source, then `complete`.
 
     Returns `{generation_id, rows, read_bytes, reasons}`. `reasons` counts the rows of each
-    reason. A file with output under two source kinds raises `SourceKindConflict` before the
+    reason. A source with a valid base disposition (`valid_dispositions`) gets the state
+    `terminal`, and the other rows get `pending`. A file with output under two source kinds raises `SourceKindConflict` before the
     `building` row, so a repeated check of the same failure writes no generation row.
     """
     from datetime import datetime, timezone
@@ -333,7 +337,10 @@ def build_generation(client, cd: str, wanted: dict, revision: str, installed: di
     require_one_source_kind(reader, cd)
     write_generation(client, cd, generation_id, "base", target, revision, "building", 0, created)
     reasons = selection_reasons(reader, cd, wanted, installed)
-    rows = [[cd, generation_id, h, kind, sorted(found), "pending", _now_us()]
+    # A source with a valid base disposition gets the row `terminal`, so the run does not
+    # select it again. Its reasons stay in the row.
+    terminal = valid_dispositions(reader, cd, "base", target) if reasons else set()
+    rows = [[cd, generation_id, h, kind, sorted(found), "terminal" if (h, kind) in terminal else "pending", _now_us()]
             for (h, kind), found in sorted(reasons.items())]
     for start in range(0, len(rows), SELECTION_INSERT_ROWS):
         insert_durable(client, "automatic_ocr_selection", rows[start:start + SELECTION_INSERT_ROWS],
@@ -418,6 +425,16 @@ def unrepaired_marks(client, cd: str, generation_id: str) -> list:
         parameters={"cd": cd, "g": generation_id}).result_rows]
 
 
+def retained_text_files(client, cd: str, generation_id: str) -> list:
+    """The hashes with an `applied` row of the generation whose applied plan keeps earlier text on a page."""
+    return [row[0] for row in client.query(
+        "SELECT DISTINCT hash FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} AND state = 'applied' "
+        "AND hash IN (SELECT hash FROM automatic_ocr_selection FINAL WHERE collection_dataset = {cd:String} "
+        "AND generation_id = {g:String} AND state = 'applied') "
+        "AND arrayExists(page -> JSONLength(page, 'retained') > 0, JSONExtractArrayRaw(plan_json, 'pages')) "
+        "ORDER BY hash", parameters={"cd": cd, "g": generation_id}).result_rows]
+
+
 def settle_generation(client, cd: str, generation_id: str) -> tuple:
     """The settlement of the `ocr` step: `(settled, message)`.
 
@@ -425,7 +442,10 @@ def settle_generation(client, cd: str, generation_id: str) -> tuple:
     settles when the generation has no `pending` row, no live file has more than one
     text label, result row or part set of one engine and source kind, and no selected file
     keeps an open repair mark that was written before the generation (`unrepaired_marks`). A
-    file with a `terminal` row keeps its earlier entries and is reported apart.
+    file with a `terminal` row keeps its earlier entries and is reported apart. The message
+    counts the terminal errors and the retained exceptions separately: the terminal files
+    that keep more than one entry, and the applied files that keep earlier text
+    (`retained_text_files`).
     """
     repair_applied_rows(client, cd, generation_id)
     states = dict(client.query("SELECT state, count() FROM automatic_ocr_selection FINAL "
@@ -439,10 +459,12 @@ def settle_generation(client, cd: str, generation_id: str) -> tuple:
     remaining = sorted(h for h in duplicates if h not in terminal)
     pending = int(states.get("pending", 0))
     marked = unrepaired_marks(client, cd, generation_id)
+    kept = retained_text_files(client, cd, generation_id)
     message = (f"{pending} files wait for automatic OCR, and {len(remaining)} files have more than one OCR "
                f"entry of one engine. {len(marked)} files have a searchable PDF that still needs a repair. "
                f"{len(retained)} files with a terminal error keep their earlier entries. "
-               f"{len(terminal)} files have a terminal error.")
+               f"{len(terminal)} files have a terminal error. "
+               f"{len(kept)} files keep earlier text on pages that cannot be read again.")
     if remaining or marked:
         message += f" For example {', '.join((remaining + marked)[:5])}."
     return pending == 0 and not remaining and not marked, message
@@ -489,6 +511,179 @@ def selection_descriptors(client, params, rows):
 def mark_selection(client, params, h, source_kind, state):
     """Replace the state of one selection row of a scoped run. A missing row stays missing."""
     set_selection_state(client, params.collection_dataset, params.selection["generation_id"], h, source_kind, state)
+
+
+# ---- terminal errors -----------------------------------------------------------------------
+#
+# A terminal cause belongs to the file, so another attempt with the same inputs gives the same
+# result. Only causes that the worker observes itself are terminal: a page that `pdftoppm` does
+# not render and that has no earlier text, a PDF whose page counts differ (`PdfPageMismatch`),
+# and the reasons of `OcrRecoveryUnresolved`. Every service status, a timeout, a connection
+# error, an outage, a cancellation and a failure of publication, indexing or verification is
+# not terminal, so it fails the operation.
+
+RECOVERY_UNRESOLVED = "OcrRecoveryUnresolved"
+
+
+def terminal_cause(exc: BaseException) -> dict | None:
+    """`{cause, stage, page, attempt_plan_digest}` of a terminal error, or None."""
+    from temporalio.exceptions import ApplicationError
+    from tasks.P3_parse_files.ocr_reconciliation import UNRESOLVED_REASONS
+    from tasks.P3_parse_files.pdf_parts import PDF_PAGE_MISMATCH
+    if not isinstance(exc, ApplicationError):
+        return None
+    details = list(exc.details or ())
+    if exc.type == RECOVERY_UNRESOLVED and details and details[0] in UNRESOLVED_REASONS:
+        return dict(cause=str(details[0]), stage="recovery", page=int(details[1]) if len(details) > 1 else 0,
+                    attempt_plan_digest=str(details[2]) if len(details) > 2 else "")
+    if exc.type == PDF_PAGE_MISMATCH:
+        return dict(cause="pdf_page_mismatch", stage="prepare", page=0, attempt_plan_digest="")
+    return None
+
+
+def _applied_epoch_sql(filtered: bool) -> str:
+    hashes = " AND file_hash IN {hashes:Array(String)}" if filtered else ""
+    return ("SELECT file_hash AS hash, max(receipt_version) AS epoch FROM processing_output_receipts FINAL "
+            "WHERE collection_dataset = {cd:String} AND output_kind = 'automatic_ocr' AND stage = 'published'"
+            + hashes + " AND (file_hash, output_identity) IN (SELECT hash, plan_digest FROM automatic_ocr_plans FINAL "
+            "WHERE collection_dataset = {cd:String} AND state = 'applied') GROUP BY file_hash")
+
+
+def applied_epochs(client, cd: str, hashes: list) -> dict:
+    """The publication epoch of the newest applied plan of each hash. A hash without one is absent.
+
+    A publication that is not verified does not change the value, so a retry that stops
+    before its verification keeps the disposition of the earlier attempt.
+    """
+    return {h: int(epoch) for h, epoch in client.query(
+        _applied_epoch_sql(True), parameters={"cd": cd, "hashes": list(hashes)}).result_rows}
+
+
+def generation_target(client, cd: str, generation_id: str) -> str:
+    rows = client.query("SELECT argMax(target_digest, revision) FROM automatic_ocr_selection_generations "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String}",
+        parameters={"cd": cd, "g": generation_id}).result_rows
+    return rows[0][0] if rows else ""
+
+
+def valid_dispositions_sql() -> str:
+    """The `(hash, source_kind)` with a valid disposition of the mode `m` and the target `t`.
+
+    A disposition is valid while the newest applied publication epoch of the file equals the
+    epoch that its attempt observed. A file without an applied plan has the epoch 0.
+    """
+    return ("SELECT d.hash, d.source_kind FROM (SELECT DISTINCT hash, source_kind, observed_publication_epoch "
+            "FROM automatic_ocr_dispositions FINAL WHERE collection_dataset = {cd:String} AND mode = {m:String} "
+            "AND target_digest = {t:String}) AS d "
+            f"LEFT JOIN ({_applied_epoch_sql(False)}) AS a ON a.hash = d.hash "
+            "WHERE d.observed_publication_epoch = a.epoch")
+
+
+def valid_dispositions(reader, cd: str, mode: str, target: str) -> set:
+    return {(h, kind) for h, kind in reader.rows(valid_dispositions_sql(), {"cd": cd, "m": mode, "t": target})}
+
+
+def record_terminal(params, scope, file, kind: str, exc: BaseException, found: dict, observed: int) -> dict:
+    """Store a terminal outcome: the disposition, a file error and the selection row `terminal`.
+
+    The error row has a stable identity for the operation, the generation and the source, so
+    an activity retry writes the same row. Returns the contract 2 entry with the outcome `terminal`.
+    """
+    from database.clickhouse import get_collection_client, insert_durable
+    from tasks.P2_execute_plan.activities import RecordProcessingErrorsParams, record_processing_errors
+    from tasks.P3_parse_files.parse_common import error_identity, format_temporal_exception_chain
+    from tasks.P3_parse_files.automatic_ocr import source_state
+    cd, h, generation = params.collection_dataset, file.item_hash, params.selection["generation_id"]
+    try:
+        attempt = activity.info().attempt
+    except RuntimeError:
+        attempt = 1
+    with get_collection_client(params.collectionname) as client:
+        try:
+            revision = source_state(client, cd, h, kind, file)[2]
+        except Exception:  # noqa: BLE001 -- a source without prepared parts has no revision
+            revision = ""
+        insert_durable(client, "automatic_ocr_dispositions", [[cd, h, kind, params.selection["mode"],
+            generation_target(client, cd, generation), revision, found["attempt_plan_digest"], int(observed),
+            params.op_id, found["cause"], found["stage"], int(found["page"]), int(attempt), _now_us()]],
+            column_names=["collection_dataset", "hash", "source_kind", "mode", "target_digest", "source_revision",
+                          "attempt_plan_digest", "observed_publication_epoch", "op_id", "cause", "stage", "page",
+                          "attempts", "revision"])
+        # The function body, without the heartbeat wrapper of the activity that runs this code.
+        getattr(record_processing_errors, "__wrapped__", record_processing_errors)(RecordProcessingErrorsParams(params.collectionname, [dict(
+            collection_dataset=cd, hash=h, task_name="run_automatic_ocr_files",
+            error_logs=format_temporal_exception_chain(exc), op_id=params.op_id,
+            error_identity=error_identity(f"{params.op_id}/terminal/{generation}/{kind}", "run_automatic_ocr_files",
+                                          cd, h))]))
+        mark_selection(client, params, h, kind, "terminal")
+    log.warning("[updates] automatic OCR of %s ends with the terminal cause %s (stage %s, page %s)",
+                h, found["cause"], found["stage"], found["page"])
+    return dict(outcome="terminal", digest=found["attempt_plan_digest"], epoch=int(observed))
+
+
+#: The mode of the original attempt of a retry. Only the `ocr` step (`base`) writes the
+#: errors that the failed files step retries now.
+RETRY_ORIGIN_MODE = "base"
+
+
+def build_retry_generation(client, cd: str, op_id: str, hashes: list) -> dict:
+    """Write the `retry` generation of one failed files operation for the live OCR sources of `hashes`.
+
+    The generation id depends on the dataset and the operation, so an activity retry finds
+    the complete generation and writes nothing. Returns `{generation_id, rows}`, or
+    `{rows: 0}` when no hash is a live OCR source.
+    """
+    from datetime import datetime, timezone
+    from database.clickhouse import insert_durable
+    from temporalio.exceptions import ApplicationError
+    generation_id = f"{digest([cd, 'retry', op_id])[:16]}-retry"
+    rows = client.query("SELECT argMax(state, revision), argMax(rows, revision) FROM automatic_ocr_selection_generations "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String}",
+        parameters={"cd": cd, "g": generation_id}).result_rows
+    if rows and rows[0][0] == "complete":
+        return dict(generation_id=generation_id, rows=int(rows[0][1]), origin_mode=RETRY_ORIGIN_MODE)
+    wanted = target()
+    if "waits_for" in wanted:
+        raise ApplicationError(f"The OCR retry waits for the first capability observation of "
+                               f"{', '.join(wanted['waits_for'])}", type="OcrCapabilityUnknown")
+    # One query parameter holds about 1,795 hashes after URL encoding.
+    sources = sorted({(h, kind) for start in range(0, len(hashes), 1000)
+                      for h, kind in client.query(f"SELECT hash, {SOURCE_KIND_SQL} FROM ({OCR_SOURCES_SQL}) "
+                          "WHERE hash IN {h:Array(String)}",
+                          parameters={"cd": cd, "h": hashes[start:start + 1000]}).result_rows})
+    if not sources:
+        return dict(rows=0)
+    target_value = target_digest(wanted)
+    created = datetime.now(timezone.utc).replace(tzinfo=None)
+    write_generation(client, cd, generation_id, "retry", target_value, op_id, "building", 0, created)
+    values = [[cd, generation_id, h, kind, ["retry"], "pending", _now_us()] for h, kind in sources]
+    for start in range(0, len(values), SELECTION_INSERT_ROWS):
+        insert_durable(client, "automatic_ocr_selection", values[start:start + SELECTION_INSERT_ROWS],
+                       column_names=["collection_dataset", "generation_id", "hash", "source_kind", "reasons",
+                                     "state", "revision"])
+    write_generation(client, cd, generation_id, "retry", target_value, op_id, "complete", len(values), created)
+    log.info("[updates] OCR retry selection %s of %s: %d rows", generation_id, cd, len(values))
+    return dict(generation_id=generation_id, rows=len(values), origin_mode=RETRY_ORIGIN_MODE)
+
+
+@activity.defn
+@with_heartbeat
+def select_automatic_ocr_retry(params: dict) -> dict:
+    """The `retry` generation of the automatic OCR errors that a failed files operation selected.
+
+    `params` holds `op_id`, `collectionname` and `collection_dataset`. The hashes are the
+    files of the `selected` error events of the operation whose stage is `ocr_plan`.
+    """
+    from database.clickhouse import get_collection_client
+    from database.operation_ledger import pairs_with_event
+    from tasks.P_admin.rerun_selection import is_automatic_ocr
+    cd = params["collection_dataset"]
+    hashes = sorted({h for h, task_name in pairs_with_event(params["collectionname"], params["op_id"], cd, "selected")
+                     if h and is_automatic_ocr(task_name)})
+    if not hashes:
+        return dict(rows=0)
+    with get_collection_client(params["collectionname"]) as client:
+        return build_retry_generation(client, cd, params["op_id"], hashes)
 
 
 @activity.defn
@@ -588,18 +783,30 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
             file = BatchFile(item_hash=item["item_hash"], file_path=item["path"], file_size_bytes=item["file_size_bytes"],
                              routes=item["routes"], source_kind=item["source_kind"])
             scope = StageBatchParams(params.collectionname, params.collection_dataset, "", [file], params.op_id)
-            with ocr_phases.phase(params.op_id, file.item_hash, "prepare"):
-                if file.routes:
+            if file.routes:
+                with ocr_phases.phase(params.op_id, file.item_hash, "prepare"):
                     from tasks.P3_parse_files.image_preview import make_image_preview, ImagePreviewParams
                     from tasks.P3_parse_files.batch_runner import try_budget_seconds
                     make_image_preview(ImagePreviewParams(params.collectionname, params.collection_dataset, file.item_hash,
                         file.file_path, [], ["image"], try_budget_seconds("make_image_preview_batch", file.file_size_bytes)))
-                else:
-                    prepare_pdf(scope, file, compact=True, automatic=True)
             selection = dict(params.selection, reasons=item.get("reasons") or []) if params.selection else None
-            result = execute_file(scope, file, selection, params.contract)
+            kind = item.get("kind") or ("image" if file.routes else file.source_kind)
+            terminal = params.contract == 2 and params.terminal and bool(params.selection)
+            if terminal:
+                from database.clickhouse import get_collection_client
+                with get_collection_client(params.collectionname) as client:
+                    observed = applied_epochs(client, params.collection_dataset, [file.item_hash]).get(file.item_hash, 0)
+            try:
+                if not file.routes:
+                    with ocr_phases.phase(params.op_id, file.item_hash, "prepare"):
+                        prepare_pdf(scope, file, compact=True, automatic=True)
+                result = execute_file(scope, file, selection, params.contract)
+            except Exception as exc:  # noqa: BLE001 -- only a terminal cause is returned
+                found = terminal_cause(exc) if terminal else None
+                if found is None:
+                    raise
+                result = record_terminal(params, scope, file, kind, exc, found, observed)
             if params.contract == 2:
-                kind = item.get("kind") or ("image" if file.routes else file.source_kind)
                 completed.setdefault(file.item_hash, {})[kind] = result
                 if params.selection and result["outcome"] == "reused":
                     from database.clickhouse import get_collection_client

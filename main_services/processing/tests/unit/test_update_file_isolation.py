@@ -212,6 +212,7 @@ def test_stale_hashes_stay_under_the_field_limit(monkeypatch):
 
     monkeypatch.setattr(selectors, "_count", count)
     monkeypatch.setattr(selectors, "detection_target", lambda: {"ocr_detection": "on"})
+    monkeypatch.setattr(selectors, "render_failed_files", lambda *_a: 0)
     monkeypatch.setattr(selectors, "target_key", lambda *_a: ("", {}))
     monkeypatch.setattr("tasks.P_admin.updates.registry.fingerprint", lambda *_a: "current")
     monkeypatch.setattr("tasks.P6_index_data.location_refresh.list_stale_location_hashes",

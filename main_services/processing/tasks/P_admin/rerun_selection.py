@@ -12,6 +12,12 @@ from tasks.heartbeat import with_heartbeat
 log = logging.getLogger(__name__)
 
 
+def is_automatic_ocr(task_name: str) -> bool:
+    """Whether an Error name belongs to automatic OCR (the stage `ocr_plan`)."""
+    from tasks.stage_versions import canonical_stage
+    return canonical_stage(task_name) == "ocr_plan"
+
+
 def classify_pairs(pairs, plan_hashes_by_hash, stage_is_off) -> dict[str, list]:
     """Classify historical Error pairs before the selector changes stored state."""
     classes = {
@@ -162,7 +168,11 @@ def _plan_hashes_by_hash(
 @activity.defn
 @with_heartbeat
 def select_historical_errors(params: SelectErrorsParams) -> SelectionResult:
-    """Select historical Error rows, clear their stage state and reopen their plans."""
+    """Select historical Error rows, clear their stage state and reopen their plans.
+
+    With `scoped_ocr`, a file whose only selected errors are automatic OCR errors keeps its
+    plans and state. The scoped `retry` run (`select_automatic_ocr_retry`) processes it.
+    """
     from database.operation_ledger import (
         delete_error_pairs,
         event_rows,
@@ -220,7 +230,8 @@ def select_historical_errors(params: SelectErrorsParams) -> SelectionResult:
         )
         activity.heartbeat()
 
-    selected_hashes = sorted({hash for hash, _ in classes["selected"]})
+    selected_hashes = sorted({hash for hash, task_name in classes["selected"]
+                              if not (params.scoped_ocr and is_automatic_ocr(task_name))})
     for values in chunked(selected_hashes):
         clear_nlp_state(params.collectionname, params.collection_dataset, values)
         clear_regex_state(params.collectionname, params.collection_dataset, values)
@@ -278,13 +289,22 @@ def reconcile_selected_errors(params: ReconcileErrorsParams) -> dict:
         ).result_rows
     evidence = {(str(hash), str(task_name)) for hash, task_name, activity_name in rows
                 if str(activity_name) in recovery_activities(str(task_name))}
+    if params.retry_generation:
+        # A verified or reused outcome of the scoped retry proves the automatic OCR errors of the file.
+        with get_collection_client(params.collectionname) as client:
+            done = {str(row[0]) for row in client.query(
+                "SELECT DISTINCT hash FROM automatic_ocr_selection FINAL WHERE collection_dataset = {ds:String} "
+                "AND generation_id = {g:String} AND state IN ('applied', 'reused')",
+                parameters={"ds": params.collection_dataset, "g": params.retry_generation}).result_rows}
+        evidence |= {pair for pair in selected if is_automatic_ocr(pair[1]) and pair[0] in done}
     # A successful Tika task proves recovery for its current and historical Error names.
     evidence |= {(hash, alias) for hash, task_name in list(evidence)
                  for alias in _OUTCOME_NAME_ALIASES.get(task_name, ())}
-    unknown = [pair for pair in selected if recovery_activity(pair[1]) is None]
+    known = (lambda name: recovery_activity(name) is not None
+             or (bool(params.retry_generation) and is_automatic_ocr(name)))
+    unknown = [pair for pair in selected if not known(pair[1])]
     recovered = [pair for pair in selected if pair in evidence and pair not in current]
-    still_failing = [pair for pair in selected
-                     if recovery_activity(pair[1]) is not None and pair not in recovered]
+    still_failing = [pair for pair in selected if known(pair[1]) and pair not in recovered]
 
     for values in chunked(sorted(set(selected) | current)):
         delete_error_pairs(

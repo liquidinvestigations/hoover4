@@ -135,7 +135,7 @@ def test_searchable_pdf_availability_changes_the_publication_target(monkeypatch)
     assert before != capability_digest({"tesseract": ["eng"]})
 
 
-def test_rejected_image_input_is_skipped_with_an_empty_page(monkeypatch):
+def test_a_rejected_image_raises_and_stages_no_empty_page(monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
     import requests
@@ -146,14 +146,11 @@ def test_rejected_image_input_is_skipped_with_an_empty_page(monkeypatch):
     monkeypatch.setattr(ocr_detection, "read_image", lambda *args: b"unreadable")
     error = requests.HTTPError(response=SimpleNamespace(status_code=422))
     monkeypatch.setattr(ocr_client, "run_ocr", lambda *args: (_ for _ in ()).throw(error))
-    skips = []
-    monkeypatch.setattr(ocr_targets, "record_ocr_skips", lambda *args: skips.append(args[1:]))
-    output = automatic_ocr.image_output(
-        SimpleNamespace(collectionname="collection", collection_dataset="dataset", op_id="op"),
-        SimpleNamespace(item_hash="image", file_path="unused"), "tesseract", "eng", {})
-    assert skips == [("dataset", "image", "image", "tesseract", ["eng"], "ocr_skipped_undecodable", "op")]
-    assert output["pages"] == [(1, "")]
-    assert "blob_key" not in output
+    monkeypatch.setattr(ocr_targets, "record_ocr_skips", lambda *args: pytest.fail("no skip"))
+    with pytest.raises(requests.HTTPError):
+        automatic_ocr.image_output(
+            SimpleNamespace(collectionname="collection", collection_dataset="dataset", op_id="op"),
+            SimpleNamespace(item_hash="image", file_path="unused"), "tesseract", "eng", {})
 
 
 def test_an_unresolved_page_takes_the_pass_of_its_document():

@@ -5,7 +5,9 @@ The `legacy-` histories come from the code before the update tracks: one coordin
 and one operation with OCR, NER and vector steps. The `tracks-` histories come from the
 code with tracks: one coordinator run and one operation of each GPU or OCR track. The
 `selection-` histories hold an `ocr` step whose snapshot names a selection generation. The
-`repair-` histories hold a `pdf_text` step that only marks parts. A deployment
+`repair-` histories hold a `pdf_text` step that only marks parts. The `terminal-` histories
+hold a scoped run that asks for terminal outcomes, and the `retry-` histories a
+`failed_files` step that retries automatic OCR errors in a scoped run. A deployment
 replays the legacy histories of running workflows on the current code, so each one must
 give the recorded commands.
 """
@@ -120,8 +122,8 @@ def test_a_selection_snapshot_starts_a_scoped_ocr_run():
     ocr = [e for e in selection.values() if e["workflow_type"] == "RerunOcr"]
     assert ocr and all("automatic-ocr-scoped-v1" in _patches(e) for e in ocr)
     assert all(_input(e)["selection"] == {"generation_id": "g-1", "mode": "base", "origin_mode": ""} for e in ocr)
-    # The `repair-` histories come from later code, which holds the marker too.
-    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("selection-", "repair-"))]:
+    # The `repair-` and `terminal-` histories come from later code, which holds the marker too.
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("selection-", "repair-", "terminal-"))]:
         assert "ocr-selection-generation-v1" not in _patches(entry)
 
 
@@ -135,12 +137,46 @@ def test_a_repair_history_starts_no_ocr_run_for_pdf_text():
         assert "pdf-text-repair-marks-v1" not in _patches(entry)
 
 
+def test_a_terminal_history_asks_for_terminal_outcomes():
+    """Behind the patch, the scoped run asks for terminal outcomes, and a terminal source is not published."""
+    terminal = {k: e for k, e in HISTORIES.items() if k.startswith("terminal-")}
+    ocr = [e for e in terminal.values() if e["workflow_type"] == "RerunOcr"]
+    assert ocr and any("automatic-ocr-terminal-errors-v1" in _patches(e) for e in ocr)
+    inputs = [value for e in ocr for value in _activity_inputs(e, "run_automatic_ocr_files")]
+    assert inputs and all(value["terminal"] is True and value["contract"] == 2 for value in inputs)
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("terminal-", "retry-"))]:
+        assert "automatic-ocr-terminal-errors-v1" not in _patches(entry)
+
+
+def test_a_failed_files_history_retries_automatic_ocr_in_a_scoped_run():
+    retry = {k: e for k, e in HISTORIES.items() if k.startswith("retry-")}
+    runs = [e for e in retry.values() if e["workflow_type"] == "RunProcessingUpdate"]
+    assert runs and all("failed-files-automatic-ocr-v1" in _patches(e) for e in runs)
+    assert all("select_automatic_ocr_retry" in _text(e) and "update-retry-ocr-" in _text(e) for e in runs)
+    ocr = [e for e in retry.values() if e["workflow_type"] == "RerunOcr"]
+    assert ocr and _input(ocr[0])["selection"] == {"generation_id": "g-retry", "mode": "retry", "origin_mode": "base"}
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("retry-")]:
+        assert "failed-files-automatic-ocr-v1" not in _patches(entry)
+
+
 def _input(entry: dict) -> dict:
     """The decoded first input of the workflow of a history."""
     import base64
 
     attributes = entry["history"]["events"][0]["workflowExecutionStartedEventAttributes"]
     return json.loads(base64.b64decode(attributes["input"]["payloads"][0]["data"]))
+
+
+def _activity_inputs(entry: dict, name: str) -> list:
+    """The decoded first inputs of the scheduled activities `name` of a history."""
+    import base64
+
+    found = []
+    for event in entry["history"]["events"]:
+        attributes = event.get("activityTaskScheduledEventAttributes") or {}
+        if attributes.get("activityType", {}).get("name") == name:
+            found.append(json.loads(base64.b64decode(attributes["input"]["payloads"][0]["data"])))
+    return found
 
 
 def _signals(entry: dict) -> list:

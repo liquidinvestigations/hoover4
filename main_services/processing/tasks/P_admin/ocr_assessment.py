@@ -348,7 +348,7 @@ class Batch:
                 eligible = tuple(need[1])
                 revision = source_digest(parts, parts[-1]["last_page"], need[1])
             ranges = tuple((part["first_page"], part["last_page"]) for part in parts)
-        detections = []
+        detections, render_failed = [], []
         for page in (eligible or ()):
             stored = self.detection[(h, detection_kind)].get(page)
             if stored is None:
@@ -356,6 +356,12 @@ class Batch:
                 detections.append(recovery.Detection(page, state))
                 continue
             version, text, script, language, model, boxes = stored
+            if model == recovery.RENDER_FAILED and version == self.detector_version:
+                # A stored page that did not render has no detection. Recovery reads it as a
+                # render failure.
+                detections.append(recovery.Detection(page, recovery.DETECTION_MISSING))
+                render_failed.append(page)
+                continue
             state = recovery.DETECTION_CURRENT if version == self.detector_version else recovery.DETECTION_OUTDATED
             detections.append(recovery.Detection(page, state, text, script or "", model or "", language or "und", version,
                                                  boxes))
@@ -500,7 +506,7 @@ class Batch:
                 if (item.engine, item.languages, page.page_id, page.digest) in relabelled))) for item in candidates]
         evidence = recovery.FileEvidence(self.cd, h, kind, revision, eligible, tuple(detections), tuple(candidates),
                                          applied, tuple(sorted(self.published.get(h, ()))), ranges,
-                                         marks=tuple(mark for mark in self.marks.get(h, [])
+                                         render_failed=tuple(render_failed), marks=tuple(mark for mark in self.marks.get(h, [])
                                                      if mark["source_kind"] == kind))
         return evidence, described
 

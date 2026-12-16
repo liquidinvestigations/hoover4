@@ -172,6 +172,8 @@ EXPECTED_COLLECTION_TABLES = {
     "ocr_repair_marks",
     "ocr_object_checks",
     "ocr_repair_marks_ready",
+    "automatic_ocr_dispositions",
+    "automatic_ocr_dispositions_ready",
     "pdf_ocr_parts",
     "pdf_parts_ready",
 }
