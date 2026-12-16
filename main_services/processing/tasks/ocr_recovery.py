@@ -69,6 +69,10 @@ These identity rules apply.
   Without a valid searchable page the part keeps the source page (`WORK_WAIVE`). When the
   source or the page identity of the earlier text cannot be verified, the page is
   `unresolved` and the previous publication stays.
+* A negative page without earlier text has no text (`detected_undecodable`). When its
+  detection row names a typed cause of the service (`Detection.cause`), the page is
+  `unresolved` with the reason `rejected_undecodable` or `rejected_too_large`, and the file
+  ends with a terminal error.
 * Retained text is not a recognition result. A candidate page with retained ancestry of
   another identity is never accepted for a required pass.
 
@@ -131,6 +135,9 @@ ARTIFACT_WRONG_OWNER = "wrong_owner"
 
 #: The `model` of a detection row for an image that the service cannot decode.
 UNDECODABLE = "undecodable"
+#: The `unresolved` reason of a refused page without earlier text, for each typed cause of the
+#: detection row. A refusal without a typed cause gives `no_text`.
+REJECTED_REASONS = {"undecodable_image": "rejected_undecodable", "image_too_large": "rejected_too_large"}
 #: The character that text layer version 1 wrote for a letter outside Windows-1252.
 BLACK_SQUARE = "■"
 #: The text layer version that keeps every character.
@@ -260,6 +267,10 @@ class Detection:
     #: The detection box count. `None` when unknown. The document vote raises for a page
     #: with text and a resolved script without it.
     boxes: Optional[int] = None
+    #: The typed cause of a refused image (`undecodable_image` or `image_too_large`), and the
+    #: limit of `image_too_large`. Empty for an untyped refusal. Outside the detector digest.
+    cause: str = ""
+    size_limit: str = ""
 
     def row(self) -> dict:
         """The six detection fields of the `detector_digest` of a plan page."""
@@ -578,7 +589,11 @@ def classify_page(evidence: FileEvidence, contract: Contract, found: Detection,
         return result
     if found.model == UNDECODABLE and not found.has_text:
         if not _retain(evidence, contract, found, candidates, decision, result, UNDECODABLE):
-            result.action, result.reason = NO_TEXT, "detected_undecodable"
+            if found.cause in REJECTED_REASONS:
+                # The service named a cause that belongs to the image, so the file ends with a terminal error.
+                result.action, result.reason = UNRESOLVED, REJECTED_REASONS[found.cause]
+            else:
+                result.action, result.reason = NO_TEXT, "detected_undecodable"
         return result
     planned = page_passes(decision, found)
     required = [(item["engine"], item["languages"]) for item in planned["passes"]] if planned["status"] == "ready" else []

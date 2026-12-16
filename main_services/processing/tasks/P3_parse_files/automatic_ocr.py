@@ -789,9 +789,15 @@ def image_output(params, file, engine, languages, plan):
     from tasks.P3_parse_files.ocr_detection import read_image
     with get_collection_client(params.collectionname) as client:
         image = read_image(client, params.collection_dataset, file.item_hash, file.file_path)
-    # Every service status fails the request. A 422 can also come from a missing model or
-    # another failure of the service, so the file stays selected and the operation fails.
-    outcome = run_ocr(engine, languages, image)
+    # Every service status fails the request. A typed answer raises with its cause
+    # (`service_error`), so a file cause can end the file with a terminal error and the
+    # earlier publication stays. An untyped answer of an earlier service raises unchanged.
+    import requests
+    from tasks.ocr_client import service_error
+    try:
+        outcome = run_ocr(engine, languages, image)
+    except requests.HTTPError as exc:
+        raise service_error(exc, engine, plan_digest=plan.get("plan_digest", "")) from exc
     if outcome.engine != engine or outcome.languages != languages:
         raise RuntimeError("OCR service changed the pinned pass identity")
     result = dict(engine=engine, languages=languages, pages=[(1, outcome.text)], raw_json=outcome.raw_json)
@@ -823,12 +829,23 @@ def pdf_output(params, file, engine, languages, part, pages, plan):
             raise RuntimeError("PDF inline source exceeds its input limit")
         inline = base64.b64encode(data).decode()
     selected = [page - part["first_page"] + 1 for page in pages]
-    outcome = build_ocr_pdf(collectionname=params.collectionname, collection_dataset=params.collection_dataset,
-        pdf_hash=file.item_hash, engine=engine, languages=languages, source_key=key, source_bucket=bucket,
-        source_b64=inline, ocr_pages=selected,
-        dest_key=f"derived/automatic-ocr/{params.collection_dataset}/{file.item_hash}/{plan['plan_digest']}/{engine}+{languages}/{part['part_index']}.pdf")
+    import requests
+    from tasks.ocr_client import service_error
+    try:
+        outcome = build_ocr_pdf(collectionname=params.collectionname, collection_dataset=params.collection_dataset,
+            pdf_hash=file.item_hash, engine=engine, languages=languages, source_key=key, source_bucket=bucket,
+            source_b64=inline, ocr_pages=selected,
+            dest_key=f"derived/automatic-ocr/{params.collection_dataset}/{file.item_hash}/{plan['plan_digest']}/{engine}+{languages}/{part['part_index']}.pdf")
+    except requests.HTTPError as exc:
+        # The service numbers the pages of the part from one.
+        raise service_error(exc, engine, part["first_page"], plan["plan_digest"], default_page=0) from exc
     if outcome.engine != engine or outcome.languages != languages or [int(page["page"]) for page in outcome.pages] != selected:
         raise RuntimeError("PDF OCR returned incomplete pinned page identities")
+    # The service reports the engine and the languages that ran for each page. An earlier
+    # service reports them only for the whole PDF.
+    if any(page.get("engine", engine) != engine or page.get("languages", languages) != languages
+           for page in outcome.pages):
+        raise RuntimeError("PDF OCR ran another engine or other languages than the pinned pass")
     return dict(engine=engine, languages=languages, part=part, borrowed=False, blob_key=outcome.dest_key,
                 size_bytes=outcome.size_bytes, pages=[(part["first_page"] + int(page["page"]) - 1, page["text"]) for page in outcome.pages])
 

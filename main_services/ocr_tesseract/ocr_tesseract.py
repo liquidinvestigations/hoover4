@@ -29,6 +29,12 @@ contract with it. That costs 33% on the wire for a payload that is bounded at
 ``OCR_MAX_IMAGE_BYTES`` anyway; PDFs never come through here, they go to the
 OCR'd-PDF service.
 
+A failure answers ``{"detail": {"stage", "upstream_status", "cause", "page", "message"}}``
+(`failure`). Two causes belong to the image: `undecodable_image` (422, the decoder refused the
+bytes) and `image_too_large` (413, with `limit`, the configured limit as ``name=value``). Every
+other cause belongs to the service: `model_missing` and `bad_request` (400), `engine_failed`,
+`detector_failed` and `os_error` (500), `timeout` (504) and `busy` (503).
+
 Backpressure is explicit: a bounded worker pool, a capped queue, and `503` +
 `Retry-After` when the queue is full. The client maps that to a *retryable* Temporal
 error rather than a failure, so a busy OCR tier slows the pipeline down instead of
@@ -38,6 +44,7 @@ filling `processing_errors` with noise.
 import base64
 import binascii
 import io
+import struct
 import logging
 import os
 import shutil
@@ -80,6 +87,13 @@ OCR_SUBPROCESS_TIMEOUT_S = float(os.getenv("OCR_SUBPROCESS_TIMEOUT_S", "300"))
 #: AnyIO's default is 40, below the admission of a large deployment.
 HTTP_THREADS = OCR_CONCURRENCY + OCR_QUEUE_DEPTH + 4
 
+#: Pillow refuses an image with more pixels than this as a decompression bomb.
+MAX_IMAGE_PIXELS = 2 * (Image.MAX_IMAGE_PIXELS or 0)
+
+#: The causes that belong to the image. Another request with the same bytes gets the same answer.
+UNDECODABLE_IMAGE = "undecodable_image"
+IMAGE_TOO_LARGE = "image_too_large"
+
 CONFIG_FINGERPRINT = os.getenv("HOOVER4_CONFIG_FINGERPRINT", "")
 
 
@@ -94,6 +108,44 @@ app = FastAPI(title="hoover4 tesseract OCR", version="1.0", lifespan=lifespan)
 
 _pool = ThreadPoolExecutor(max_workers=OCR_CONCURRENCY, thread_name_prefix="ocr")
 _inflight = threading.Semaphore(OCR_CONCURRENCY + OCR_QUEUE_DEPTH)
+
+
+def failure(status: int, cause: str, message: str, stage: str = "ocr", limit: str = "",
+            headers=None) -> HTTPException:
+    """An error answer that names the stage, the status, the cause and the page."""
+    detail = {"stage": stage, "upstream_status": status, "cause": cause, "page": None, "message": message}
+    if limit:
+        detail["limit"] = limit
+    return HTTPException(status_code=status, detail=detail, headers=headers)
+
+
+class ImageRejected(Exception):
+    """The decoder refused the image. `cause` is `undecodable_image` or `image_too_large`."""
+
+    def __init__(self, cause: str, message: str, limit: str = ""):
+        super().__init__(message)
+        self.cause, self.limit = cause, limit
+
+
+def rejection(exc: ImageRejected, stage: str) -> HTTPException:
+    status = 413 if exc.cause == IMAGE_TOO_LARGE else 422
+    return failure(status, exc.cause, str(exc), stage, exc.limit)
+
+
+def decoder_rejection(image_bytes: bytes):
+    """The `ImageRejected` of bytes that Pillow cannot decode, or None for a decodable image.
+
+    The bytes are in memory, so an `OSError` here is a decode error and not an error of the
+    operating system.
+    """
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            image.load()
+    except Image.DecompressionBombError as exc:
+        return ImageRejected(IMAGE_TOO_LARGE, str(exc), "image_pixels=%d" % MAX_IMAGE_PIXELS)
+    except (OSError, SyntaxError, ValueError, EOFError, IndexError, struct.error) as exc:
+        return ImageRejected(UNDECODABLE_IMAGE, "the image cannot be decoded: %s" % exc)
+    return None
 
 
 class OcrRequest(BaseModel):
@@ -143,6 +195,9 @@ def _run_tesseract(image_bytes: bytes, languages: str, psm: int) -> tuple:
     Uses the TSV output rather than plain text because the per-word confidence is what
     lets several language variants of the same image be scored against each other and a
     winner marked. Storing every variant is only useful if they can be compared.
+
+    When tesseract fails, Pillow reads the bytes. When Pillow cannot decode them either, the
+    function raises `ImageRejected`. Else it raises `RuntimeError` with the tesseract error.
     """
     with tempfile.TemporaryDirectory(prefix="ocr_") as work:
         src = os.path.join(work, "input")
@@ -172,6 +227,10 @@ def _run_tesseract(image_bytes: bytes, languages: str, psm: int) -> tuple:
                                      timeout=remaining)
         if res.returncode != 0:
             stderr = (res.stderr or b"").decode("utf-8", "ignore")[:500]
+            rejected = decoder_rejection(image_bytes)
+            if rejected is not None:
+                raise ImageRejected(rejected.cause, f"tesseract failed ({res.returncode}): {stderr}",
+                                    rejected.limit)
             raise RuntimeError(f"tesseract failed ({res.returncode}): {stderr}")
 
         tsv = (res.stdout or b"").decode("utf-8", "ignore")
@@ -236,35 +295,47 @@ def _read_page(page, model: str) -> str:
     return (result.stdout or b"").decode("utf-8", "replace").strip()
 
 
-def _decoded_request_image(image_b64: str) -> bytes:
+def _decoded_request_image(image_b64: str, stage: str = "ocr") -> bytes:
     try:
         image_bytes = base64.b64decode(image_b64, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=f"image_b64 is not valid base64: {exc}")
+        raise failure(400, "bad_request", f"image_b64 is not valid base64: {exc}", stage)
     if not image_bytes:
-        raise HTTPException(status_code=400, detail="image_b64 decoded to zero bytes")
+        raise failure(400, "bad_request", "image_b64 decoded to zero bytes", stage)
     if len(image_bytes) > OCR_MAX_IMAGE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"image is {len(image_bytes)} bytes, limit is {OCR_MAX_IMAGE_BYTES}",
-        )
+        raise failure(413, IMAGE_TOO_LARGE, f"image is {len(image_bytes)} bytes, limit is {OCR_MAX_IMAGE_BYTES}",
+                      stage, f"image_bytes={OCR_MAX_IMAGE_BYTES}")
     return image_bytes
+
+
+def _detect(image_bytes: bytes):
+    """Decode the image, then run the detection chain. A decode failure raises `ImageRejected`."""
+    rejected = decoder_rejection(image_bytes)
+    if rejected is not None:
+        raise rejected
+    return text_detection.detect(image_bytes, _read_page, _LANGUAGES)
 
 
 @app.post("/detect", response_model=DetectResponse)
 def detect(request: DetectRequest):
     """Report text presence and the script, and read a sample for language identification."""
     if not _inflight.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="OCR queue is full", headers={"Retry-After": "5"})
+        raise failure(503, "busy", "OCR queue is full", "detect", headers={"Retry-After": "5"})
     try:
-        image_bytes = _decoded_request_image(request.image_b64)
+        image_bytes = _decoded_request_image(request.image_b64, "detect")
         started = time.time()
         try:
-            found = _pool.submit(text_detection.detect, image_bytes, _read_page, _LANGUAGES).result()
+            found = _pool.submit(_detect, image_bytes).result()
+        except ImageRejected as exc:
+            raise rejection(exc, "detect")
         except subprocess.TimeoutExpired:
-            raise HTTPException(status_code=504, detail="tesseract timed out")
-        except (RuntimeError, OSError, ValueError, Image.DecompressionBombError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise failure(504, "timeout", "tesseract timed out", "detect")
+        except RuntimeError as exc:
+            raise failure(500, "engine_failed", str(exc), "detect")
+        except OSError as exc:
+            raise failure(500, "os_error", str(exc), "detect")
+        except Exception as exc:
+            raise failure(500, "detector_failed", f"{type(exc).__name__}: {exc}", "detect")
         return DetectResponse(has_text=found.has_text, box_count=found.box_count,
                               confident_boxes=found.confident_boxes, script=found.script,
                               model=found.model, text=found.text,
@@ -292,6 +363,9 @@ async def health():
         "queue_depth": OCR_QUEUE_DEPTH,
         "http_threads": HTTP_THREADS,
         "max_image_bytes": OCR_MAX_IMAGE_BYTES,
+        # The limits that an `image_too_large` answer names. The worker compares them with
+        # the limit of a stored terminal error.
+        "limits": {"image_bytes": OCR_MAX_IMAGE_BYTES, "image_pixels": MAX_IMAGE_PIXELS},
         "config_fingerprint": CONFIG_FINGERPRINT,
     }
 
@@ -301,11 +375,7 @@ def ocr(request: OcrRequest, response: Response):
     if not _inflight.acquire(blocking=False):
         # Shed load rather than queue without bound. The client turns this into a
         # retryable Temporal error, so the work is rescheduled rather than lost.
-        raise HTTPException(
-            status_code=503,
-            detail="OCR queue is full",
-            headers={"Retry-After": "5"},
-        )
+        raise failure(503, "busy", "OCR queue is full", headers={"Retry-After": "5"})
     try:
         image_bytes = _decoded_request_image(request.image_b64)
 
@@ -314,20 +384,22 @@ def ocr(request: OcrRequest, response: Response):
         if missing:
             # A clear 400 beats a tesseract error buried in stderr: the fix is an image
             # rebuild or a settings change, not a retry.
-            raise HTTPException(
-                status_code=400,
-                detail=f"language(s) {missing} not installed; available: {_LANGUAGES}",
-            )
+            raise failure(400, "model_missing", f"language(s) {missing} not installed; available: {_LANGUAGES}")
 
         started = time.time()
         try:
             text, confidence, words = _pool.submit(
                 _run_tesseract, image_bytes, request.languages, request.psm
             ).result()
+        except ImageRejected as exc:
+            raise rejection(exc, "ocr")
         except subprocess.TimeoutExpired:
-            raise HTTPException(status_code=504, detail="tesseract timed out")
+            raise failure(504, "timeout", "tesseract timed out")
         except RuntimeError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            # The image decodes, so the failure belongs to tesseract or its models.
+            raise failure(500, "engine_failed", str(exc))
+        except OSError as exc:
+            raise failure(500, "os_error", str(exc))
 
         return OcrResponse(
             text=text,

@@ -14,6 +14,14 @@ automatic OCR plan chose. It parses `psm` off the request and ignores it: page s
 a Tesseract concept with no EasyOCR equivalent, and rejecting a field the shared client
 always sends would make the two engines un-substitutable at the call site for no gain.
 
+Failures name their cause
+-------------------------
+A failure answers ``{"detail": {"stage", "upstream_status", "cause", "page", "message"}}``,
+as the Tesseract service does. Two causes belong to the image: `undecodable_image` (422) and
+`image_too_large` (413, with `limit` as ``name=value``). Every other cause belongs to the
+service: `bad_request`, `model_missing` and `language_set_unusable` (400), `reader_unavailable`
+for a Reader that cannot be built and `engine_failed` (500), and `busy` (503).
+
 Why the concurrency is one, and why it is enforced here
 ------------------------------------------------------
 Two concurrent ``readtext`` calls in a single process park every thread in
@@ -38,7 +46,9 @@ remote trigger.
 
 import base64
 import binascii
+import io
 import logging
+import struct
 import os
 import threading
 import time
@@ -124,6 +134,46 @@ log.info(
 )
 
 CONFIG_FINGERPRINT = os.getenv("HOOVER4_CONFIG_FINGERPRINT", "")
+
+#: Pillow refuses an image with more pixels than this as a decompression bomb.
+MAX_IMAGE_PIXELS = 2 * (Image.MAX_IMAGE_PIXELS or 0)
+#: The causes that belong to the image. Another request with the same bytes gets the same answer.
+UNDECODABLE_IMAGE = "undecodable_image"
+IMAGE_TOO_LARGE = "image_too_large"
+
+
+def failure(status: int, cause: str, message: str, limit: str = "", headers=None) -> HTTPException:
+    """An error answer that names the stage, the status, the cause and the page."""
+    detail = {"stage": "ocr", "upstream_status": status, "cause": cause, "page": None, "message": message}
+    if limit:
+        detail["limit"] = limit
+    return HTTPException(status_code=status, detail=detail, headers=headers)
+
+
+class ImageRejected(Exception):
+    """The decoder refused the image. `cause` is `undecodable_image` or `image_too_large`."""
+
+    def __init__(self, cause: str, message: str, limit: str = ""):
+        super().__init__(message)
+        self.cause, self.limit = cause, limit
+
+
+def decode_rgb(image_bytes: bytes):
+    """The image as an RGB array. Bytes that Pillow cannot decode raise `ImageRejected`.
+
+    The bytes are in memory, so an `OSError` here is a decode error and not an error of the
+    operating system.
+    """
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as handle:
+            # EasyOCR takes RGB. A palette or CMYK scan otherwise reaches it as the wrong
+            # channel count and fails inside the detector.
+            return np.array(handle.convert("RGB"))
+    except Image.DecompressionBombError as exc:
+        raise ImageRejected(IMAGE_TOO_LARGE, str(exc), "image_pixels=%d" % MAX_IMAGE_PIXELS)
+    except (OSError, SyntaxError, ValueError, EOFError, IndexError, struct.error) as exc:
+        raise ImageRejected(UNDECODABLE_IMAGE, "the image cannot be decoded: %s" % exc)
+
 
 app = FastAPI(title="hoover4 easyocr", version="1.0")
 # Every route except /health needs the GPU key (gpu_key.py). The start stops without it.
@@ -250,13 +300,7 @@ def _run_easyocr(image_bytes: bytes, codes: List[str]) -> tuple:
     that a consumer can score an EasyOCR variant against a Tesseract one without knowing
     which engine produced it.
     """
-    import io
-
-    with Image.open(io.BytesIO(image_bytes)) as handle:
-        # EasyOCR takes RGB; a palette or CMYK scan otherwise reaches it as the wrong
-        # channel count and fails inside the detector rather than here.
-        image = np.array(handle.convert("RGB"))
-
+    image = decode_rgb(image_bytes)
     reader = _get_reader(codes)
     detections = reader.readtext(image, detail=1, paragraph=False)
 
@@ -318,6 +362,8 @@ def health():
         "concurrency": OCR_CONCURRENCY,
         "queue_depth": OCR_QUEUE_DEPTH,
         "max_image_bytes": OCR_MAX_IMAGE_BYTES,
+        # The limits that an `image_too_large` answer names.
+        "limits": {"image_bytes": OCR_MAX_IMAGE_BYTES, "image_pixels": MAX_IMAGE_PIXELS},
         "config_fingerprint": CONFIG_FINGERPRINT,
     }
 
@@ -327,45 +373,42 @@ def ocr(request: OcrRequest, response: Response):
     if not _inflight.acquire(blocking=False):
         # Shed load rather than queue without bound. The client turns this into a
         # retryable Temporal error, so the work is rescheduled rather than lost.
-        raise HTTPException(
-            status_code=503,
-            detail="OCR queue is full",
-            headers={"Retry-After": "5"},
-        )
+        raise failure(503, "busy", "OCR queue is full", headers={"Retry-After": "5"})
     try:
         try:
             image_bytes = base64.b64decode(request.image_b64, validate=True)
         except (binascii.Error, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=f"image_b64 is not valid base64: {exc}")
+            raise failure(400, "bad_request", f"image_b64 is not valid base64: {exc}")
 
         if not image_bytes:
-            raise HTTPException(status_code=400, detail="image_b64 decoded to zero bytes")
+            raise failure(400, "bad_request", "image_b64 decoded to zero bytes")
         if len(image_bytes) > OCR_MAX_IMAGE_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"image is {len(image_bytes)} bytes, limit is {OCR_MAX_IMAGE_BYTES}",
-            )
+            raise failure(413, IMAGE_TOO_LARGE, f"image is {len(image_bytes)} bytes, limit is {OCR_MAX_IMAGE_BYTES}",
+                          f"image_bytes={OCR_MAX_IMAGE_BYTES}")
 
         codes = _split_languages(request.languages)
         if not codes:
-            raise HTTPException(status_code=400, detail="languages is empty")
+            raise failure(400, "bad_request", "languages is empty")
         unusable = sorted(set(codes) - set(loadable_languages()))
         if unusable:
-            raise HTTPException(status_code=400,
-                                detail=f"the image has no models for {'+'.join(unusable)}")
+            raise failure(400, "model_missing", f"the image has no models for {'+'.join(unusable)}")
 
         started = time.time()
         try:
             text, confidence, words = _pool.submit(_run_easyocr, image_bytes, codes).result()
+        except ImageRejected as exc:
+            raise failure(413 if exc.cause == IMAGE_TOO_LARGE else 422, exc.cause, f"easyocr failed: {exc}",
+                          exc.limit)
         except ValueError as exc:
             # EasyOCR raises this for a language set it cannot build a Reader for (codes
             # from incompatible scripts, or a code it does not know). The fix is a
             # settings change, not a retry, so it must not look retryable.
-            raise HTTPException(status_code=400, detail=f"unusable language set {codes}: {exc}")
+            raise failure(400, "language_set_unusable", f"unusable language set {codes}: {exc}")
         except ReaderBuildError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            # The service cannot build the Reader. Another image gets the same answer.
+            raise failure(500, "reader_unavailable", str(exc))
         except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"easyocr failed: {exc}")
+            raise failure(500, "engine_failed", f"easyocr failed: {exc}")
 
         return OcrResponse(
             text=text,

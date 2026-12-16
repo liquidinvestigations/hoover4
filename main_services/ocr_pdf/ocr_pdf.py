@@ -143,6 +143,15 @@ def validate_dest_key(dest_key: str) -> str:
     return key
 
 
+def failure(status: int, cause: str, message: str, stage: str = "pdf", limit: str = "",
+            headers=None) -> HTTPException:
+    """An error answer that names the stage, the upstream status, the cause and the page."""
+    detail = {"stage": stage, "upstream_status": None, "cause": cause, "page": None, "message": message}
+    if limit:
+        detail["limit"] = limit
+    return HTTPException(status_code=status, detail=detail, headers=headers)
+
+
 def run_renderer(source: str, destination: str, engine: str, languages: str,
                  dpi: int, mode="pdf", ocr_pages=None, words=None) -> dict:
     """Run PDFium in one child process and return its page results."""
@@ -155,21 +164,23 @@ def run_renderer(source: str, destination: str, engine: str, languages: str,
             text=True, capture_output=True, timeout=RENDER_TIMEOUT_SECONDS, check=False,
         )
     except subprocess.TimeoutExpired:
-        raise HTTPException(504, "the renderer timed out on this PDF")
+        raise failure(504, "render_timeout", "the renderer timed out on this PDF", "render")
     finally:
         os.unlink(options_path)
     if result.returncode < 0:
+        # A signal can come from the PDF or from this host, for example the memory limit of
+        # the container. It is not a cause that belongs to the file.
         name = signal.Signals(-result.returncode).name
-        raise HTTPException(422, "the renderer stopped with signal %s on this PDF" % name)
+        raise failure(500, "renderer_signal", "the renderer stopped with signal %s on this PDF" % name, "render")
     try:
         body = json.loads(result.stdout.splitlines()[-1])
     except (IndexError, json.JSONDecodeError):
-        raise HTTPException(500, "the renderer returned no result")
+        raise failure(500, "renderer_without_result", "the renderer returned no result", "render")
     if not body.get("ok"):
         raise HTTPException(body.get("status", 500), body.get("detail", "renderer failed"),
                             headers=body.get("headers") or None)
     if result.returncode != 0 or not os.path.isfile(destination):
-        raise HTTPException(500, "the renderer wrote no PDF")
+        raise failure(500, "renderer_without_result", "the renderer wrote no PDF", "render")
     return body
 
 
@@ -185,10 +196,11 @@ def write_inline_source(encoded, destination, field):
                     raise ValueError("base64 padding precedes the end")
                 size += len(block)
                 if size > MAX_PDF_BYTES:
-                    raise HTTPException(413, "the source exceeds the input byte limit")
+                    raise failure(413, "source_too_large", "the source exceeds the input byte limit",
+                                  limit="source_bytes=%d" % MAX_PDF_BYTES)
                 handle.write(block)
     except (binascii.Error, ValueError) as exc:
-        raise HTTPException(400, "%s is not valid base64: %s" % (field, exc))
+        raise failure(400, "bad_request", "%s is not valid base64: %s" % (field, exc))
 
 
 def fetch_source(client, bucket, key, destination):
@@ -196,12 +208,13 @@ def fetch_source(client, bucket, key, destination):
     try:
         size = client.stat_object(bucket, key).size
         if size > MAX_PDF_BYTES:
-            raise HTTPException(413, "the source exceeds the input byte limit")
+            raise failure(413, "source_too_large", "the source exceeds the input byte limit",
+                          limit="source_bytes=%d" % MAX_PDF_BYTES)
         client.fget_object(bucket, key, destination)
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(404, "cannot read %r: %s" % (key, exc))
+        raise failure(404, "source_unreadable", "cannot read %r: %s" % (key, exc))
 
 
 @app.get("/health")
@@ -250,22 +263,20 @@ async def health():
 @app.post("/ocr-pdf", response_model=OcrPdfResponse)
 def ocr_pdf(request: OcrPdfRequest, response: Response):
     if not _inflight.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="OCR-PDF queue is full",
-                            headers={"Retry-After": "10"})
+        raise failure(503, "busy", "OCR-PDF queue is full", headers={"Retry-After": "10"})
     try:
         try:
             dest_key = validate_dest_key(request.dest_key)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise failure(400, "bad_request", str(exc))
 
         if not request.languages.strip():
-            raise HTTPException(status_code=400,
-                                detail="languages must not be empty: it is part of the storage key")
+            raise failure(400, "bad_request", "languages must not be empty: it is part of the storage key")
         if request.engine not in OCR_ENDPOINTS:
-            raise HTTPException(status_code=400, detail=f"unknown OCR engine {request.engine!r}")
+            raise failure(400, "bad_request", f"unknown OCR engine {request.engine!r}")
 
         if request.inline and request.source_key and not (request.source_b64 or request.pdf_b64):
-            raise HTTPException(400, "an inline request sends its source in source_b64 or pdf_b64")
+            raise failure(400, "bad_request", "an inline request sends its source in source_b64 or pdf_b64")
         bucket = (request.bucket or "").strip() or S3_BUCKET
         started = time.time()
         client = None if request.inline else _s3()
@@ -279,12 +290,13 @@ def ocr_pdf(request: OcrPdfRequest, response: Response):
             elif request.source_key:
                 fetch_source(client, request.source_bucket.strip() or bucket, request.source_key, source)
             else:
-                raise HTTPException(400, "one of source_key, source_b64 or pdf_b64 is required")
+                raise failure(400, "bad_request", "one of source_key, source_b64 or pdf_b64 is required")
             size = os.path.getsize(source)
             if not size:
-                raise HTTPException(400, "the source is zero bytes")
+                raise failure(400, "bad_request", "the source is zero bytes")
             if size > MAX_PDF_BYTES:
-                raise HTTPException(413, "the source exceeds the input byte limit")
+                raise failure(413, "source_too_large", "the source exceeds the input byte limit",
+                              limit="source_bytes=%d" % MAX_PDF_BYTES)
             try:
                 result = _pool.submit(
                     run_renderer, source, destination, request.engine, request.languages,
@@ -293,8 +305,9 @@ def ocr_pdf(request: OcrPdfRequest, response: Response):
             except HTTPException:
                 raise
             except Exception as exc:
+                # An error of this process, for example a full disk. The child reads the PDF.
                 log.warning("[ocr-pdf] assembly failed for %s", dest_key, exc_info=True)
-                raise HTTPException(422, "could not assemble the PDF: %s" % exc)
+                raise failure(500, "service_failed", "could not assemble the PDF: %s" % exc)
             digest = hashlib.sha3_256()
             with open(destination, "rb") as handle:
                 for block in iter(lambda: handle.read(1024 * 1024), b""):
@@ -313,7 +326,9 @@ def ocr_pdf(request: OcrPdfRequest, response: Response):
             return OcrPdfResponse(
                 page_count=result["page_count"], pages_with_text=result["pages_with_text"],
                 pages=result["pages"], size_bytes=size_bytes, blob_hash=digest.hexdigest(),
-                engine=request.engine, languages=request.languages, dest_key=dest_key,
+                # What the OCR tier reports that it ran. The caller compares it with its request.
+                engine=result.get("engine") or request.engine,
+                languages=result.get("languages") or request.languages, dest_key=dest_key,
                 run_time_ms=run_time_ms, pdf_b64=encoded,
             )
     finally:

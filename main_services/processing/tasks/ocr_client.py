@@ -47,6 +47,67 @@ class OcrOutcome:
     provider: str
 
 
+# ---- typed failures ------------------------------------------------------------------------
+#
+# An OCR service answers a failure with `{"detail": {stage, upstream_status, cause, page, message}}`,
+# and `limit` (`name=value`) for `image_too_large`. Only two causes belong to the image, so
+# another request with the same bytes gets the same answer. An earlier service answers
+# without a typed detail. Its failures then have no cause, and none of them ends a file.
+
+#: The file causes of a service and the terminal cause of automatic OCR for each one.
+FILE_CAUSES = {"undecodable_image": "rejected_undecodable", "image_too_large": "rejected_too_large"}
+#: The `type` of the `ApplicationError` of a typed failure. Its one detail is the failure dict.
+SERVICE_REJECTED = "OcrServiceRejected"
+
+
+def typed_failure(exc: BaseException) -> Optional[dict]:
+    """The typed detail of a failed service answer, with `status`, or None for an untyped answer."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or not detail.get("cause"):
+        return None
+    return dict(detail, status=response.status_code)
+
+
+def file_cause(found: Optional[dict]) -> bool:
+    """Whether a typed failure belongs to the image. `image_too_large` needs its limit."""
+    return bool(found) and found.get("cause") in FILE_CAUSES and (
+        found["cause"] != "image_too_large" or bool(found.get("limit")))
+
+
+def engine_limit(engine: str, limit: str) -> str:
+    """A limit of a service as `engine/name=value`, the form that the worker stores."""
+    return f"{engine}/{limit}" if limit else ""
+
+
+def service_error(exc: BaseException, engine: str, first_page: int = 1, plan_digest: str = "",
+                  default_page: int = 1) -> BaseException:
+    """The `ApplicationError` of a typed failure, or `exc` itself for an untyped answer.
+
+    The detail holds the stage, the status, the upstream status, the cause, the physical page
+    (`first_page` plus the local page minus one, or `default_page` when the answer names no
+    page), the limit and the plan digest, so they cross the Temporal boundary. A file cause
+    does not retry, because the same bytes get the same answer.
+    """
+    from temporalio.exceptions import ApplicationError
+    found = typed_failure(exc)
+    if found is None:
+        return exc
+    local = found.get("page")
+    detail = dict(stage=str(found.get("stage") or ""), status=int(found["status"]),
+                  upstream_status=found.get("upstream_status"), cause=str(found["cause"]),
+                  page=first_page + int(local) - 1 if isinstance(local, int) else default_page,
+                  limit=engine_limit(engine, str(found.get("limit") or "")), engine=engine, plan_digest=plan_digest)
+    return ApplicationError(f"The {engine} OCR service answered {detail['status']} at the stage {detail['stage']} "
+                            f"with the cause {detail['cause']} on page {detail['page']}: {found.get('message', '')}",
+                            detail, type=SERVICE_REJECTED, non_retryable=file_cause(found))
+
+
 def _endpoints_for(engine: str) -> List[Tuple[str, str]]:
     """Ordered `(provider, url)` for one engine. Empty entries are skipped downstream."""
     if engine == ENGINE_TESSERACT:
@@ -104,8 +165,10 @@ def run_ocr(engine: str, languages: str, image_bytes: bytes,
 def detect_text(image_bytes: bytes) -> Optional[dict]:
     """The `/detect` answer of the Tesseract service for one image.
 
-    Returns `None` when the service read the bytes and found no processable image, because
-    a retry sends the same bytes. Every other failure raises and takes the Temporal retry.
+    A typed file cause returns `{"rejection": cause, "size_limit": engine/name=value}`, because
+    a retry sends the same bytes. An earlier service without a typed answer returns `None` for
+    413 and 422. Every other failure raises and takes the Temporal retry: a typed service
+    cause raises the `ApplicationError` of `service_error`.
     """
     import requests
 
@@ -115,20 +178,29 @@ def detect_text(image_bytes: bytes) -> Optional[dict]:
         result = post_json(endpoints, {"image_b64": base64.b64encode(image_bytes).decode("ascii")},
                            read_timeout=OCR_READ_TIMEOUT, service="ocr")
     except requests.HTTPError as exc:
-        if getattr(exc.response, "status_code", None) in (413, 422):
-            return None
-        raise
+        found = typed_failure(exc)
+        if found is None:
+            if getattr(exc.response, "status_code", None) in (413, 422):
+                return None
+            raise
+        if file_cause(found):
+            return dict(rejection=found["cause"], size_limit=engine_limit(ENGINE_TESSERACT, str(found.get("limit") or "")))
+        raise service_error(exc, ENGINE_TESSERACT) from exc
     if not isinstance(result.data, dict):
         raise RuntimeError("OCR detector returned an unreadable answer")
     return result.data
 
 
 __all__ = [
+    "FILE_CAUSES",
     "OcrOutcome",
+    "SERVICE_REJECTED",
     "OCR_READ_TIMEOUT",
     "RemoteUnavailable",
     "READ_TIMEOUT",
     "detect_text",
     "engine_configured",
     "run_ocr",
+    "service_error",
+    "typed_failure",
 ]

@@ -197,6 +197,57 @@ def capability_view() -> dict:
     return _view(int(time.monotonic() // 60))
 
 
+# ---- size limits ---------------------------------------------------------------------------
+#
+# A terminal error of the cause `rejected_too_large` holds the limit of the service that refused
+# the image, as `engine/name=value`. It stays valid only while the service reports the same
+# limit in `/health`, so a changed limit makes the file selectable again.
+
+
+def read_limits(engine: str, url: str) -> list[str]:
+    """The limits of one engine from its health answer, as `engine/name=value`.
+
+    An earlier service reports only `max_image_bytes`. An unavailable service raises.
+    """
+    import requests
+    response = requests.get(url.removesuffix("/ocr") + "/health", timeout=(10, 30))
+    response.raise_for_status()
+    health = response.json()
+    limits = health.get("limits") or {}
+    if not limits and health.get("max_image_bytes"):
+        limits = {"image_bytes": health["max_image_bytes"]}
+    return sorted(f"{engine}/{name}={int(value)}" for name, value in limits.items())
+
+
+@lru_cache(maxsize=1)
+def _limits(_window: int) -> dict:
+    import requests
+    found = {}
+    for engine in ENGINES:
+        url = _service_url(engine)
+        if not url:
+            continue
+        try:
+            found[engine] = read_limits(engine, url)
+        except (requests.RequestException, ValueError, TypeError):
+            log.info("the %s OCR service did not report its limits", engine)
+    return found
+
+
+def service_limits() -> dict:
+    """`{engine: [limit, ...]}` of each engine that answers, read again once per minute."""
+    return _limits(int(time.monotonic() // 60))
+
+
+def limit_current(size_limit: str, limits: dict | None = None) -> bool:
+    """Whether a stored limit is a current limit. An empty limit, or a limit of an engine that does not answer, is current."""
+    if not size_limit:
+        return True
+    limits = service_limits() if limits is None else limits
+    engine = size_limit.split("/", 1)[0]
+    return engine not in limits or size_limit in limits[engine]
+
+
 def ready_view(installed: dict) -> dict:
     """The view of engines that answer with the given model lists. An absent or empty list is a disabled engine."""
     return {engine: dict(state=READY if installed.get(engine) else DISABLED, models=list(installed.get(engine) or []))

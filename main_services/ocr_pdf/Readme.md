@@ -111,7 +111,32 @@ Handler threads cover admission plus four additional handlers.
 A full queue returns 503 with `Retry-After`.
 An OCR-tier connection failure returns 503. OCR-tier 503 responses preserve `Retry-After`.
 A renderer timeout kills and waits for its child, then returns 504.
-A native renderer signal fails one request and leaves the service process running.
+A native renderer signal fails one request with 500 and leaves the service process running.
+
+## Failure answers name their cause.
+
+Each failure answers `{"detail": {"stage", "upstream_status", "cause", "page", "message"}}`.
+A failure of the OCR tier keeps the tier detail, with stage `ocr`, the tier status in `upstream_status` and the local page number in `page`.
+The answer keeps the tier status 400, 413, 422 or 504. Every other tier status gives 500.
+A tier answer without a typed detail gets the cause `unknown`, or `key_refused` for 401 and 403.
+
+| Stage | Status | Cause |
+|---|---|---|
+| `render` | 504 | `render_timeout` |
+| `render` | 500 | `renderer_signal`, `renderer_without_result` |
+| `render` | 422 | `assembly_failed` (PDFium cannot read or write the PDF), `pdf_without_pages` |
+| `render` | 413 | `pdf_too_large`, with `limit` `pages=<OCR_PDF_MAX_PAGES>` |
+| `pdf` | 413 | `source_too_large`, with `limit` `source_bytes=<OCR_PDF_MAX_INPUT_BYTES>` |
+| `pdf` | 400, 404, 500, 503 | `bad_request`, `source_unreadable`, `service_failed`, `busy` |
+
+Only the tier causes `undecodable_image` and `image_too_large` belong to the file. A renderer signal does not.
+
+## The answer reports the engine and the languages that ran.
+
+Each page holds `engine` and `languages` from the OCR tier answer, or the request values when the tier answer has none.
+The top-level `engine` and `languages` hold the page value, or each distinct value joined by a comma when pages differ.
+Without an OCR page, for example in image mode, they hold the request values.
+The worker refuses an answer whose values differ from its request.
 The synchronous handler has no HTTP disconnect cancellation hook.
 
 `GET /health` verifies the renderer import and reports configured engines and admission limits.

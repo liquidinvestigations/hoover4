@@ -128,7 +128,7 @@ def test_production_overlay_geometry_and_native_content(tmp_path, monkeypatch, n
     destination = str(tmp_path / "output.pdf")
     calls = []
 
-    def ocr(engine, languages, raster):
+    def ocr(engine, languages, raster, page=None):
         with Image.open(io.BytesIO(raster)) as image:
             gray = image.convert("L")
             bounds = ImageOps.invert(gray).point(lambda value: 255 if value > 100 else 0).getbbox()
@@ -145,7 +145,8 @@ def test_production_overlay_geometry_and_native_content(tmp_path, monkeypatch, n
     monkeypatch.setattr(render_worker, "_ocr_page", ocr)
     result = render_worker.build_pdf(source, destination, "tesseract", "eng", 100, [1])
     assert len(calls) == 1
-    assert result["pages"] == [{"page": 1, "text": "OCRMARK", "words": calls[0], "confidence": 0.9}]
+    assert result["pages"] == [{"page": 1, "text": "OCRMARK", "words": calls[0], "confidence": 0.9,
+                                "engine": "tesseract", "languages": "eng"}]
     assert result["pages_with_text"] == 1
     streams = lambda data: re.findall(rb"stream\r?\n(.*?)\r?\nendstream", data, re.S)
     original_streams = streams(Path(source).read_bytes())
@@ -184,8 +185,9 @@ def test_selected_pages_empty_text_and_unchanged_unselected_page(tmp_path, monke
     monkeypatch.setattr(render_worker, "_ocr_page", lambda *args: calls.append(args) or {"words": [], "text": ""})
     result = render_worker.build_pdf(str(source), str(destination), "tesseract", "eng", 72, [2])
     assert len(calls) == 1
-    assert result == {"page_count": 2, "pages_with_text": 0,
-                      "pages": [{"page": 2, "text": "", "words": [], "confidence": None}]}
+    assert result == {"page_count": 2, "pages_with_text": 0, "engine": "tesseract", "languages": "eng",
+                      "pages": [{"page": 2, "text": "", "words": [], "confidence": None,
+                                 "engine": "tesseract", "languages": "eng"}]}
     with pdfium.PdfDocument(source) as before, pdfium.PdfDocument(destination) as after:
         assert page_text(before, 0) == page_text(after, 0)
         assert page_text(before, 1) == page_text(after, 1)
@@ -336,7 +338,10 @@ def test_child_failures_keep_status_and_clean_options(tmp_path, monkeypatch, fai
     destination = str(tmp_path / "out.pdf")
     with pytest.raises(HTTPException) as exc:
         ocr_pdf.run_renderer("source", destination, "tesseract", "eng", 72)
-    assert exc.value.status_code == {"timeout": 504, "signal": 422, "invalid": 500, "transient": 503}[failure]
+    assert exc.value.status_code == {"timeout": 504, "signal": 500, "invalid": 500, "transient": 503}[failure]
+    if failure != "transient":
+        assert exc.value.detail["cause"] == {"timeout": "render_timeout", "signal": "renderer_signal",
+                                             "invalid": "renderer_without_result"}[failure]
     if failure == "transient":
         assert exc.value.headers == {"Retry-After": "17"}
     assert not Path(destination + ".request.json").exists()
@@ -589,3 +594,61 @@ def test_inline_request_refuses_an_object_source(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         ocr_pdf.ocr_pdf(ocr_pdf.OcrPdfRequest(source_key="input.pdf", dest_key="derived/x.pdf", inline=True), Response())
     assert exc.value.status_code == 400
+
+
+class TierAnswer:
+    def __init__(self, status, body, text=""):
+        self.status_code, self._body, self.text, self.headers = status, body, text or json.dumps(body), {}
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no JSON")
+        return self._body
+
+
+@pytest.mark.parametrize("status,body,wanted_status,wanted_cause", [
+    (422, {"detail": {"stage": "ocr", "upstream_status": 422, "cause": "undecodable_image", "page": None,
+                      "message": "x"}}, 422, "undecodable_image"),
+    (413, {"detail": {"stage": "ocr", "upstream_status": 413, "cause": "image_too_large", "page": None,
+                      "message": "x", "limit": "image_bytes=10"}}, 413, "image_too_large"),
+    (504, {"detail": {"stage": "ocr", "upstream_status": 504, "cause": "timeout", "page": None,
+                      "message": "x"}}, 504, "timeout"),
+    (500, {"detail": {"stage": "ocr", "upstream_status": 500, "cause": "reader_unavailable", "page": None,
+                      "message": "x"}}, 500, "reader_unavailable"),
+    (422, {"detail": "tesseract failed (1): bad data"}, 422, "unknown"),
+    (401, {"detail": "This request needs the GPU key"}, 500, "key_refused"),
+    (502, None, 500, "unknown"),
+])
+def test_a_tier_failure_keeps_its_status_cause_and_page(monkeypatch, status, body, wanted_status, wanted_cause):
+    import requests
+    monkeypatch.setitem(render_worker.OCR_ENDPOINTS, "tesseract", "http://cpu.test/ocr")
+    monkeypatch.setattr(requests, "post", lambda url, **kwargs: TierAnswer(status, body, "Bad Gateway"))
+    with pytest.raises(HTTPException) as exc:
+        render_worker._ocr_page("tesseract", "eng", b"x", 7)
+    assert exc.value.status_code == wanted_status
+    detail = exc.value.detail
+    assert (detail["cause"], detail["upstream_status"], detail["page"], detail["stage"]) == (
+        wanted_cause, status, 7, "ocr")
+    if wanted_cause == "image_too_large":
+        assert detail["limit"] == "image_bytes=10"
+
+
+def test_the_answer_reports_the_engine_and_languages_that_ran(tmp_path, monkeypatch):
+    answers = iter([{"text": "a", "engine": "tesseract", "languages": "eng"},
+                    {"text": "b", "engine": "tesseract", "languages": "deu"}])
+    monkeypatch.setattr(render_worker, "_ocr_page", lambda *args: next(answers))
+    source = tmp_path / "source.pdf"
+    source.write_bytes(native_pdf())
+    result = render_worker.build_pdf(str(source), str(tmp_path / "out.pdf"), "tesseract", "eng", 72)
+    assert [(page["engine"], page["languages"]) for page in result["pages"]] == [
+        ("tesseract", "eng"), ("tesseract", "deu")]
+    assert (result["engine"], result["languages"]) == ("tesseract", "deu,eng")
+
+
+def test_a_tier_answer_without_identity_reports_the_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(render_worker, "_ocr_page", lambda *args: {"text": "a"})
+    source = tmp_path / "source.pdf"
+    source.write_bytes(native_pdf(1))
+    result = render_worker.build_pdf(str(source), str(tmp_path / "out.pdf"), "easyocr", "en", 72)
+    assert (result["engine"], result["languages"]) == ("easyocr", "en")
+    assert (result["pages"][0]["engine"], result["pages"][0]["languages"]) == ("easyocr", "en")

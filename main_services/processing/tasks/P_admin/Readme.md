@@ -429,12 +429,12 @@ The source kind of a row is `image` for an image, `preview` for a PDF preview, a
 The accepted capability digests are the current digest and the digests of the earlier `ocr_plan` versions in `COMPATIBLE_PLAN_VERSIONS` (1 and 2).
 `ocr_plan` version 2 adds the reconciliation record, and version 3 adds the document decision.
 
-The target key of the step holds `input`: the newest detection row time of the dataset and the revision of the newest repair mark whose newest row is `open`. A merge of the mark table does not change it. A resolution of the newest open mark lowers it and starts one more count, which selects no repaired mark.
+The target key of the step holds `input`: the newest detection row time of the dataset and the revision of the newest repair mark whose newest row is `open`. It also holds `stale_limits` when a `rejected_too_large` disposition holds a limit that its OCR service no longer reports. A merge of the mark table does not change it. A resolution of the newest open mark lowers it and starts one more count, which selects no repaired mark.
 A new detection, an upload with OCR content or a new repair mark changes the fingerprint, and the step counts again.
 The generation key joins `input` with the input revision of the dataset.
 The check detail holds `generation_id`. A snapshot with a `generation_id` makes the step start a scoped `base` run over that generation, behind `workflow.patched("ocr-selection-generation-v1")`.
 A row leaves `pending` only by a verified outcome: `applied`, `reused` or `terminal`. A deleted file becomes `dropped` at execution.
-A source with a valid `base` disposition (`automatic_ocr_dispositions`, see the Readme of [P3_parse_files](../P3_parse_files/Readme.md)) gets the row `terminal` when the generation is built, so the run does not select it again until its publication epoch or the target changes.
+A source with a valid `base` disposition (`automatic_ocr_dispositions`, see the Readme of [P3_parse_files](../P3_parse_files/Readme.md)) gets the row `terminal` when the generation is built, so the run does not select it again until its publication epoch, the target, or the size limit of a `rejected_too_large` disposition changes.
 
 The settlement first marks `applied` the pending rows whose plan, claimed by a run of the generation, is applied. A crash between the apply command and the row update leaves such a row.
 The step settles when the generation has no `pending` row, no live file has more than one text label, result row or part set of one engine and source kind, and no selected file keeps an open repair mark written before the generation.

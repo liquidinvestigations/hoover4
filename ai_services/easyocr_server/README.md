@@ -23,6 +23,14 @@ ignored: page segmentation is a Tesseract concept, and rejecting a field the sha
 client always sends would make the two engines un-substitutable at the call site for no
 gain.
 
+Each failure answers `{"detail": {"stage", "upstream_status", "cause", "page", "message"}}`,
+as the Tesseract service does. Two causes belong to the image: `undecodable_image` (422, Pillow
+cannot decode the bytes) and `image_too_large` (413, with `limit` `image_bytes=<OCR_MAX_IMAGE_BYTES>`
+or `image_pixels=<Pillow limit>`). The other causes belong to the service: `bad_request`,
+`model_missing` and `language_set_unusable` (400), `reader_unavailable` for a Reader that cannot
+be built and `engine_failed` (500), and `busy` (503). `/health` reports the limits in `limits`.
+A refused GPU key answers 401 from [gpu_key.py](gpu_key.py) without a typed detail.
+
 The engines are **not** fallbacks for each other. The engine is part of the storage key
 (`ocr_easyocr_en` vs `ocr_tesseract_eng`), so serving one from the other would file the
 same text twice under two labels and quietly defeat the fan-out that exists to let
@@ -112,6 +120,7 @@ place that shows it before a dataset takes a day.
 
 ## Tests
 
+[tests/test_failures.py](tests/test_failures.py) replaces the `easyocr` package with a stub and needs no GPU.
 The tests run in a throwaway container of the worker image, which has the same `easyocr`
 version, with the checkout mounted read-only. Set `EASYOCR_TEST_MODEL_DIR` to a folder
 with the baked weights to run the load test too.

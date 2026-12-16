@@ -1,4 +1,4 @@
-"""Verify JPEG recovery, the Tesseract execution limit and the handler threads."""
+"""Verify JPEG recovery, the Tesseract execution limit, the handler threads and the typed failures."""
 
 import asyncio
 import inspect
@@ -71,8 +71,9 @@ def test_an_undecodable_jpeg_keeps_its_original_failure(monkeypatch):
         return SimpleNamespace(returncode=1, stderr=b"Error in pixReadStreamJpeg: bad data", stdout=b"")
 
     monkeypatch.setattr(service.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="pixReadStreamJpeg: bad data"):
+    with pytest.raises(service.ImageRejected, match="pixReadStreamJpeg: bad data") as exc:
         service._run_tesseract(b"\xff\xd8invalid", "eng", 6)
+    assert exc.value.cause == "undecodable_image"
     assert len(calls) == 1
 
 
@@ -111,3 +112,86 @@ def test_health_answers_without_a_handler_thread():
     assert body["concurrency"] == service.OCR_CONCURRENCY
     assert body["queue_depth"] == service.OCR_QUEUE_DEPTH
     assert body["http_threads"] == service.HTTP_THREADS
+
+
+def answer(handler, payload):
+    """The status and the detail of one handler call."""
+    from fastapi import HTTPException, Response
+    try:
+        handler(payload, Response()) if handler is service.ocr else handler(payload)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    return 200, None
+
+
+def encoded(data):
+    import base64
+    return base64.b64encode(data).decode()
+
+
+TRUNCATED = jpeg_bytes()[:400]
+RANDOM = bytes(range(256)) + b"\x13\x37" * 22
+
+
+@pytest.mark.parametrize("data", [RANDOM, TRUNCATED])
+def test_ocr_names_an_undecodable_image(data):
+    status, detail = answer(service.ocr, service.OcrRequest(image_b64=encoded(data), languages="eng"))
+    assert status == 422
+    assert detail["cause"] == "undecodable_image" and detail["stage"] == "ocr"
+    assert detail["upstream_status"] == 422 and detail["page"] is None
+
+
+@pytest.mark.parametrize("data", [RANDOM, TRUNCATED])
+def test_detect_names_an_undecodable_image(data):
+    status, detail = answer(service.detect, service.DetectRequest(image_b64=encoded(data)))
+    assert (status, detail["cause"], detail["stage"]) == (422, "undecodable_image", "detect")
+
+
+def test_a_failed_run_of_a_decodable_image_is_a_service_cause(monkeypatch):
+    monkeypatch.setattr(service.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(
+        returncode=1, stderr=b"Failed loading language 'eng'", stdout=b""))
+    status, detail = answer(service.ocr, service.OcrRequest(image_b64=encoded(jpeg_bytes()), languages="eng"))
+    assert (status, detail["cause"]) == (500, "engine_failed")
+
+
+def test_an_operating_system_error_of_detection_is_a_service_cause(monkeypatch):
+    def fail(*args):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(service.text_detection, "detect", fail)
+    status, detail = answer(service.detect, service.DetectRequest(image_b64=encoded(jpeg_bytes())))
+    assert (status, detail["cause"]) == (500, "os_error")
+
+
+def test_a_timeout_is_a_service_cause(monkeypatch):
+    def run(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, 1)
+    monkeypatch.setattr(service.subprocess, "run", run)
+    status, detail = answer(service.ocr, service.OcrRequest(image_b64=encoded(jpeg_bytes()), languages="eng"))
+    assert (status, detail["cause"]) == (504, "timeout")
+
+
+def test_an_image_over_the_byte_limit_names_the_limit(monkeypatch):
+    monkeypatch.setattr(service, "OCR_MAX_IMAGE_BYTES", 100)
+    for handler, request, stage in ((service.ocr, service.OcrRequest(image_b64=encoded(RANDOM)), "ocr"),
+                                    (service.detect, service.DetectRequest(image_b64=encoded(RANDOM)), "detect")):
+        status, detail = answer(handler, request)
+        assert (status, detail["cause"], detail["limit"], detail["stage"]) == (
+            413, "image_too_large", "image_bytes=100", stage)
+
+
+def test_an_image_over_the_pixel_limit_names_the_limit(monkeypatch):
+    monkeypatch.setattr(service.Image, "MAX_IMAGE_PIXELS", 1000)
+    monkeypatch.setattr(service, "MAX_IMAGE_PIXELS", 2000)
+    rejected = service.decoder_rejection(jpeg_bytes())
+    assert (rejected.cause, rejected.limit) == ("image_too_large", "image_pixels=2000")
+
+
+def test_a_missing_model_is_a_service_cause(monkeypatch):
+    monkeypatch.setattr(service, "_LANGUAGES", ["eng"])
+    status, detail = answer(service.ocr, service.OcrRequest(image_b64=encoded(jpeg_bytes()), languages="xyz"))
+    assert (status, detail["cause"]) == (400, "model_missing")
+
+
+def test_health_reports_the_limits():
+    limits = asyncio.run(service.health())["limits"]
+    assert limits == {"image_bytes": service.OCR_MAX_IMAGE_BYTES, "image_pixels": service.MAX_IMAGE_PIXELS}

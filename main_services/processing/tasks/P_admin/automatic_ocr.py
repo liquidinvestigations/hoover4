@@ -158,7 +158,23 @@ def input_revision(client, cd: str) -> str:
     """
     detected = client.query("SELECT toString(max(updated_at)) FROM ocr_detection WHERE collection_dataset = {cd:String}",
                             parameters={"cd": cd}).result_rows
-    return f"detection={detected[0][0] if detected else ''}|marks={repair_revision(client, cd)}"
+    revision = f"detection={detected[0][0] if detected else ''}|marks={repair_revision(client, cd)}"
+    stale = stale_limits(client, cd)
+    return revision + (f"|stale_limits={','.join(stale)}" if stale else "")
+
+
+def stale_limits(client, cd: str) -> list[str]:
+    """The stored limits of `rejected_too_large` dispositions that their service no longer reports.
+
+    A changed limit changes the input revision, so the next count builds a new generation and
+    selects the file again.
+    """
+    from tasks.automatic_ocr import limit_current
+    stored = [row[0] for row in client.query("SELECT DISTINCT size_limit FROM automatic_ocr_dispositions FINAL "
+        "WHERE collection_dataset = {cd:String} AND size_limit != ''", parameters={"cd": cd}).result_rows]
+    if not stored:
+        return []
+    return sorted(limit for limit in stored if not limit_current(limit))
 
 
 def target_digest(wanted: dict) -> str:
@@ -516,28 +532,44 @@ def mark_selection(client, params, h, source_kind, state):
 # ---- terminal errors -----------------------------------------------------------------------
 #
 # A terminal cause belongs to the file, so another attempt with the same inputs gives the same
-# result. Only causes that the worker observes itself are terminal: a page that `pdftoppm` does
-# not render and that has no earlier text, a PDF whose page counts differ (`PdfPageMismatch`),
-# and the reasons of `OcrRecoveryUnresolved`. Every service status, a timeout, a connection
-# error, an outage, a cancellation and a failure of publication, indexing or verification is
-# not terminal, so it fails the operation.
+# result. These causes are terminal: a page that `pdftoppm` does not render and that has no
+# earlier text, a PDF whose page counts differ (`PdfPageMismatch`), the reasons of
+# `OcrRecoveryUnresolved`, and a typed file cause of an OCR service (`ocr_client.FILE_CAUSES`):
+# `rejected_undecodable`, and `rejected_too_large` with the limit of the service. Every other
+# service answer, an untyped answer of an earlier service, a timeout, a connection error, an
+# outage, a cancellation and a failure of publication, indexing or verification is not
+# terminal, so it fails the operation.
 
 RECOVERY_UNRESOLVED = "OcrRecoveryUnresolved"
 
 
 def terminal_cause(exc: BaseException) -> dict | None:
-    """`{cause, stage, page, attempt_plan_digest}` of a terminal error, or None."""
+    """`{cause, stage, page, attempt_plan_digest, size_limit}` of a terminal error, or None."""
     from temporalio.exceptions import ApplicationError
+    from tasks.ocr_client import FILE_CAUSES, SERVICE_REJECTED
     from tasks.P3_parse_files.ocr_reconciliation import UNRESOLVED_REASONS
     from tasks.P3_parse_files.pdf_parts import PDF_PAGE_MISMATCH
     if not isinstance(exc, ApplicationError):
         return None
     details = list(exc.details or ())
     if exc.type == RECOVERY_UNRESOLVED and details and details[0] in UNRESOLVED_REASONS:
-        return dict(cause=str(details[0]), stage="recovery", page=int(details[1]) if len(details) > 1 else 0,
-                    attempt_plan_digest=str(details[2]) if len(details) > 2 else "")
+        reason = str(details[0])
+        size_limit = str(details[3]) if len(details) > 3 else ""
+        if reason == FILE_CAUSES["image_too_large"] and not size_limit:
+            return None
+        # A refused detection row is a typed cause of the detection service.
+        return dict(cause=reason, stage="detect" if reason in FILE_CAUSES.values() else "recovery",
+                    page=int(details[1]) if len(details) > 1 else 0,
+                    attempt_plan_digest=str(details[2]) if len(details) > 2 else "", size_limit=size_limit)
     if exc.type == PDF_PAGE_MISMATCH:
-        return dict(cause="pdf_page_mismatch", stage="prepare", page=0, attempt_plan_digest="")
+        return dict(cause="pdf_page_mismatch", stage="prepare", page=0, attempt_plan_digest="", size_limit="")
+    if exc.type == SERVICE_REJECTED and details and isinstance(details[0], dict):
+        found = details[0]
+        cause = FILE_CAUSES.get(found.get("cause"))
+        if cause is None or (cause == FILE_CAUSES["image_too_large"] and not found.get("limit")):
+            return None
+        return dict(cause=cause, stage=str(found.get("stage") or "ocr"), page=int(found.get("page") or 0),
+                    attempt_plan_digest=str(found.get("plan_digest") or ""), size_limit=str(found.get("limit") or ""))
     return None
 
 
@@ -570,17 +602,25 @@ def valid_dispositions_sql() -> str:
     """The `(hash, source_kind)` with a valid disposition of the mode `m` and the target `t`.
 
     A disposition is valid while the newest applied publication epoch of the file equals the
-    epoch that its attempt observed. A file without an applied plan has the epoch 0.
+    epoch that its attempt observed. A file without an applied plan has the epoch 0. A
+    disposition with a `size_limit` is valid while the limit is in `limits` (the current limits)
+    or its engine is not in `known` (the engines that report their limits).
     """
     return ("SELECT d.hash, d.source_kind FROM (SELECT DISTINCT hash, source_kind, observed_publication_epoch "
             "FROM automatic_ocr_dispositions FINAL WHERE collection_dataset = {cd:String} AND mode = {m:String} "
-            "AND target_digest = {t:String}) AS d "
+            "AND target_digest = {t:String} AND (size_limit = '' OR has({limits:Array(String)}, size_limit) "
+            "OR NOT has({known:Array(String)}, splitByChar('/', size_limit)[1]))) AS d "
             f"LEFT JOIN ({_applied_epoch_sql(False)}) AS a ON a.hash = d.hash "
             "WHERE d.observed_publication_epoch = a.epoch")
 
 
-def valid_dispositions(reader, cd: str, mode: str, target: str) -> set:
-    return {(h, kind) for h, kind in reader.rows(valid_dispositions_sql(), {"cd": cd, "m": mode, "t": target})}
+def valid_dispositions(reader, cd: str, mode: str, target: str, limits: dict | None = None) -> set:
+    """See `valid_dispositions_sql`. `limits` defaults to `service_limits()`."""
+    from tasks.automatic_ocr import service_limits
+    limits = service_limits() if limits is None else limits
+    return {(h, kind) for h, kind in reader.rows(valid_dispositions_sql(), {
+        "cd": cd, "m": mode, "t": target, "limits": sorted(value for found in limits.values() for value in found),
+        "known": sorted(limits)})}
 
 
 def record_terminal(params, scope, file, kind: str, exc: BaseException, found: dict, observed: int) -> dict:
@@ -605,10 +645,11 @@ def record_terminal(params, scope, file, kind: str, exc: BaseException, found: d
             revision = ""
         insert_durable(client, "automatic_ocr_dispositions", [[cd, h, kind, params.selection["mode"],
             generation_target(client, cd, generation), revision, found["attempt_plan_digest"], int(observed),
-            params.op_id, found["cause"], found["stage"], int(found["page"]), int(attempt), _now_us()]],
+            params.op_id, found["cause"], found["stage"], int(found["page"]), int(attempt), _now_us(),
+            found.get("size_limit", "")]],
             column_names=["collection_dataset", "hash", "source_kind", "mode", "target_digest", "source_revision",
                           "attempt_plan_digest", "observed_publication_epoch", "op_id", "cause", "stage", "page",
-                          "attempts", "revision"])
+                          "attempts", "revision", "size_limit"])
         # The function body, without the heartbeat wrapper of the activity that runs this code.
         getattr(record_processing_errors, "__wrapped__", record_processing_errors)(RecordProcessingErrorsParams(params.collectionname, [dict(
             collection_dataset=cd, hash=h, task_name="run_automatic_ocr_files",

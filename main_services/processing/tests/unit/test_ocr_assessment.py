@@ -15,7 +15,7 @@ CAPS = dict(tesseract=["eng", "deu", "fra", "Latin"], easyocr=["en", "de"])
 WORDS = "Der schnelle braune Fuchs springt hoch"
 ALL_COLUMNS = {
     "vfs_files": [], "blobs": [], "image": [], "pdf_metadata": ["defect"], "pdf_previews": [], "pdf_parts": [],
-    "ocr_page_needs": [], "ocr_detection": ["model"], "processing_errors": [], "raw_ocr_results": [],
+    "ocr_page_needs": [], "ocr_detection": ["model", "cause", "size_limit"], "processing_errors": [], "raw_ocr_results": [],
     "pdf_ocr_results": ["source_kind", "form", "part_count", "text_complete"], "pdf_ocr_parts": ["text_layer"],
     "automatic_ocr_plans": [], "automatic_ocr_output": [], "text_content": []}
 
@@ -32,9 +32,9 @@ class FakeClient:
             "sizes": [(IMAGE, 100), (PDF, 2000), (PREVIEW, 300)],
             "needs": [(PDF, "original", 2, [1, 2]), (PREVIEW, "preview", 1, [1])],
             "parts": [(PDF, "original", 1, 1, 2, f"s3://c/{PDF}", 2000), (PREVIEW, "preview", 1, 1, 1, "s3://c/p", 300)],
-            "detection": [(IMAGE, "image", 1, 4, 1, "Latin", "de", "Latin", 20),
-                          (PDF, "original", 1, 4, 1, "Latin", "de", "Latin", 30),
-                          (PDF, "original", 2, 4, 1, "Latin", "fr", "Latin", 10)],
+            "detection": [(IMAGE, "image", 1, 4, 1, "Latin", "de", "Latin", 20, "", ""),
+                          (PDF, "original", 1, 4, 1, "Latin", "de", "Latin", 30, "", ""),
+                          (PDF, "original", 2, 4, 1, "Latin", "fr", "Latin", 10, "", "")],
             "errors": [(PREVIEW,)],
             "raw": [(IMAGE, "tesseract", "deu", json.dumps(dict(engine="tesseract", languages="deu", text=WORDS,
                                                                      words=[dict(text="Der")]))),

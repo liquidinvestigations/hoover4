@@ -298,6 +298,18 @@ def test_undecodable_image_keeps_earlier_text_with_its_provenance():
     assert page(r.classify_file(evidence([], [detect(**UNDECODABLE)]), CONTRACT)).action == r.NO_TEXT
 
 
+@pytest.mark.parametrize("cause,reason", [("undecodable_image", "rejected_undecodable"),
+                                          ("image_too_large", "rejected_too_large")])
+def test_a_typed_refusal_without_earlier_text_is_unresolved(cause, reason):
+    found = replace(detect(**UNDECODABLE), cause=cause, size_limit="tesseract/image_bytes=10")
+    item = page(r.classify_file(evidence([], [found]), CONTRACT))
+    assert (item.action, item.reason) == (r.UNRESOLVED, reason)
+    # Earlier text stays, and the typed cause does not change the detector digest.
+    kept = page(r.classify_file(evidence([image()], [found]), CONTRACT))
+    assert kept.action == r.REUSE_TEXT and kept.reason == "retained_undecodable"
+    assert found.digest == detect(**UNDECODABLE).digest
+
+
 def test_undecodable_image_without_word_boxes_or_layer_is_waived():
     item = page(r.classify_file(evidence([image(words=False)], [detect(**UNDECODABLE)]), CONTRACT))
     assert item.action == r.REUSE_TEXT and r.WORK_WAIVE in item.accepted[0].work and not item.missing

@@ -35,10 +35,41 @@ def gpu_headers():
     return {"Authorization": "Bearer " + key} if key else {}
 
 
-def _ocr_page(engine, languages, image_bytes):
+def failure(status, cause, message, stage="render", page=None, upstream_status=None, **extra):
+    """An error whose detail names the stage, the upstream status, the cause and the page."""
+    return HTTPException(status, dict(stage=stage, upstream_status=upstream_status, cause=cause, page=page,
+                                      message=message, **extra))
+
+
+#: The OCR tier statuses that this service answers unchanged. Each other failure status is 500,
+#: so the caller never takes a refused GPU key for its own refused request.
+RELAYED_STATUSES = (400, 413, 422, 504)
+
+
+def upstream_failure(response, page):
+    """The error of a failed OCR tier answer. It keeps the status and the cause of the tier.
+
+    An earlier tier answers without a typed detail. Its cause is then `unknown`, or
+    `key_refused` for 401 and 403.
+    """
+    status = response.status_code
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, dict) and detail.get("cause"):
+        found = dict(detail)
+    else:
+        found = dict(stage="ocr", cause="key_refused" if status in (401, 403) else "unknown",
+                     message="OCR tier said %d: %s" % (status, response.text[:300]))
+    found.update(upstream_status=status, page=page)
+    return HTTPException(status if status in RELAYED_STATUSES else 500, found)
+
+
+def _ocr_page(engine, languages, image_bytes, page=None):
     url = OCR_ENDPOINTS.get(engine, "")
     if not url:
-        raise HTTPException(501, "OCR engine %r has no endpoint configured" % engine)
+        raise failure(501, "engine_not_configured", "OCR engine %r has no endpoint configured" % engine, "ocr", page)
     try:
         # EasyOCR is a GPU service and checks the GPU key. Tesseract runs beside this service.
         response = requests.post(url, json={
@@ -46,12 +77,13 @@ def _ocr_page(engine, languages, image_bytes):
             "languages": languages,
         }, headers=gpu_headers() if engine == "easyocr" else None, timeout=(5, OCR_READ_TIMEOUT))
     except requests.RequestException as exc:
-        raise HTTPException(503, "OCR tier unreachable: %s" % exc)
+        raise failure(503, "tier_unreachable", "OCR tier unreachable: %s" % exc, "ocr", page)
     if response.status_code == 503:
-        raise HTTPException(503, "OCR tier queue is full",
+        raise HTTPException(503, dict(stage="ocr", upstream_status=503, cause="busy", page=page,
+                                      message="OCR tier queue is full"),
                             headers={"Retry-After": response.headers.get("Retry-After", "5")})
     if response.status_code >= 400:
-        raise HTTPException(422, "OCR tier said %d: %s" % (response.status_code, response.text[:300]))
+        raise upstream_failure(response, page)
     return response.json()
 
 
@@ -247,20 +279,36 @@ def selected_pages(count, pages):
     if pages is None:
         return list(range(1, count + 1))
     if any(type(page) is not int or page < 1 or page > count for page in pages):
-        raise HTTPException(400, "ocr_pages must contain local page numbers within the source")
+        raise failure(400, "bad_request", "ocr_pages must contain local page numbers within the source")
     if len(set(pages)) != len(pages):
-        raise HTTPException(400, "ocr_pages must not contain duplicates")
+        raise failure(400, "bad_request", "ocr_pages must not contain duplicates")
     return sorted(pages)
 
 
+def ran_identity(pages, engine, languages):
+    """The engine and the languages that the OCR tier reports for the pages.
+
+    Pages with different values give each distinct value, joined by a comma, so the caller
+    sees a mismatch. Without a page the request values stay.
+    """
+    engines = sorted({page["engine"] for page in pages}) or [engine]
+    language_sets = sorted({page["languages"] for page in pages}) or [languages]
+    return ",".join(engines), ",".join(language_sets)
+
+
 def build_pdf(source, destination, engine, languages, dpi, ocr_pages=None):
-    """Add invisible OCR overlays to selected source pages and save the complete PDF."""
+    """Add invisible OCR overlays to selected source pages and save the complete PDF.
+
+    Each page reports the engine and the languages of the OCR tier answer. A tier answer
+    without them reports the request values.
+    """
     with pdfium.PdfDocument(source) as render_doc, pdfium.PdfDocument(source) as output_doc:
         count = len(render_doc)
         if not count:
-            raise HTTPException(422, "the PDF has no pages")
+            raise failure(422, "pdf_without_pages", "the PDF has no pages")
         if count > MAX_PAGES:
-            raise HTTPException(413, "the PDF has %d pages, limit is %d" % (count, MAX_PAGES))
+            raise failure(413, "pdf_too_large", "the PDF has %d pages, limit is %d" % (count, MAX_PAGES),
+                          limit="pages=%d" % MAX_PAGES)
         pages = []
         with_text = 0
         for number in selected_pages(count, ocr_pages):
@@ -272,7 +320,7 @@ def build_pdf(source, destination, engine, languages, dpi, ocr_pages=None):
                     image.save(jpeg, format="JPEG", quality=JPEG_QUALITY, optimize=True)
                 finally:
                     image.close()
-            result = _ocr_page(engine, languages, jpeg.getvalue())
+            result = _ocr_page(engine, languages, jpeg.getvalue(), number)
             words = result.get("words") or []
             with closing(output_doc[number - 1]) as target:
                 mediabox = target.get_mediabox()
@@ -289,9 +337,13 @@ def build_pdf(source, destination, engine, languages, dpi, ocr_pages=None):
                             xobject.close()
                     with_text += 1
             pages.append({"page": number, "text": result.get("text") or "",
-                          "words": words, "confidence": result.get("confidence")})
+                          "words": words, "confidence": result.get("confidence"),
+                          "engine": result.get("engine") or engine,
+                          "languages": result.get("languages") or languages})
         output_doc.save(destination, flags=0)
-    return {"page_count": count, "pages_with_text": with_text, "pages": pages}
+    ran_engine, ran_languages = ran_identity(pages, engine, languages)
+    return {"page_count": count, "pages_with_text": with_text, "pages": pages,
+            "engine": ran_engine, "languages": ran_languages}
 
 
 def build_image(source, destination, words, ocr_pages=None):
@@ -373,7 +425,10 @@ def main(argv):
         print(json.dumps({"ok": False, "status": exc.status_code, "detail": exc.detail,
                           "headers": exc.headers or {}}))
     except Exception as exc:
-        print(json.dumps({"ok": False, "status": 422, "detail": "could not assemble the PDF: %s" % exc}))
+        # A PDF that PDFium cannot read or write. Not one of the causes that belong to an image.
+        print(json.dumps({"ok": False, "status": 422, "detail": {
+            "stage": "render", "upstream_status": None, "cause": "assembly_failed", "page": None,
+            "message": "could not assemble the PDF: %s" % exc}}))
 
 
 if __name__ == "__main__":

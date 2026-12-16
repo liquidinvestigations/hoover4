@@ -39,7 +39,24 @@ POST /detect  {"image_b64": "..."}
 When Leptonica rejects a JPEG scan header, Pillow attempts to decode the complete image.
 A successful decode produces a lossless PNG for one Tesseract retry within the original subprocess timeout.
 The retry preserves the image dimensions and pixel orientation.
-An undecodable image keeps its original failure.
+When Tesseract still fails and Pillow cannot decode the image either, the answer is `undecodable_image`.
+
+## Failure answers
+
+Each failure answers `{"detail": {"stage", "upstream_status", "cause", "page", "message"}}`.
+`stage` is `ocr` or `detect`. `upstream_status` is the status of the answer. `page` is empty.
+
+| Status | Cause | Belongs to |
+|---|---|---|
+| 422 | `undecodable_image`: Tesseract and Pillow cannot decode the bytes | the image |
+| 413 | `image_too_large`, with `limit`: `image_bytes=<OCR_MAX_IMAGE_BYTES>` or `image_pixels=<Pillow limit>` | the image |
+| 400 | `bad_request`, `model_missing` | the request or the image build |
+| 500 | `engine_failed` (Tesseract fails on a decodable image), `detector_failed`, `os_error` | the service |
+| 503 | `busy`, with `Retry-After` | the service |
+| 504 | `timeout` | the service |
+
+The worker ends a file with a terminal error only for the two causes of the image.
+`/health` reports the limits in `limits` (`image_bytes`, `image_pixels`), and the worker compares them with the limit of a stored terminal error.
 
 ## Text detection
 

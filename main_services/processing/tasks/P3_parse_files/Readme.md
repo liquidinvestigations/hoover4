@@ -222,16 +222,23 @@ The plan page holds the entry in `retained`, with the original engine, languages
 Retained text is not a recognition result, so a later page with current detection never adopts retained text of another identity.
 A valid searchable page of the earlier text is kept. Without one, the part keeps the source page and `pdf_ocr_parts.waived_pages` lists the page. An image keeps no searchable PDF.
 When the source or the page identity of the earlier text cannot be verified (`retained_text_unverified`), or an unrendered page has no earlier text (`render_failed`), the file fails with `OcrRecoveryUnresolved` and keeps its earlier output.
-`UNRESOLVED_REASONS` lists every reason that raises it. The details of the error are the reason, the page and the plan digest.
+An undecodable page without earlier text has no text (`detected_undecodable`). When its detection row names a typed cause of the service, it fails with `OcrRecoveryUnresolved` and the reason `rejected_undecodable` or `rejected_too_large`.
+`UNRESOLVED_REASONS` lists every reason that raises it. The details of the error are the reason, the page, the plan digest and the size limit of the detection row.
 
 ### Terminal errors
 
 A scoped run that asks for terminal outcomes (`AutomaticOcrScope.terminal`) returns the outcome `terminal` for a cause that belongs to the file.
-The terminal causes are the reasons of `OcrRecoveryUnresolved` and `PdfPageMismatch`. Another attempt with the same inputs gives the same result.
-Every other failure raises: each service status (400, 413, 422, 5xx), a timeout, a connection error, `RemoteOutage`, a cancellation, and a failure of publication, indexing or verification. A 400 for a missing model fails the operation.
+The terminal causes are the reasons of `OcrRecoveryUnresolved`, `PdfPageMismatch`, and a typed file cause of an OCR service. Another attempt with the same inputs gives the same result.
+The OCR services answer a failure with `{stage, upstream_status, cause, page}` (see the Readmes of [ocr_tesseract](../../../ocr_tesseract/Readme.md) and [ocr_pdf](../../../ocr_pdf/Readme.md)). `image_output` and `pdf_output` raise a typed answer as the `ApplicationError` `OcrServiceRejected` (`ocr_client.service_error`). Its detail holds the stage, the status, the upstream status, the cause, the physical page, the limit and the plan digest.
+Only two service causes are terminal: `undecodable_image` gives `rejected_undecodable`, and `image_too_large` with the limit of the service gives `rejected_too_large`.
+Every other failure raises: every other service cause (a missing model, a refused key, a Reader that cannot be built, an operating system error, a renderer signal, a 504), an untyped answer of an earlier service, a timeout, a connection error, `RemoteOutage`, a cancellation, and a failure of publication, indexing or verification.
+A terminal error keeps the earlier publication, so an image with earlier text keeps that text.
+The searchable PDF service reports the engine and the languages that ran for each page. `pdf_output` refuses an answer that differs from the pass.
 A terminal outcome writes an `automatic_ocr_dispositions` row, a `processing_errors` row of `run_automatic_ocr_files` with the error text, and the selection row `terminal`.
 The disposition holds the mode, the target of the generation, the source revision, the plan digest of the attempt, the cause, the stage, the page and the attempt count.
 It also holds the publication epoch of the newest applied plan of the file when the attempt started. The disposition is valid only while that epoch is unchanged.
+A `rejected_too_large` disposition holds the limit of the service as `engine/name=value` in `size_limit`. It is valid only while the service reports that limit in `/health` (`limits`). A service that does not answer keeps it valid.
+A changed limit adds `stale_limits` to the input revision of the `ocr` step, so the next count selects the file again, and detection examines the refused page again.
 So a later failure of an older attempt is never valid, and a verified publication of the file ends the validity. A publication that is not verified does not change it.
 A `retry` run writes a `retry` disposition, which does not replace the disposition of the original mode.
 A stored part whose page arrays are unequal, repeat a page, or leave the part range or the source is rejected with that reason.
@@ -738,7 +745,7 @@ rendered at 200 dpi in the worker. The worker sets the language from the script 
 
 Each successful image or page detection stores one `ocr_detection` row.
 An image under the OCR size gate stores a row without text.
-Corrupt images are skipped and do not count as errors. Image metadata records `image_undecodable` when ffprobe reports invalid data, and image OCR records `ocr_skipped_undecodable` after a 422 answer. Automatic OCR raises for every service status, a 422 too, because the status does not separate a defective image from a failure of the service. The image keeps a file error and stays selected.
+Corrupt images are skipped and do not count as errors. Image metadata records `image_undecodable` when ffprobe reports invalid data, and image OCR records `ocr_skipped_undecodable` after a 422 answer. Automatic OCR raises for every service status. A typed `undecodable_image` or `image_too_large` answer can end the file with a terminal error (see "Terminal errors"). Every other answer leaves a file error, and the image stays selected.
 Other files that do not open are also skipped outcomes with no `processing_errors` row:
 
 - A table that every reader refuses.
@@ -748,7 +755,9 @@ Other files that do not open are also skipped outcomes with no `processing_error
 - An archive or mail container that opens no member. A container that opens some members and loses others stays an error.
 - A Tika parse failure. Tika service failures and size failures stay errors.
 Each row has a `status`: `rendered`, `render_failed` or `rejected`. A row written before the column has an empty status, which means unknown.
-An image or rendered page that the service cannot decode (413 or 422) stores a `rejected` row without text and with `model` `undecodable`. The update step then selects it no more, and OCR sends no request for it.
+An image or rendered page that the service cannot decode stores a `rejected` row without text and with `model` `undecodable`. The update step then selects it no more, and OCR sends no request for it.
+`cause` holds the typed cause of the service (`undecodable_image`, or `image_too_large` with the limit in `size_limit`). An earlier service without a typed answer gives a `rejected` row with an empty `cause` for 413 and 422. A typed service cause, for example an operating system error or a timeout, stores no row and raises.
+A row of `image_too_large` whose limit the service no longer reports is examined again in every detection run.
 A page that `pdftoppm` does not render stores a `render_failed` row without text and with `model` `render_failed`. The loop continues with the next page, so one failed page does not discard the other pages of its batch.
 A render timeout or a service failure stores the rows of the pages before it and raises. The page stays missing, so a later run examines it again.
 An explicit retry (`_detect_file(..., again=True)`) examines the `render_failed` and `rejected` pages again and keeps the other rows.

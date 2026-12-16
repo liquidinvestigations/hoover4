@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 #: The tables that the command reads, with the columns that later migrations added and
 #: the value that an earlier row has for each.
 COLUMN_DEFAULTS = {
-    "ocr_detection": {"model": "''"},
+    "ocr_detection": {"model": "''", "cause": "''", "size_limit": "''"},
     "pdf_ocr_parts": {"text_layer": "toUInt8(1)", "waived_pages": "CAST([], 'Array(UInt32)')"},
     "pdf_ocr_results": {"source_kind": "'original'", "form": "'raster'", "part_count": "toUInt16(1)",
                         "text_complete": "toUInt8(0)"},
@@ -203,11 +203,13 @@ class Batch:
                                                s3_path=path, size_bytes=int(size)))
         self.detection = defaultdict(dict)
         if has("ocr_detection"):
-            for h, k, page, version, text, script, language, model, boxes in _rows(client,
+            for h, k, page, version, text, script, language, model, boxes, cause, size_limit in _rows(client,
                     "/* detection */ SELECT hash, source_kind, page_id, detector_version, has_text, script, language, "
-                    f"{schema.column('ocr_detection', 'model')}, box_count FROM ocr_detection FINAL "
+                    f"{schema.column('ocr_detection', 'model')}, box_count, {schema.column('ocr_detection', 'cause')}, "
+                    f"{schema.column('ocr_detection', 'size_limit')} FROM ocr_detection FINAL "
                     "WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)}", p):
-                self.detection[(h, k)][int(page)] = (int(version), bool(text), script, language, model, int(boxes))
+                self.detection[(h, k)][int(page)] = (int(version), bool(text), script, language, model, int(boxes),
+                                                     cause, size_limit)
         self.detection_errors = {row[0] for row in _rows(client,
             "/* errors */ SELECT DISTINCT hash FROM processing_errors FINAL WHERE collection_dataset = {cd:String} "
             "AND hash IN {h:Array(String)} AND task_name = {t:String}", {**p, "t": DETECTION_ERROR_TASK})} \
@@ -355,7 +357,7 @@ class Batch:
                 state = recovery.DETECTION_FAILED if h in self.detection_errors else recovery.DETECTION_MISSING
                 detections.append(recovery.Detection(page, state))
                 continue
-            version, text, script, language, model, boxes = stored
+            version, text, script, language, model, boxes, cause, size_limit = stored
             if model == recovery.RENDER_FAILED and version == self.detector_version:
                 # A stored page that did not render has no detection. Recovery reads it as a
                 # render failure.
@@ -364,7 +366,7 @@ class Batch:
                 continue
             state = recovery.DETECTION_CURRENT if version == self.detector_version else recovery.DETECTION_OUTDATED
             detections.append(recovery.Detection(page, state, text, script or "", model or "", language or "und", version,
-                                                 boxes))
+                                                 boxes, cause or "", size_limit or ""))
         current = self.current_plan(h)
         applied = None
         if current is not None:

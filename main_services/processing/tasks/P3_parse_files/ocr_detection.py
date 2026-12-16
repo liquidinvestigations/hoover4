@@ -13,7 +13,10 @@ Each row has a `status`:
   `model` `render_failed`. The page is covered, so the update step does not select it again.
   Automatic OCR keeps the earlier text of the page, or ends the file with a terminal error.
 - `rejected`: the service refused the image (413 or 422). The row has no text and `model`
-  `undecodable`.
+  `undecodable`. `cause` names the typed cause of the service: `undecodable_image`, or
+  `image_too_large` with the limit in `size_limit` (`engine/name=value`). An earlier service
+  answers without a cause, and the row keeps an empty `cause`. A typed service cause (a
+  timeout, an operating system error, a missing model) stores no row and raises.
 
 A row written before the column has an empty status, which means unknown. A failed page
 does not stop its file: the loop stores it and continues with the next page. A render
@@ -84,10 +87,13 @@ def spaced_pages(pages: Sequence[int], limit: int = MAX_DETECTED_PAGES) -> List[
 
 
 def _row(collection_dataset: str, file_hash: str, kind: str, page: int, found: Optional[dict]) -> dict:
-    if found is None:
+    """The row of one detection answer. `None` or a `rejection` (`detect_text`) gives a `rejected` row."""
+    if found is None or "rejection" in found:
+        found = found or {}
         return dict(collection_dataset=collection_dataset, hash=file_hash, source_kind=kind, page_id=page,
                     detector_version=OCR_DETECTION_VERSION, has_text=0, box_count=0, script="",
-                    model=UNDECODABLE, language="und", run_time_ms=0, status=STATUS_REJECTED)
+                    model=UNDECODABLE, language="und", run_time_ms=0, status=STATUS_REJECTED,
+                    cause=found.get("rejection", ""), size_limit=found.get("size_limit", ""))
     from tasks.automatic_ocr import LANGUAGE_SCRIPTS
 
     script, model = found.get("script") or "", found.get("model") or ""
@@ -102,14 +108,15 @@ def _row(collection_dataset: str, file_hash: str, kind: str, page: int, found: O
     return dict(collection_dataset=collection_dataset, hash=file_hash, source_kind=kind, page_id=page,
                 detector_version=OCR_DETECTION_VERSION, has_text=1 if found.get("has_text") else 0,
                 box_count=int(found.get("box_count") or 0), script=script, model=model, language=language,
-                run_time_ms=int(found.get("run_time_ms") or 0), status=STATUS_RENDERED)
+                run_time_ms=int(found.get("run_time_ms") or 0), status=STATUS_RENDERED, cause="", size_limit="")
 
 
 def render_failed_row(collection_dataset: str, file_hash: str, kind: str, page: int) -> dict:
     """The row of a PDF page that did not render. It has no text and does not vote."""
     return dict(collection_dataset=collection_dataset, hash=file_hash, source_kind=kind, page_id=page,
                 detector_version=OCR_DETECTION_VERSION, has_text=0, box_count=0, script="",
-                model=RENDER_FAILED, language="und", run_time_ms=0, status=STATUS_RENDER_FAILED)
+                model=RENDER_FAILED, language="und", run_time_ms=0, status=STATUS_RENDER_FAILED, cause="",
+                size_limit="")
 
 
 def store_rows(client, rows: List[dict]) -> None:
@@ -213,7 +220,8 @@ def _detect_file(params: StageBatchParams, file: BatchFile, again: bool = False)
     """Store the missing detection rows of one source.
 
     With `again`, the pages whose current row is `render_failed` or `rejected` are examined
-    again, and their new rows replace the old ones.
+    again, and their new rows replace the old ones. A row of the cause `image_too_large` whose
+    limit the service no longer reports (`limit_current`) is examined again in every run.
     """
     from database.clickhouse import get_collection_client
     from tasks.P3_parse_files.pdf_parts import source_file
@@ -223,13 +231,14 @@ def _detect_file(params: StageBatchParams, file: BatchFile, again: bool = False)
     started = time.time()
     cd = params.collection_dataset
     with get_collection_client(params.collectionname) as client:
-        current = {int(row[0]) for row in client.query(
-            "SELECT page_id FROM ocr_detection FINAL WHERE collection_dataset = {cd:String} "
+        from tasks.automatic_ocr import limit_current
+        current = {int(page) for page, size_limit in client.query(
+            "SELECT page_id, size_limit FROM ocr_detection FINAL WHERE collection_dataset = {cd:String} "
             "AND hash = {h:String} AND source_kind = {k:String} AND detector_version = {v:UInt16} "
             "AND NOT ({again:UInt8} AND model IN ({failed:String}, {rejected:String}))",
             parameters={"cd": cd, "h": file.item_hash, "k": "image" if "image" in file.routes else file.source_kind,
                         "v": OCR_DETECTION_VERSION, "again": int(again), "failed": RENDER_FAILED,
-                        "rejected": UNDECODABLE}).result_rows}
+                        "rejected": UNDECODABLE}).result_rows if limit_current(size_limit)}
         rows = []
         failed: List[int] = []
         if "image" in file.routes:

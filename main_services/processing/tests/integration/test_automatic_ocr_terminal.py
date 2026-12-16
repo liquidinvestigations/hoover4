@@ -188,6 +188,71 @@ def test_a_service_failure_raises_and_writes_no_disposition(stack, monkeypatch, 
         assert state(client, "g-base") == "pending"
 
 
+class Answer:
+    def __init__(self, status, detail):
+        self.status_code, self.detail = status, detail
+
+    def json(self):
+        return {"detail": self.detail}
+
+
+def typed_refusal(monkeypatch, status, cause, **extra):
+    from tasks import ocr_pdf_client
+    detail = dict(stage="ocr", upstream_status=status, cause=cause, page=2, message="m", **extra)
+
+    def refuse(**kwargs):
+        raise requests.HTTPError(f"{status} from the PDF service", response=Answer(status, detail))
+    monkeypatch.setattr(ocr_pdf_client, "build_ocr_pdf", refuse)
+
+
+@pytest.mark.parametrize("status,cause", [(504, "timeout"), (500, "renderer_signal"), (500, "reader_unavailable"),
+                                          (422, "unknown"), (413, "image_too_large")])
+def test_a_typed_service_cause_raises_and_writes_no_disposition(stack, monkeypatch, status, cause):
+    from temporalio.exceptions import ApplicationError
+    collection, _services, _detected = stack
+    # `image_too_large` without its limit is not a file cause.
+    typed_refusal(monkeypatch, status, cause)
+    with pytest.raises(ApplicationError) as exc:
+        run(collection, BASE)
+    assert exc.value.type == "OcrServiceRejected" and cause in str(exc.value)
+    with clickhouse.get_collection_client(collection) as client:
+        assert client.query("SELECT count() FROM automatic_ocr_dispositions").result_rows == [(0,)]
+        assert client.query("SELECT count() FROM processing_errors").result_rows == [(0,)]
+        assert state(client, "g-base") == "pending"
+
+
+def test_a_typed_undecodable_page_is_terminal_with_its_physical_page(stack, monkeypatch):
+    collection, _services, _detected = stack
+    typed_refusal(monkeypatch, 422, "undecodable_image")
+    result = run(collection, BASE)
+    assert result["pdf"]["original"]["outcome"] == "terminal"
+    with clickhouse.get_collection_client(collection) as client:
+        assert client.query("SELECT cause, stage, page, size_limit FROM automatic_ocr_dispositions FINAL").result_rows == [
+            ("rejected_undecodable", "ocr", 2, "")]
+        assert state(client, "g-base") == "terminal"
+
+
+def test_a_size_refusal_is_valid_only_while_the_limit_is_unchanged(stack, monkeypatch):
+    collection, _services, _detected = stack
+    typed_refusal(monkeypatch, 413, "image_too_large", limit="image_bytes=100")
+    assert run(collection, BASE)["pdf"]["original"]["outcome"] == "terminal"
+    with clickhouse.get_collection_client(collection) as client:
+        assert client.query("SELECT cause, size_limit FROM automatic_ocr_dispositions FINAL").result_rows == [
+            ("rejected_too_large", "tesseract/image_bytes=100")]
+        reader = admin._Reader(client)
+        same = {"tesseract": ["tesseract/image_bytes=100"]}
+        assert admin.valid_dispositions(reader, "dataset", "base", "target-1", same) == {("pdf", "original")}
+        assert admin.valid_dispositions(reader, "dataset", "base", "target-1",
+                                        {"tesseract": ["tesseract/image_bytes=200"]}) == set()
+        # A service that does not answer keeps the disposition.
+        assert admin.valid_dispositions(reader, "dataset", "base", "target-1", {}) == {("pdf", "original")}
+        monkeypatch.setattr("tasks.automatic_ocr.service_limits", lambda: {"tesseract": ["tesseract/image_bytes=200"]})
+        assert admin.stale_limits(client, "dataset") == ["tesseract/image_bytes=100"]
+        assert admin.input_revision(client, "dataset").endswith("|stale_limits=tesseract/image_bytes=100")
+        monkeypatch.setattr("tasks.automatic_ocr.service_limits", lambda: same)
+        assert admin.stale_limits(client, "dataset") == []
+
+
 def test_a_generation_marks_a_source_with_a_valid_disposition_terminal(collection, monkeypatch):
     from .test_ocr_selection import ENGLISH, count, pdf, reasons
     monkeypatch.setattr(admin, "capability_view", lambda: ready_view({"tesseract": ["Latin", "eng"], "easyocr": []}))

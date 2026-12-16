@@ -74,7 +74,7 @@ STAGE_CONTRACT_CHANGED = "stage_contract_changed"
 UNRESOLVED_REASONS = (
     "raw_json_unreadable", "engine_identity_mismatch", "raster_not_read", "raster_without_object", "raster_missing",
     "raster_unreadable", "raster_page_count_mismatch", "overlay_without_page_text", "retained_text_unverified",
-    recovery.RENDER_FAILED)
+    recovery.RENDER_FAILED, *recovery.REJECTED_REASONS.values())
 
 
 def bounded_ranges(stored: list[dict]) -> list[tuple[int, int]]:
@@ -232,7 +232,8 @@ def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recove
     """Write page adoptions, retained text and recovery records into the plan, then seal it.
 
     It raises `OcrRecoveryUnresolved` for a page whose reason is in `UNRESOLVED_REASONS`. The
-    details of the error are the reason, the page and the digest of the unsealed plan.
+    details of the error are the reason, the page, the digest of the unsealed plan and the size
+    limit of the detection row (empty for every reason except `rejected_too_large`).
     """
     from temporalio.exceptions import ApplicationError
     from tasks.automatic_ocr import output_contract, seal_plan
@@ -246,8 +247,10 @@ def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recove
         if item.action == recovery.UNRESOLVED and not item.reason.startswith("planner_"):
             if item.reason not in UNRESOLVED_REASONS:
                 raise RuntimeError(f"Automatic OCR recovery has no rule for the reason {item.reason}")
+            detected = next((found for found in evidence.detections if found.page_id == item.page_id), None)
             raise ApplicationError(f"Earlier OCR output cannot be verified, so the previous publication stays: "
                                    f"{item.reason}", item.reason, item.page_id, plan.get("plan_digest", ""),
+                                   detected.size_limit if detected is not None else "",
                                    type="OcrRecoveryUnresolved", non_retryable=True)
         page = pages[item.page_id]
         page["recovery"] = dict(action=item.action, reason=item.reason)

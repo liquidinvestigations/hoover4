@@ -153,7 +153,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Image preview creation and verification",
         track=TRACK_MAIN),
     UpdateStep(
-        step_id="ocr_detection", scope=SCOPE_DATASET, version=5, stages=("ocr_detection",),
+        step_id="ocr_detection", scope=SCOPE_DATASET, version=6, stages=("ocr_detection",),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="OCR detection",
         explanation="{files} files have no detected text, script or language. Each image and each page "
@@ -161,7 +161,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Detection, then the search attributes of these files",
         track=TRACK_OCR),
     UpdateStep(
-        step_id="ocr", scope=SCOPE_DATASET, version=6,
+        step_id="ocr", scope=SCOPE_DATASET, version=7,
         stages=("ocr_image", "ocr_pdf", "image_pdf", "image_preview", "pdf", "ocr_detection", "ocr_plan"),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="OCR",
