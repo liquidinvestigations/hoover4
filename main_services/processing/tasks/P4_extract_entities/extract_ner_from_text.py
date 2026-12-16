@@ -1,12 +1,23 @@
 """NER client: extract entities from text over HTTP on the GPU NER endpoint.
 
-NER has no CPU endpoint.
+NER has no CPU endpoint. Each request logs one `[ner-request]` line, also a failed request:
+
+    [ner-request] ms=<n> chars=<n> texts=<n> status=<code|error> queue_ms=<n|unavailable> service_ms=<n|unavailable>
+
+`ms` is the request time in the worker. `status` is the HTTP status code, or `error` when no
+answer of the service arrived. `queue_ms` and `service_ms` are the timing fields of the AI
+server answer, or `unavailable` when the answer has none. A call without a configured
+endpoint sends no request and logs no line.
 """
 
 import logging
+import math
 import os
+import time
 
-from tasks.remote import gpu_headers, post_json
+import requests
+
+from tasks.remote import RemoteBusy, RemoteNotConfigured, gpu_headers, post_json
 
 logger = logging.getLogger(__name__)
 
@@ -26,17 +37,48 @@ def _endpoints() -> list[tuple[str, str]]:
 
 def extract_ner_from_texts(texts: list[str]) -> tuple[list[dict[str, list[str]]], str]:
     """Return per-text entities and the ``nlp_model`` of the provider that served."""
-    result = post_json(_endpoints(), {
-        "input": texts,
-        "include_confidence": False,
-        "entity_types": None,
-    }, service="ner", headers=gpu_headers())
+    started = time.monotonic()
+    status, body, sent = "error", {}, True
+    try:
+        result = post_json(_endpoints(), {
+            "input": texts,
+            "include_confidence": False,
+            "entity_types": None,
+        }, service="ner", headers=gpu_headers())
+        # post_json returns only a successful answer, and the AI server answers 200.
+        status, body = "200", result.data
+    except RemoteNotConfigured:
+        sent = False
+        raise
+    except RemoteBusy:
+        status = "503"
+        raise
+    except requests.HTTPError as exc:
+        if exc.response is not None:
+            status = str(exc.response.status_code)
+        raise
+    finally:
+        if sent:
+            logger.info("%s", request_line((time.monotonic() - started) * 1000.0, texts, status, body))
     if result.data.get("coverage_version") != 2 or result.data.get("processed_inputs") != len(texts):
         raise RuntimeError("NER service has no complete current input coverage")
     entities_by_text = _group_entities_by_text(result.data["data"], len(texts))
     nlp_model = NLP_MODEL_BY_PROVIDER.get(result.provider, f"ner-{result.provider}")
     logger.debug("extracted entities from %d texts via %s", len(texts), nlp_model)
     return entities_by_text, nlp_model
+
+
+def request_line(ms: float, texts: list[str], status: str, body) -> str:
+    """Return the `[ner-request]` line of one request."""
+    def timing(name: str) -> str:
+        value = body.get(name) if isinstance(body, dict) else None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return "unavailable"
+        return str(int(round(value)))
+
+    return (f"[ner-request] ms={int(round(ms))} chars={sum(len(text) for text in texts)} "
+            f"texts={len(texts)} status={status} queue_ms={timing('queue_ms')} "
+            f"service_ms={timing('service_ms')}")
 
 
 def _group_entities_by_text(entities: list[dict], num_texts: int) -> list[dict[str, list[str]]]:

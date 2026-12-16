@@ -102,6 +102,17 @@ class NerWindowingTests(unittest.TestCase):
         self.assertEqual([text[entity.start:entity.end] for entity in result.data],
                          ["Maria Popescu", "Київ"])
 
+    def test_answer_reports_slot_wait_and_inference_time(self):
+        result = self.request("Maria Popescu " + "text " * 20)
+        self.assertIsInstance(result.queue_ms, int)
+        self.assertIsInstance(result.service_ms, int)
+        self.assertGreaterEqual(result.queue_ms, 0)
+        self.assertGreaterEqual(result.service_ms, 0)
+        body = result.model_dump()
+        self.assertEqual(set(body) - {"queue_ms", "service_ms"},
+                         {"object", "data", "model", "usage", "coverage_version",
+                          "processed_inputs"})
+
     def test_complete_input_without_entities_returns_empty_result(self):
         self.assertEqual(self.request("text " * 50).data, [])
         self.assertGreater(len(self.calls), 1)

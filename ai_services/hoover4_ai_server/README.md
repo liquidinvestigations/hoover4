@@ -83,6 +83,9 @@ The response contains results only after every input window succeeds.
 A failed window fails the request, so callers cannot record partial coverage as complete.
 Successful responses include `coverage_version: 2` and the number of `processed_inputs`.
 Callers can verify these fields before recording completion under the current entity stage version.
+Successful responses also include `queue_ms`, the time in milliseconds that the request waited for an NER slot.
+`service_ms` is the time in milliseconds of the inference.
+The worker logs both fields in its `[ner-request]` line, and an older server without them logs as `unavailable`.
 [Window tests](tests/test_ner_windowing.py) verify this behavior without downloading a model.
 `EntityTokenPipeline` builds Python records only for entity tokens and one `O` token after each entity.
 Its output equals the stock pipeline output, and [pipeline tests](tests/test_ner_pipeline.py) compare the two.

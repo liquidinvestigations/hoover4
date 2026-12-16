@@ -219,6 +219,8 @@ class NERResponse(BaseModel):
     usage: dict
     coverage_version: int = 2
     processed_inputs: int
+    queue_ms: Optional[int] = Field(default=None, description="Time in ms that the request waited for an NER slot")
+    service_ms: Optional[int] = Field(default=None, description="Time in ms of the NER inference")
 
 
 def get_detailed_instruct(task_description: str, query: str) -> str:
@@ -650,12 +652,17 @@ def extract_entities(request: NERRequest):
         all_entities = []
         total_tokens = 0
 
+        timing = {"submitted": time.monotonic()}
+
         def _ner_infer():
+            timing["started"] = time.monotonic()
             if ner_stride is None:
                 raise RuntimeError("NER token windows are not configured")
             # The pipeline preserves source offsets and merges overlapping spans.
             # It returns only after every window of every input succeeds.
-            return ner_model(texts, stride=ner_stride, batch_size=OPTIMAL_BATCH_SIZE)
+            results = ner_model(texts, stride=ner_stride, batch_size=OPTIMAL_BATCH_SIZE)
+            timing["finished"] = time.monotonic()
+            return results
 
         text_results = _run_on_gate(_ner_gate, _ner_infer)
         if len(text_results) != len(texts):
@@ -701,6 +708,8 @@ def extract_entities(request: NERRequest):
             data=all_entities,
             model=model_used,
             processed_inputs=len(texts),
+            queue_ms=round((timing["started"] - timing["submitted"]) * 1000),
+            service_ms=round((timing["finished"] - timing["started"]) * 1000),
             usage={
                 "prompt_tokens": total_tokens,
                 "total_tokens": total_tokens

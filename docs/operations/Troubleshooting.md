@@ -339,8 +339,10 @@ The whole-log reader summarises two kinds of worker log lines:
   [ner-request] ms=<n> chars=<n> texts=<n> status=<code|error> queue_ms=<n|unavailable> service_ms=<n|unavailable>
   ```
 
-  `status` is the HTTP status code, or `error` when no answer arrived. `queue_ms` and
-  `service_ms` are the timing fields of the AI server answer.
+  `status` is the HTTP status code, or `error` when no answer arrived. `queue_ms` (the wait
+  for an NER slot) and `service_ms` (the inference time) are the timing fields of the AI
+  server answer. A server without these fields gives `unavailable`. The worker code is in
+  [extract_ner_from_text.py](../../main_services/processing/tasks/P4_extract_entities/extract_ner_from_text.py).
 
 `summary/ner-gap-estimate-per-hour.tsv` estimates the NER request time from the time between
 two progress lines of one plan. It is an estimate: a gap holds the wait for a NER slot and the

@@ -27,6 +27,13 @@ between P4 and P5 would move a number that existing rows already hold.
   Calls use a `(connect, read)` timeout pair and a per-endpoint,
   time-boxed circuit breaker. The call has one endpoint, so a connect failure or a
   read timeout fails the activity and Temporal retries it.
+- Log one `[ner-request]` line for each NER request, also for a failed request:
+  `[ner-request] ms=<n> chars=<n> texts=<n> status=<code|error> queue_ms=<n|unavailable> service_ms=<n|unavailable>`.
+  `ms` is the request time in the worker. `status` is the HTTP status code, or `error` when no
+  answer arrived. `queue_ms` (the wait for an NER slot) and `service_ms` (the inference time)
+  come from the AI server answer, and are `unavailable` when the answer has none.
+  The debug report collector summarises these lines (see
+  [Troubleshooting](../../../../docs/operations/Troubleshooting.md#worker-measurement-lines)).
 - Save results after each `NER_SAVE_BYTES = 8 MB` of text. A retry skips the saved pages, so a plan that outlasts the 30-minute activity timeout still advances. Such a timeout does not use the failure limit (see Busy responses).
 - Write `entity_hit` rows and populate the `ner` string-term dictionary. **Each
   entity row carries the `nlp_model` that served its text**, and `nlp_model` is
