@@ -20,9 +20,10 @@ The order below is not interchangeable:
    dataset with neither the old variant nor the new one.
 4. **ClickHouse, then Manticore, then Garage.** Manticore is disposable and rebuilt from
    ClickHouse, so it is deleted from rather than reconciled. Garage is last because it is
-   the only store with no index of its own: `pdf_ocr_results` is the sole record that a
-   derived PDF exists, so the row must survive until the object is gone. Deleting the row
-   first orphans the object permanently.
+   the only store with no index of its own: `pdf_ocr_results` and `pdf_ocr_parts` are the
+   only record that a derived PDF exists, so the rows must survive until the object is
+   gone. Deleting the rows first orphans the object permanently. Several pairs and plans
+   can name one object, so an object is removed only when no other row names it.
 
 **One change at a time per dataset**, and it is the operations lock that refuses the
 second: this runs as the `change_ocr_languages` operation, whose non-terminal row holds
@@ -309,10 +310,11 @@ def reopen_plans_for_ocr_change(params: ReopenParams) -> int:
 def purge_dropped_ocr_variants(params: PurgeVariantsParams) -> Dict[str, int]:
     """Delete every trace of the removed variants: ClickHouse, then Manticore.
 
-    `pdf_ocr_results` is *tombstoned* rather than deleted, because the object it points at
-    is still there: `delete_orphaned_derived_pdfs` reads the tombstones to find the
-    objects and only then removes the rows. That is the whole reason the two steps are
-    separate activities.
+    `pdf_ocr_results` and `pdf_ocr_parts` get tombstones, because the objects they name are
+    still there. The result tombstone and the part tombstones of one file have the same
+    `updated_at`, which identifies the retired generation. `delete_orphaned_derived_pdfs`
+    reads the tombstones, removes the objects that nothing else names, and then deletes the
+    rows of that generation. That is why the two steps are separate activities.
     """
     from database.clickhouse import get_collection_client
     from database.manticore import client_for_table, list_shard_tables
@@ -347,25 +349,17 @@ def purge_dropped_ocr_variants(params: PurgeVariantsParams) -> Dict[str, int]:
         if params.removed_pairs and "pdf_ocr_results" in existing:
             heartbeat.beat("tombstone pdf_ocr_results")
             for engine, languages in params.removed_pairs:
-                # Tombstone by re-inserting the row with is_deleted = 1: the table is a
-                # ReplacingMergeTree(updated_at, is_deleted) and the readers take
-                # argMax(is_deleted). A hard DELETE here would lose blob_key, which is
-                # the only record of the object to remove.
+                values = {"cd": params.collection_dataset, "en": engine, "la": languages}
+                # The tombstone keeps every column of the live row, so blob_key stays the
+                # record of the object until the sweep removes the object.
                 client.command(
-                    "INSERT INTO pdf_ocr_results "
-                    "(collection_dataset, pdf_hash, engine, languages, blob_key, blob_hash, "
-                    " page_count, size_bytes, run_time_ms, is_deleted) "
-                    "SELECT collection_dataset, pdf_hash, engine, languages, "
-                    "       latest.1, latest.2, latest.3, latest.4, latest.5, 1 "
-                    "FROM (SELECT collection_dataset, pdf_hash, engine, languages, "
-                    "argMax((blob_key, blob_hash, page_count, size_bytes, run_time_ms, is_deleted), updated_at) AS latest "
-                    "FROM pdf_ocr_results "
+                    "INSERT INTO pdf_ocr_results SELECT * REPLACE (1 AS is_deleted, "
+                    "fromUnixTimestamp64Micro({t:Int64}) AS updated_at) FROM pdf_ocr_results FINAL "
                     "WHERE collection_dataset = {cd:String} AND engine = {en:String} "
-                    "AND languages = {la:String} "
-                    "GROUP BY collection_dataset, pdf_hash, engine, languages "
-                    ") WHERE latest.6 = 0",
-                    parameters={"cd": params.collection_dataset, "en": engine, "la": languages},
+                    "AND languages = {la:String} AND is_deleted = 0",
+                    parameters=values | {"t": _retirement_time(client, values)},
                 )
+                tombstone_retired_parts(client, values, retired_results(client, values))
                 pdf_rows += 1
 
     manticore_tables = 0
@@ -397,62 +391,210 @@ def purge_dropped_ocr_variants(params: PurgeVariantsParams) -> Dict[str, int]:
     }
 
 
+#: Key prefixes of source copies. The sweep never removes an object under them, because
+#: several variants and later plans read the same source copy.
+SOURCE_PREFIXES = ("derived/pdf-parts/", "derived/pdf-preview/", "derived/automatic-ocr-source/")
+
+
+def _retirement_time(client, values: dict) -> int:
+    """A tombstone time in microseconds that is later than every row of the pair."""
+    import time
+    newest = 0
+    for table in ("pdf_ocr_results", "pdf_ocr_parts"):
+        rows = client.query(
+            f"SELECT max(toUnixTimestamp64Micro(updated_at)) FROM {table} "
+            "WHERE collection_dataset = {cd:String} AND engine = {en:String} AND languages = {la:String}",
+            parameters=values).result_rows
+        newest = max(newest, int(rows[0][0] or 0) if rows else 0)
+    return max(time.time_ns() // 1000, newest + 1)
+
+
+def retired_results(client, values: dict) -> Dict[str, tuple]:
+    """`{pdf_hash: (blob_key, tombstone time)}` of the files whose newest result row of the pair is a tombstone.
+
+    The newest row of each file is resolved first, and only then is its deletion state
+    read. A file whose pair was published again after the tombstone has a live newest
+    row and is not retired.
+    """
+    rows = client.query(
+        "SELECT pdf_hash, latest.1, latest.3 FROM (SELECT pdf_hash, "
+        "argMax((blob_key, is_deleted, toUnixTimestamp64Micro(updated_at)), updated_at) AS latest "
+        "FROM pdf_ocr_results WHERE collection_dataset = {cd:String} AND engine = {en:String} "
+        "AND languages = {la:String} GROUP BY pdf_hash) WHERE latest.2 = 1",
+        parameters=values).result_rows
+    return {pdf_hash: (key, int(retired_at)) for pdf_hash, key, retired_at in rows}
+
+
+def _by_time(retired: Dict[str, tuple]) -> Dict[int, List[str]]:
+    groups: Dict[int, List[str]] = {}
+    for pdf_hash, (_, retired_at) in sorted(retired.items()):
+        groups.setdefault(retired_at, []).append(pdf_hash)
+    return groups
+
+
+def tombstone_retired_parts(client, values: dict, retired: Dict[str, tuple]) -> None:
+    """Give each live part row of a retired file the time of its result tombstone.
+
+    A purge of an earlier version wrote no part tombstones, so the sweep runs this too. A
+    part row that is newer than the result tombstone belongs to a later publication and
+    stays live.
+    """
+    for retired_at, hashes in sorted(_by_time(retired).items()):
+        client.command(
+            "INSERT INTO pdf_ocr_parts SELECT * REPLACE (1 AS is_deleted, "
+            "fromUnixTimestamp64Micro({t:Int64}) AS updated_at) FROM pdf_ocr_parts FINAL "
+            "WHERE collection_dataset = {cd:String} AND engine = {en:String} AND languages = {la:String} "
+            "AND hash IN {hs:Array(String)} AND is_deleted = 0 AND toUnixTimestamp64Micro(updated_at) < {t:Int64}",
+            parameters=values | {"t": retired_at, "hs": hashes})
+
+
+def retired_objects(client, values: dict, retired: Dict[str, tuple]) -> Dict[str, set]:
+    """`{pdf_hash: keys}` that the retired generation of each file names.
+
+    A part key counts when the newest row of the part is the tombstone with the time of the
+    result tombstone. A borrowed part names a source object and does not count.
+    """
+    objects = {pdf_hash: {key} for pdf_hash, (key, _) in retired.items() if key}
+    for retired_at, hashes in sorted(_by_time(retired).items()):
+        rows = client.query(
+            "SELECT hash, latest.1 FROM (SELECT hash, "
+            "argMax((blob_key, is_deleted, toUnixTimestamp64Micro(updated_at), borrows_source), updated_at) AS latest "
+            "FROM pdf_ocr_parts WHERE collection_dataset = {cd:String} AND engine = {en:String} "
+            "AND languages = {la:String} AND hash IN {hs:Array(String)} "
+            "GROUP BY hash, source_kind, segmentation, part_index) "
+            "WHERE latest.2 = 1 AND latest.3 = {t:Int64} AND latest.4 = 0 AND latest.1 != ''",
+            parameters=values | {"t": retired_at, "hs": hashes}).result_rows
+        for pdf_hash, key in rows:
+            objects.setdefault(pdf_hash, set()).add(key)
+    return objects
+
+
+def owned_keys(client, file_hash: str, bucket: str, keys: set) -> set:
+    """The keys of `keys` that a current row, a source, a claim or staged output of the file names.
+
+    The rows of every dataset and every pair of the file count. Each derived key holds the
+    file hash, so only rows of the same file can name it.
+    """
+    from tasks.P3_parse_files.pdf_parts import stored_path
+    owned = {key for key in keys if not key.startswith("derived/") or key.startswith(SOURCE_PREFIXES)}
+    tables = {row[0] for row in client.query("SHOW TABLES").result_rows}
+
+    def rows(sql):
+        return client.query(sql, parameters={"h": file_hash}).result_rows
+
+    if "pdf_ocr_parts" in tables:
+        owned.update(key for key, in rows(
+            "SELECT blob_key FROM pdf_ocr_parts FINAL WHERE hash = {h:String} AND is_deleted = 0"))
+    if "pdf_ocr_results" in tables:
+        owned.update(key for key, in rows(
+            "SELECT blob_key FROM pdf_ocr_results FINAL WHERE pdf_hash = {h:String} AND is_deleted = 0"))
+    for table in ("pdf_parts", "pdf_previews"):
+        if table in tables:
+            for path, in rows(f"SELECT s3_path FROM {table} FINAL WHERE hash = {{h:String}}"):
+                source_bucket, key = stored_path(path)
+                if source_bucket == bucket:
+                    owned.add(key)
+    if "ocr_repair_marks" in tables:
+        owned.update(key for key, in rows(
+            "SELECT blob_key FROM ocr_repair_marks FINAL WHERE hash = {h:String} AND state = 'open'"))
+    if "automatic_ocr_output" in tables:
+        for payload, in rows("SELECT payload FROM automatic_ocr_output FINAL WHERE hash = {h:String}"):
+            value = json.loads(payload)
+            if isinstance(value, dict) and value.get("blob_key"):
+                owned.add(value["blob_key"])
+    if "automatic_ocr_plans" in tables:
+        for raw, in rows("SELECT plan_json FROM automatic_ocr_plans FINAL WHERE hash = {h:String}"):
+            plan = json.loads(raw)
+            for part in plan.get("source_parts") or []:
+                source_bucket, key = stored_path(part.get("s3_path", ""))
+                if source_bucket == bucket:
+                    owned.add(key)
+            candidates = (plan.get("reconciliation") or {}).get("candidates") or {}
+            for candidate in candidates.values():
+                for artifact in candidate.get("artifacts") or []:
+                    if artifact[0] == bucket:
+                        owned.add(artifact[1])
+    if "processing_output_receipts" in tables:
+        # A claimed plan writes its staged output under its own digest.
+        claimed = {digest for digest, in rows(
+            "SELECT output_identity FROM processing_output_receipts FINAL WHERE file_hash = {h:String} "
+            "AND output_kind = 'automatic_ocr' AND stage = 'planned'")}
+        for key in keys:
+            parts = key.split("/")
+            if len(parts) > 4 and parts[1] == "automatic-ocr" and parts[4] in claimed:
+                owned.add(key)
+    return owned & keys
+
+
+def remove_unowned_objects(client, command) -> int:
+    """Remove the retired objects of one file that nothing else names. Return the count of removals.
+
+    The metadata coordinator runs this, so no claim, publication or reuse of the same file
+    runs between the check and the removal. An object that is already gone counts as removed.
+    """
+    from database.s3 import get_s3_client
+    values = json.loads(command.manifest)
+    bucket, keys = values["bucket"], set(values["keys"])
+    storage = get_s3_client()
+    removed = 0
+    for key in sorted(keys - owned_keys(client, command.file_hash, bucket, keys)):
+        try:
+            storage.remove_object(bucket, key)
+        except Exception as exc:
+            if getattr(exc, "code", "") != "NoSuchKey":
+                raise
+        removed += 1
+    return removed
+
+
+def delete_retired_rows(client, values: dict, retired: Dict[str, tuple]) -> None:
+    """Delete the result and part rows of each retired generation: the tombstones and the older rows."""
+    for retired_at, hashes in sorted(_by_time(retired).items()):
+        for table, column in (("pdf_ocr_parts", "hash"), ("pdf_ocr_results", "pdf_hash")):
+            client.command(
+                f"ALTER TABLE {table} DELETE WHERE collection_dataset = {{cd:String}} "
+                f"AND engine = {{en:String}} AND languages = {{la:String}} AND {column} IN {{hs:Array(String)}} "
+                "AND toUnixTimestamp64Micro(updated_at) <= {t:Int64} SETTINGS mutations_sync = 2",
+                parameters=values | {"t": retired_at, "hs": hashes})
+
+
 @activity.defn
 @with_heartbeat
 def delete_orphaned_derived_pdfs(params: PurgeVariantsParams) -> int:
-    """Remove the derived objects of tombstoned `pdf_ocr_results` rows, then the rows.
+    """Remove the objects of the retired generation of each removed pair, then its rows.
 
     Objects before rows, the reverse of the write path and for the same reason: the row
     is the sole index of the object, so a row deleted first leaves bytes nothing knows
-    about. A row whose object is already gone is deleted anyway. That is the crash-in-
-    between case, and it converges.
+    about. The metadata coordinator of each file removes only the objects that no other
+    row, source, claim or staged output names (`owned_keys`). A run after a crash finds the
+    same tombstones, and an object that is already gone counts as removed, so it converges.
     """
     from database.clickhouse import get_collection_client
-    from database.s3 import collection_bucket, get_s3_client
+    from database.s3 import collection_bucket
+    from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
 
     if not params.removed_pairs:
         return 0
 
     heartbeat = HeartbeatClock()
+    bucket = collection_bucket(params.collectionname)
     removed = 0
 
-    with get_collection_client(params.collectionname) as client:
-        for engine, languages in params.removed_pairs:
-            rows = client.query(
-                "SELECT pdf_hash, latest.1 FROM (SELECT pdf_hash, "
-                "argMax((blob_key, is_deleted), updated_at) AS latest "
-                "FROM pdf_ocr_results "
-                "WHERE collection_dataset = {cd:String} AND engine = {en:String} "
-                "AND languages = {la:String} "
-                "GROUP BY pdf_hash) WHERE latest.2 = 1",
-                parameters={"cd": params.collection_dataset, "en": engine, "la": languages},
-            ).result_rows
-
-            s3 = get_s3_client()
-            bucket = collection_bucket(params.collectionname)
-            part_rows = client.query(
-                "SELECT blob_key FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} "
-                "AND engine = {en:String} AND languages = {la:String} AND borrows_source = 0",
-                parameters={"cd": params.collection_dataset, "en": engine, "la": languages}).result_rows
-            keys = {key for _, key in rows if key} | {row[0] for row in part_rows if row[0]}
-            for blob_key in sorted(keys):
-                heartbeat.beat(f"delete {engine}+{languages}")
-                try:
-                    s3.remove_object(bucket, blob_key)
-                except Exception as exc:
-                    if getattr(exc, "code", "") != "NoSuchKey":
-                        raise
-                removed += 1
-            client.command(
-                "ALTER TABLE pdf_ocr_parts DELETE WHERE collection_dataset = {cd:String} "
-                "AND engine = {en:String} AND languages = {la:String} SETTINGS mutations_sync = 2",
-                parameters={"cd": params.collection_dataset, "en": engine, "la": languages})
-
-            client.command(
-                "ALTER TABLE pdf_ocr_results DELETE WHERE collection_dataset = {cd:String} "
-                "AND engine = {en:String} AND languages = {la:String}",
-                parameters={"cd": params.collection_dataset, "en": engine, "la": languages},
-            )
+    for engine, languages in params.removed_pairs:
+        values = {"cd": params.collection_dataset, "en": engine, "la": languages}
+        with get_collection_client(params.collectionname) as client:
+            retired = retired_results(client, values)
+            if not retired:
+                continue
+            tombstone_retired_parts(client, values, retired)
+            objects = retired_objects(client, values, retired)
+        for pdf_hash, keys in sorted(objects.items()):
+            heartbeat.beat(f"delete {engine}+{languages}")
+            removed += send_command(GenerationCommand(
+                params.collectionname, pdf_hash, "remove_retired_ocr_objects",
+                manifest=json.dumps(dict(bucket=bucket, keys=sorted(keys))).encode()))
+        with get_collection_client(params.collectionname) as client:
+            delete_retired_rows(client, values, retired)
 
     log.info("[P_admin] %s: removed %d derived PDF(s)", params.collection_dataset, removed)
     return removed

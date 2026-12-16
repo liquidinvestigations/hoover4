@@ -19,7 +19,18 @@ singleton, rather than as part of ingestion.
 - Keep the retired OCR language change (`ChangeOcrLanguages`) for Temporal histories that
   started it before the `automatic-ocr-v1` patch. Such a run writes the settings, reopens
   the plans holding OCR candidates, re-runs them, then purges the variants the change
-  dropped, from ClickHouse, then Manticore, then Garage. A new run fails with the
+  dropped, from ClickHouse, then Manticore, then Garage. The OCR step of a processing
+  update runs the same purge for the removed variants of an earlier history.
+- The purge gives the result row and each part row of a removed pair a tombstone with one
+  time. That time identifies the retired generation. The sweep (`delete_orphaned_derived_pdfs`)
+  reads the newest row of each file and part first, and then keeps the files whose newest row
+  is that tombstone. The metadata coordinator of each file removes an object only when no
+  live result or part row of any pair, no source copy (`pdf_parts`, `pdf_previews`,
+  `derived/automatic-ocr-source/`), no open repair mark, no plan claim and no staged
+  automatic OCR output names its key (`remove_retired_ocr_objects`). Then the sweep deletes
+  the rows of the retired generation only, so a pair published again after the tombstone
+  keeps its rows. A sweep after a crash finds the same tombstones and ends with the same
+  result. A new manual run fails with the
   non-retryable `RetiredOcrSetting` error, and the website refuses to start one. The
   activities, their argument types and the operation kind stay until no stored history
   needs them. [ocr_languages.py](ocr_languages.py)'s module docstring says why each step

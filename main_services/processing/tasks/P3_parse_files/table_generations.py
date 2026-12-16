@@ -1,4 +1,4 @@
-"""Serialize generation commands and OCR plan claims while parsers run concurrently."""
+"""Serialize generation commands, OCR plan claims and OCR object removals while parsers run concurrently."""
 
 import asyncio
 from dataclasses import dataclass
@@ -191,6 +191,8 @@ def apply_table_generation_command(command: GenerationCommand) -> int:
     """Allocate, publish, or retire a generation under serialized storage access.
 
     The automatic OCR commands claim, publish, fail, apply, or reuse a plan (`OCR_ACTIONS`).
+    `remove_retired_ocr_objects` removes the objects of a retired OCR pair that nothing of
+    the file names (`P_admin.ocr_languages.remove_unowned_objects`).
     """
     import pyarrow as pa
     from database.clickhouse import get_collection_client, insert_arrow_durable
@@ -205,6 +207,9 @@ def apply_table_generation_command(command: GenerationCommand) -> int:
         if command.action in ("publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan"):
             from tasks.P3_parse_files.automatic_ocr import apply_automatic_state_command
             return apply_automatic_state_command(client, command)
+        if command.action == "remove_retired_ocr_objects":
+            from tasks.P_admin.ocr_languages import remove_unowned_objects
+            return remove_unowned_objects(client, command)
         owners = client.query(
             "SELECT generation, attempt_token, owner_op, state FROM table_generation_owners FINAL "
             "WHERE file_hash = {hash:String}", parameters={"hash": command.file_hash}).result_rows

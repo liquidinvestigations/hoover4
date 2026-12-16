@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import json
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -340,34 +341,53 @@ def test_language_purge_expands_cached_image_only_variants(monkeypatch):
 
 
 @pytest.mark.parametrize("fails",[False,True])
-def test_owned_object_deletion_precedes_manifest_deletion_and_preserves_borrowed(fails,monkeypatch):
+def test_owned_object_removal_runs_in_the_coordinator_before_row_deletion(fails,monkeypatch):
     from tasks.P_admin import ocr_languages as language
+    from tasks.P3_parse_files import table_generations
     from database import clickhouse,s3
     events=[]
-    class DB:
-        def query(self,sql,parameters=None):
-            if "FROM pdf_ocr_parts" in sql:
-                assert "borrows_source = 0" in sql
-                return SimpleNamespace(result_rows=[("derived/owned-part.pdf",)])
-            return SimpleNamespace(result_rows=[("doc","derived/whole.pdf")])
-        def command(self,sql,parameters=None):events.append(("rows",sql))
     @contextmanager
-    def client(name):yield DB()
-    class S3:
-        def remove_object(self,bucket,key):
-            events.append(("object",key))
-            if fails:raise RuntimeError("storage unavailable")
+    def client(name):yield SimpleNamespace()
     monkeypatch.setattr(clickhouse,"get_collection_client",client)
-    monkeypatch.setattr(s3,"get_s3_client",lambda:S3())
     monkeypatch.setattr(s3,"collection_bucket",lambda name:"bucket")
+    monkeypatch.setattr(language,"retired_results",lambda db,values:{"doc":("derived/whole.pdf",7)})
+    monkeypatch.setattr(language,"tombstone_retired_parts",lambda db,values,retired:events.append(("tombstones",7)))
+    monkeypatch.setattr(language,"retired_objects",lambda db,values,retired:{"doc":{"derived/whole.pdf","derived/part.pdf"}})
+    monkeypatch.setattr(language,"delete_retired_rows",lambda db,values,retired:events.append(("rows",retired)))
+    def send(command):
+        events.append(("command",command.action,command.file_hash,json.loads(command.manifest)))
+        if fails:raise RuntimeError("storage unavailable")
+        return 2
+    monkeypatch.setattr(table_generations,"send_command",send)
     params=language.PurgeVariantsParams(COLLECTION,CD,["ocr_tesseract_eng"],[["tesseract","eng"]])
     if fails:
         with pytest.raises(RuntimeError):language.delete_orphaned_derived_pdfs(params)
-        assert all(kind=="object" for kind,value in events)
+        assert [event[0] for event in events]==["tombstones","command"]
     else:
         assert language.delete_orphaned_derived_pdfs(params)==2
-        assert [kind for kind,value in events]==["object","object","rows","rows"]
-        assert all("borrowed" not in value for kind,value in events if kind=="object")
+        assert [event[0] for event in events]==["tombstones","command","rows"]
+        assert events[1][1:]==("remove_retired_ocr_objects","doc",
+                               {"bucket":"bucket","keys":["derived/part.pdf","derived/whole.pdf"]})
+
+
+def test_owned_keys_keep_sources_live_rows_claims_and_staged_output():
+    from tasks.P_admin import ocr_languages as language
+    plan=dict(source_parts=[dict(s3_path="s3://bucket/derived/pdf-copy/1.pdf")],
+              reconciliation=dict(candidates={"c":dict(artifacts=[["bucket","derived/adopted.pdf",1,1,1,"present",2]])}))
+    rows={"SHOW TABLES":[(name,) for name in ("pdf_ocr_parts","pdf_ocr_results","pdf_parts","automatic_ocr_output",
+                                              "automatic_ocr_plans","processing_output_receipts","ocr_repair_marks")],
+          "pdf_ocr_parts":[("derived/live.pdf",)],"pdf_ocr_results":[("",)],
+          "pdf_parts":[("s3://bucket/derived/source-part.pdf",)],"ocr_repair_marks":[("derived/repair.pdf",)],
+          "automatic_ocr_output":[(json.dumps({"blob_key":"derived/staged.pdf"}),)],
+          "automatic_ocr_plans":[(json.dumps(plan),)],"processing_output_receipts":[("P",)]}
+    class DB:
+        def query(self,sql,parameters=None):
+            name="SHOW TABLES" if sql=="SHOW TABLES" else next(table for table in rows if table!="SHOW TABLES" and f"FROM {table} " in sql)
+            return SimpleNamespace(result_rows=rows[name])
+    keys={"derived/live.pdf","derived/source-part.pdf","derived/repair.pdf","derived/staged.pdf","derived/pdf-copy/1.pdf",
+          "derived/adopted.pdf","derived/automatic-ocr/cd/doc/P/1.pdf","derived/automatic-ocr-source/cd/doc/r/1-1.pdf",
+          "uploads/original.pdf","derived/orphan.pdf"}
+    assert keys-language.owned_keys(DB(),"doc","bucket",keys)=={"derived/orphan.pdf"}
 
 
 def test_office_only_language_change_reopens_its_live_plan(store,monkeypatch):
