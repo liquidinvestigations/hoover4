@@ -830,7 +830,7 @@ processing-update-pdf_text-explanation = { $files ->
 } השכבה הזו העתיקה כל אות שמחוץ לאלפביתים של מערב אירופה כריבוע שחור. השלב הזה מסמן כל חלק PDF עם ריבועים שחורים או בלי הקובץ שלו. שלב ה-OCR מחליף את החלקים המסומנים. עד אז, קובץ ה-PDF הקודם נשאר זמין.
 processing-update-pdf_text-runs = בדיקה של החלקים של קובצי PDF ניתנים לחיפוש. שלב ה-OCR מתקן את החלקים המסומנים.
 processing-update-page_text-title = טקסט עמודים באינדקס
-processing-update-page_text-explanation = קבצים עם טקסט חיפוש חלקי: { $count }. תו בקרה בעמוד קטע את הטקסט שלו באינדקס. הטקסט המלא נוסף לאינדקס.
+processing-update-page_text-explanation = קבצים לבדיקת טקסט חיפוש חלקי: { $count }. תו בקרה בעמוד יכול לקטוע את הטקסט שלו באינדקס. כל עמוד מושווה, וטקסט חלקי נוסף שוב לאינדקס.
 processing-update-page_text-runs = טקסט אינדקס החיפוש של עמודים אלה
 processing-update-text_rows-title = פיצול טקסט
 processing-update-text_rows-explanation = קבצים עם טקסט מפיצול קודם: { $count }. טקסט PDF עובר לשורה אחת לכל חלק של PDF, וטקסט ארוך נחתך עם חפיפה קצרה. לא מורץ OCR חדש או ניתוח חדש.

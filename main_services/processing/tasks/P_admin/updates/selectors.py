@@ -53,6 +53,11 @@ Selector contracts, one for each step:
   current pair without an open repair mark for that publication, and live files with a
   tombstone of an earlier version of the step without a mark. See `pdf_text_layer.py`.
   Settlement: no such part and no such tombstone remains.
+* `page_text` selects the live files with a text page whose newest text holds a NUL byte and
+  whose indexed copy is not known to be current. One scan of the text column writes a
+  generation of these pages for each source version of the dataset (`page_text.py`).
+  Settlement: the generation is of the current source version, and no page is `selected`,
+  `unassigned` or `unindexed`.
 * `folder_counts` selects folder nodes without counts, or every node after a version
   change of the counts. Settlement: no node lacks its counts.
 * `search_schema` selects the shard tables that miss a required column or have another
@@ -693,11 +698,22 @@ def select_text_rows(client, ctx: ScopeContext) -> Selection:
 
 
 def select_page_text(client, ctx: ScopeContext) -> Selection:
-    """The files with a pages row that ended at a NUL byte of the stored text."""
-    from .page_text import stale_page_files
+    """The files with an open key in the page text generation of the current source version.
 
-    count = len(stale_page_files(client, ctx.collectionname, ctx.scope_id))
-    return Selection(count=count, automatic=count)
+    The generation is built when none exists (`page_text.ensure_generation`). The detail
+    names it in `page_text_generation`.
+    """
+    from .page_text import OPEN_STATES, ensure_generation
+
+    generation = ensure_generation(client, ctx.collectionname, ctx.scope_id)
+    parameters = {"cd": ctx.scope_id, "g": generation["generation_id"], "states": list(OPEN_STATES)}
+    sql = ("SELECT file_hash AS hash FROM page_text_selection FINAL WHERE collection_dataset = {cd:String} "
+           "AND generation_id = {g:String} AND state IN {states:Array(String)}")
+    files, size = _count(client, sql, parameters, ctx.scope_id)
+    detail = {"page_text_generation": generation["generation_id"]}
+    if generation["built"]:
+        detail.update(page_text_keys=generation["keys"], page_text_carried=generation["carried"])
+    return Selection(files, size, files, sql if files else "", parameters, detail)
 
 
 def select_ocr_detection(client, ctx: ScopeContext) -> Selection:

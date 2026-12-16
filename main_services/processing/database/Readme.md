@@ -397,7 +397,7 @@ change the operation and Error tables, and add document outcomes. The Error repl
 preserves historical rows and creates `processing_errors_identity_ready` last.
 
 **The readiness sentinel names the table that the last table-creating migration creates**.
-It is `ocr_typed_causes_ready`. Update both sentinel copies when a later table-creating migration
+It is `page_text_selection_ready`. Update both sentinel copies when a later table-creating migration
 is added.
 
 ## Table generation ownership
@@ -470,6 +470,9 @@ A `render_failed` row also has `model = render_failed` and no text.
 A row is valid only while the newest applied publication epoch of the file equals `observed_publication_epoch` and its target equals the current target of the mode. The key holds both values, so a later failure of an older attempt adds a row that is never valid.
 `ocr_detection.cause` names the typed cause of a `rejected` row (`undecodable_image` or `image_too_large`), and `ocr_detection.size_limit` holds the limit of `image_too_large` as `engine/name=value`. Both are empty in a row of an earlier service and in every other row.
 `automatic_ocr_dispositions.size_limit` holds the limit of a `rejected_too_large` row. The row is valid only while the OCR service reports that limit, or while the service does not answer. The key does not hold the limit, so a new attempt replaces the row.
+`page_text_generations` names a generation of the `page_text` update step: its `source_version` (the newest `text_content` version of the dataset before its scan), its `state` (`building`, `complete` or `removed`) and its key count.
+`page_text_selection` holds one row for each text page of a generation whose newest text has a NUL byte, with the text version of its last check and a `state` (`selected`, `current`, `unassigned`, `unindexed` or `dropped`).
+Both replace a row by its key with the highest `revision`. A reader uses only a `complete` generation of the current source version (`tasks/P_admin/updates/page_text.py`).
 
 ## NER completion identities
 
@@ -478,4 +481,4 @@ Earlier completion defaults to stage version 1 and remains selectable for replac
 Provider identities remain separate.
 The `entities` processing update stores verified search publication in `processing_output_receipts`.
 Its identity includes provider, extractor, page, source version, and digest.
-The collection readiness sentinel is `ocr_typed_causes_ready`.
+The collection readiness sentinel is `page_text_selection_ready`.

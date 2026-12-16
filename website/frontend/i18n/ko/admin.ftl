@@ -810,7 +810,7 @@ processing-update-pdf_text-explanation = { $files ->
 } 그 레이어는 서유럽 알파벳 밖의 모든 글자를 검은 사각형으로 복사했습니다. 이 단계는 검은 사각형이 있거나 파일이 없는 각 PDF 부분을 표시합니다. OCR 단계가 표시된 부분을 교체합니다. 그때까지 이전 PDF는 계속 사용할 수 있습니다.
 processing-update-pdf_text-runs = 검색 가능한 PDF 부분 확인. OCR 단계가 표시된 부분을 복구합니다.
 processing-update-page_text-title = 색인된 페이지 텍스트
-processing-update-page_text-explanation = 검색 텍스트가 불완전한 파일 수: { $count }. 페이지의 제어 문자에서 색인된 텍스트가 끝났습니다. 전체 텍스트를 색인합니다.
+processing-update-page_text-explanation = 검색 텍스트가 불완전한지 확인할 파일 수: { $count }. 페이지의 제어 문자에서 색인된 텍스트가 끝날 수 있습니다. 각 페이지를 비교하고 불완전한 텍스트를 다시 색인합니다.
 processing-update-page_text-runs = 이 페이지의 검색 색인 텍스트
 processing-update-text_rows-title = 텍스트 분할
 processing-update-text_rows-explanation = 이전 분할의 텍스트가 있는 파일 수: { $count }. PDF 텍스트는 PDF 파트마다 한 행으로 옮겨지고, 긴 텍스트는 짧은 겹침을 두고 나뉩니다. 새 OCR이나 파싱은 실행하지 않습니다.

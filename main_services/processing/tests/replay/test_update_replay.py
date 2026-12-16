@@ -9,7 +9,9 @@ code with tracks: one coordinator run and one operation of each GPU or OCR track
 hold a scoped run that asks for terminal outcomes, and the `retry-` histories a
 `failed_files` step that retries automatic OCR errors in a scoped run. The `termscan-`
 histories hold a `search_terms` step before the field comparison, and the `termfields-`
-histories the same step with one comparison activity for each field. A deployment
+histories the same step with one comparison activity for each field. The `pagescan-`
+histories hold a `page_text` step before the page text generation, and the `pagegen-`
+histories the same step that passes the generation id of its snapshot. A deployment
 replays the legacy histories of running workflows on the current code, so each one must
 give the recorded commands.
 """
@@ -179,6 +181,27 @@ def test_a_terms_history_compares_each_field_behind_the_patch():
         assert len(settled[0]["field_results"]) == len(SEARCHABLE_TERM_FIELDS)
     for entry in [e for k, e in HISTORIES.items() if not k.startswith("termfields-")]:
         assert "search-terms-field-comparison-v1" not in _patches(entry)
+
+
+def test_a_page_text_history_passes_the_generation_behind_the_patch():
+    """The `pagescan` history comes from the code before the page text generation."""
+    before = [e for k, e in HISTORIES.items() if k.startswith("pagescan-")]
+    after = [e for k, e in HISTORIES.items() if k.startswith("pagegen-")]
+    assert before and after
+    for entry in before:
+        assert _activity_inputs(entry, "rewrite_page_text")
+        assert not _activity_inputs(entry, "rewrite_page_text_generation")
+        assert not _activity_inputs(entry, "settle_update_step")[0].get("field_results")
+    for entry in after:
+        assert "page-text-generation-v1" in _patches(entry)
+        (sent,) = _activity_inputs(entry, "rewrite_page_text_generation")
+        assert sent["generation_id"] == "pg-1" and sent["fingerprint"] == "F-page_text"
+        # The workflow sends the generation id, never the keys of the generation.
+        assert set(sent) == {"op_id", "collectionname", "collection_dataset", "fingerprint", "generation_id"}
+        (settled,) = _activity_inputs(entry, "settle_update_step")
+        assert [r["generation_id"] for r in settled["field_results"]] == ["pg-1"]
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("pagegen-")]:
+        assert "page-text-generation-v1" not in _patches(entry)
 
 
 def _input(entry: dict) -> dict:

@@ -845,7 +845,7 @@ processing-update-pdf_text-explanation = { $files ->
 } كانت تلك الطبقة تنسخ كل حرف خارج الأبجديات الأوروبية الغربية كمربع أسود. تضع هذه الخطوة علامة على كل جزء PDF فيه مربعات سوداء أو بلا ملفه. تستبدل خطوة OCR الأجزاء المعلَّمة. حتى ذلك الحين، يبقى ملف PDF السابق متاحًا.
 processing-update-pdf_text-runs = فحص أجزاء ملفات PDF القابلة للبحث. تصلح خطوة OCR الأجزاء المعلَّمة.
 processing-update-page_text-title = نص الصفحات المفهرس
-processing-update-page_text-explanation = ملفات نص البحث فيها غير مكتمل: { $count }. أنهى حرف تحكم في إحدى الصفحات نصها المفهرس. يُفهرس النص الكامل.
+processing-update-page_text-explanation = ملفات يجب فحص نص البحث فيها: { $count }. يمكن أن ينهي حرف تحكم في إحدى الصفحات نصها المفهرس. تُقارن كل صفحة، ويُفهرس النص غير المكتمل مرة أخرى.
 processing-update-page_text-runs = نص فهرس البحث لهذه الصفحات
 processing-update-text_rows-title = تقسيم النص
 processing-update-text_rows-explanation = ملفات نصها من تقسيم سابق: { $count }. ينتقل نص PDF إلى صف واحد لكل جزء من PDF، ويُقسَّم النص الطويل مع تداخل قصير. لا يُشغَّل OCR ولا تحليل جديد.

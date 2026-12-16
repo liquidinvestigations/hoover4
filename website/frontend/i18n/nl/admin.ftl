@@ -820,7 +820,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Die laag kopieerde elke letter buiten de West-Europese alfabetten als een zwart vierkant. Deze stap markeert elk pdf-deel met zwarte vierkanten of zonder zijn bestand. De OCR-stap vervangt de gemarkeerde delen. Tot dan blijft de eerdere pdf beschikbaar.
 processing-update-pdf_text-runs = Een controle van de delen van doorzoekbare pdf's. De OCR-stap herstelt de gemarkeerde delen.
 processing-update-page_text-title = Geïndexeerde paginatekst
-processing-update-page_text-explanation = Bestanden met onvolledige zoektekst: { $count }. Een besturingsteken op een pagina beëindigde de geïndexeerde tekst. De volledige tekst wordt geïndexeerd.
+processing-update-page_text-explanation = Bestanden waarvan de zoektekst wordt gecontroleerd: { $count }. Een besturingsteken op een pagina kan de geïndexeerde tekst beëindigen. Elke pagina wordt vergeleken en onvolledige tekst wordt opnieuw geïndexeerd.
 processing-update-page_text-runs = Zoekindextekst van deze pagina's
 processing-update-text_rows-title = Tekstsplitsing
 processing-update-text_rows-explanation = Bestanden met tekst uit een eerdere splitsing: { $count }. PDF-tekst gaat naar één rij per PDF-deel, en lange tekst wordt gesneden met een korte overlap. Er draait geen nieuwe OCR of parsing.

@@ -638,8 +638,16 @@ def _settle(params: StepParams) -> Tuple[bool, str]:
             selection = selectors.select_text_rows(client, ctx)
             return selection.count == 0, f"{selection.count} files still have text rows from an earlier split."
         if step_id == "page_text":
-            selection = selectors.select_page_text(client, ctx)
-            return selection.count == 0, f"{selection.count} files still have incomplete indexed text."
+            if params.field_results:
+                from tasks.P_admin.updates.page_text import settle_page_text
+
+                return settle_page_text(client, params.field_results, params.op_id, scope_id,
+                                        params.step.fingerprint)
+            # A history before the generation scans the dataset here.
+            from tasks.P_admin.updates.page_text import stale_page_files
+
+            count = len(stale_page_files(client, params.collectionname, scope_id))
+            return count == 0, f"{count} files still have incomplete indexed text."
         if step_id == "folder_counts":
             selection = selectors.select_folder_counts(
                 client, selectors.ScopeContext(scope_kind, scope_id, params.collectionname))

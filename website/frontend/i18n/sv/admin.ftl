@@ -820,7 +820,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Det lagret kopierade varje bokstav utanför de västeuropeiska alfabeten som en svart fyrkant. Det här steget markerar varje PDF-del med svarta fyrkanter eller utan sin fil. OCR-steget ersätter de markerade delarna. Till dess är den tidigare PDF-filen fortfarande tillgänglig.
 processing-update-pdf_text-runs = En kontroll av delarna i sökbara PDF-filer. OCR-steget reparerar de markerade delarna.
 processing-update-page_text-title = Indexerad sidtext
-processing-update-page_text-explanation = Filer med ofullständig söktext: { $count }. Ett styrtecken på en sida avslutade den indexerade texten. Hela texten indexeras.
+processing-update-page_text-explanation = Filer vars söktext kontrolleras: { $count }. Ett styrtecken på en sida kan avsluta den indexerade texten. Varje sida jämförs, och ofullständig text indexeras igen.
 processing-update-page_text-runs = Sökindexets text för dessa sidor
 processing-update-text_rows-title = Textuppdelning
 processing-update-text_rows-explanation = Filer med text från en tidigare uppdelning: { $count }. PDF-text flyttas till en rad för varje PDF-del, och lång text delas med en kort överlappning. Ingen ny OCR eller parsning körs.

@@ -14,10 +14,10 @@ Each step has four contracts, and `selectors.py` and `workflows.py` implement th
 
 The desired fingerprint of a step joins its own version, the versions of the stages that
 it runs, the settings that it depends on (`target_key`), for the steps that select
-unfinished work the input revision of the dataset, and for NER and vectors the
-dependency revision of the dataset: the newest ended update operation that ran a step
-which can write text (`writes_text`). A text writer that ends, also after a failure or a
-cancellation, therefore makes NER and vectors calculate again. A changed fingerprint makes the
+unfinished work the input revision of the dataset, and for NER, vectors and indexed page
+text the dependency revision of the dataset: the newest ended update operation that ran a
+step which can write text (`writes_text`). A text writer that ends, also after a failure or
+a cancellation, therefore makes these steps calculate again. A changed fingerprint makes the
 coordinator calculate the step again. An unchanged one costs no count query.
 
 Collection steps are prerequisites. They run as their own `update_collection`
@@ -93,7 +93,8 @@ class UpdateStep:
     #: such a step is the dependency revision of its dataset.
     writes_text: bool = False
     #: Whether the dependency revision of the dataset is part of the fingerprint. True for
-    #: the steps that read text which another update step can write: NER and vectors.
+    #: the steps that read text which another update step can write: NER, vectors and
+    #: indexed page text.
     uses_dependency_revision: bool = False
 
 
@@ -201,13 +202,14 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Named entity extraction, text attributes, and searchable entity terms",
         track=TRACK_NER, uses_dependency_revision=True),
     UpdateStep(
-        step_id="page_text", scope=SCOPE_DATASET, version=1, stages=("index_page_text",),
-        automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),
+        step_id="page_text", scope=SCOPE_DATASET, version=2, stages=("index_page_text",),
+        automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="Indexed page text",
-        explanation="{files} files have pages that search holds only up to a NUL byte. The complete "
-                    "text goes into the search index.",
+        explanation="{files} files have pages with a NUL byte whose complete text is not confirmed in "
+                    "search. Search can hold such a page only up to the NUL byte. Each page is "
+                    "compared, and incomplete text goes into the search index again.",
         runs="Search index text of these pages",
-        track=TRACK_MAIN),
+        track=TRACK_MAIN, uses_dependency_revision=True),
     UpdateStep(
         step_id="vectors", scope=SCOPE_DATASET, version=2, stages=("embed", "index_vectors"),
         automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),

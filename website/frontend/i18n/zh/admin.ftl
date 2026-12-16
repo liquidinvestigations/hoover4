@@ -802,7 +802,7 @@ processing-update-pdf_text-explanation = { $files ->
 } 该文本层把西欧字母表以外的每个字母复制为黑色方块。此步骤标记每个含黑色方块或缺少文件的 PDF 部分。OCR 步骤替换已标记的部分。在此之前，之前的 PDF 仍可使用。
 processing-update-pdf_text-runs = 检查可搜索 PDF 的部分。OCR 步骤修复已标记的部分。
 processing-update-page_text-title = 已索引页面文本
-processing-update-page_text-explanation = 搜索文本不完整的文件数：{ $count }。页面中的控制字符截断了已索引文本。系统将索引完整文本。
+processing-update-page_text-explanation = 需检查搜索文本是否完整的文件数：{ $count }。页面中的控制字符可能截断已索引文本。系统会比较每个页面，并重新索引不完整的文本。
 processing-update-page_text-runs = 这些页面的搜索索引文本
 processing-update-text_rows-title = 文本拆分
 processing-update-text_rows-explanation = 含有早期拆分文本的文件数：{ $count }。PDF 文本移入每个 PDF 部分对应的一行，长文本按较短的重叠切分。不会运行新的 OCR 或解析。

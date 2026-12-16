@@ -820,7 +820,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Det lag kopierede hvert bogstav uden for de vesteuropæiske alfabeter som en sort firkant. Dette trin markerer hver PDF-del med sorte firkanter eller uden sin fil. OCR-trinnet erstatter de markerede dele. Indtil da er den tidligere PDF stadig tilgængelig.
 processing-update-pdf_text-runs = En kontrol af delene af søgbare PDF'er. OCR-trinnet reparerer de markerede dele.
 processing-update-page_text-title = Indekseret sidetekst
-processing-update-page_text-explanation = Filer med ufuldstændig søgetekst: { $count }. Et kontroltegn på en side afsluttede dens indekserede tekst. Den fulde tekst indekseres.
+processing-update-page_text-explanation = Filer, hvis søgetekst skal kontrolleres: { $count }. Et kontroltegn på en side kan afslutte dens indekserede tekst. Hver side sammenlignes, og ufuldstændig tekst indekseres igen.
 processing-update-page_text-runs = Søgeindeksets tekst for disse sider
 processing-update-text_rows-title = Tekstopdeling
 processing-update-text_rows-explanation = Filer med tekst fra en tidligere opdeling: { $count }. PDF-tekst flyttes til én række for hver PDF-del, og lang tekst deles med et kort overlap. Der køres ingen ny OCR eller parsing.

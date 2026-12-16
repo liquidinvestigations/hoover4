@@ -819,7 +819,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Bu katman, Batı Avrupa alfabeleri dışındaki her harfi siyah bir kare olarak kopyalıyordu. Bu adım, siyah kare içeren veya dosyası olmayan her PDF parçasını işaretler. OCR adımı işaretli parçaları değiştirir. O zamana kadar önceki PDF kullanılabilir kalır.
 processing-update-pdf_text-runs = Aranabilir PDF parçalarının denetimi. OCR adımı işaretli parçaları onarır.
 processing-update-page_text-title = Dizine eklenen sayfa metni
-processing-update-page_text-explanation = Arama metni eksik dosyalar: { $count }. Bir sayfadaki denetim karakteri dizine eklenen metni sonlandırdı. Metnin tamamı dizine eklenir.
+processing-update-page_text-explanation = Arama metni eksikliği denetlenecek dosyalar: { $count }. Bir sayfadaki denetim karakteri dizine eklenen metni sonlandırabilir. Her sayfa karşılaştırılır ve eksik metin yeniden dizine eklenir.
 processing-update-page_text-runs = Bu sayfaların arama dizini metni
 processing-update-text_rows-title = Metin bölme
 processing-update-text_rows-explanation = Önceki bir bölmeden metni olan dosyalar: { $count }. PDF metni her PDF parçası için bir satıra taşınır ve uzun metin kısa bir örtüşmeyle kesilir. Yeni OCR veya ayrıştırma çalışmaz.

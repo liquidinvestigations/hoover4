@@ -820,7 +820,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Esa capa copiaba cada letra fuera de los alfabetos de Europa occidental como un cuadrado negro. Este paso marca cada parte de PDF con cuadrados negros o sin su archivo. El paso de OCR reemplaza las partes marcadas. Hasta entonces, el PDF anterior sigue disponible.
 processing-update-pdf_text-runs = Una comprobación de las partes de los PDF con búsqueda. El paso de OCR repara las partes marcadas.
 processing-update-page_text-title = Texto indexado de las páginas
-processing-update-page_text-explanation = Archivos con texto de búsqueda incompleto: { $count }. Un carácter de control en una página terminó su texto indexado. Se indexa el texto completo.
+processing-update-page_text-explanation = Archivos para comprobar si su texto de búsqueda está incompleto: { $count }. Un carácter de control en una página puede terminar su texto indexado. Se compara cada página y el texto incompleto se indexa de nuevo.
 processing-update-page_text-runs = Texto del índice de búsqueda de estas páginas
 processing-update-text_rows-title = División del texto
 processing-update-text_rows-explanation = Archivos con texto de una división anterior: { $count }. El texto de PDF pasa a una fila por cada parte del PDF, y el texto largo se corta con un solapamiento breve. No se ejecuta OCR ni análisis nuevo.

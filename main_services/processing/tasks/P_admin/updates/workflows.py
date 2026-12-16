@@ -95,6 +95,7 @@ with workflow.unsafe.imports_passed_through():
     from tasks.P_admin.updates.entities import EntityUpdateParams, list_entity_update_hashes, finish_entity_update
     from tasks.P_admin.updates.registry import PROFILE_TRACKS, SCOPE_DATASET, STEPS
     from tasks.P_admin.updates.search_terms import SearchTermsFieldParams, compare_search_terms_field
+    from tasks.P_admin.updates.page_text import PageTextParams, rewrite_page_text_generation
     from tasks.P6_index_data.activities import SEARCHABLE_TERM_FIELDS
     from tasks.P6_index_data.params import RefreshDocumentLocationsParams, RefreshDocumentLocationsResult
     from tasks.visibility import dataset_search_attributes
@@ -117,6 +118,9 @@ FAILED_FILES_OCR_PATCH = "failed-files-automatic-ocr-v1"
 #: The patch of a `search_terms` step that compares each searchable field in its own
 #: activity (`compare_search_terms_field`). An earlier history compares in the settlement.
 SEARCH_TERMS_FIELDS_PATCH = "search-terms-field-comparison-v1"
+#: The patch of a `page_text` step that reads one page text generation
+#: (`rewrite_page_text_generation`). An earlier history scans the dataset in each phase.
+PAGE_TEXT_GENERATION_PATCH = "page-text-generation-v1"
 #: The live operations that one coordinator state can name.
 MAX_ACTIVE_OPS = 64
 IDLE_WAIT = timedelta(minutes=2)
@@ -510,6 +514,17 @@ class RunProcessingUpdate:
                 id=f"update-text-rows-{params.op_id}", **self._child(params))
             return f"split the text of {done} plans again"
         if step_id == "page_text":
+            if workflow.patched(PAGE_TEXT_GENERATION_PATCH):
+                # The activity and the settlement read the generation, never its keys.
+                detail = json.loads(step.step.detail or "{}")
+                result = await workflow.execute_activity(
+                    rewrite_page_text_generation,
+                    PageTextParams(params.op_id, params.collectionname, params.collection_dataset,
+                                   step.step.fingerprint, str(detail.get("page_text_generation", ""))),
+                    task_queue="processing-indexing-queue", start_to_close_timeout=timedelta(hours=6),
+                    heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
+                step.field_results = [result]
+                return f"indexed text replaced on {result['rewritten']} pages"
             done = await workflow.execute_activity(
                 "rewrite_page_text",
                 EntityUpdateParams(params.collectionname, params.collection_dataset, params.op_id),

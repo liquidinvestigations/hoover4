@@ -175,6 +175,9 @@ EXPECTED_COLLECTION_TABLES = {
     "automatic_ocr_dispositions",
     "automatic_ocr_dispositions_ready",
     "ocr_typed_causes_ready",
+    "page_text_generations",
+    "page_text_selection",
+    "page_text_selection_ready",
     "pdf_ocr_parts",
     "pdf_parts_ready",
 }

@@ -820,7 +820,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Cette couche copiait chaque lettre hors des alphabets d’Europe occidentale comme un carré noir. Cette étape marque chaque partie de PDF avec des carrés noirs ou sans son fichier. L’étape OCR remplace les parties marquées. D’ici là, le PDF antérieur reste disponible.
 processing-update-pdf_text-runs = Une vérification des parties des PDF interrogeables. L’étape OCR répare les parties marquées.
 processing-update-page_text-title = Texte indexé des pages
-processing-update-page_text-explanation = Fichiers au texte de recherche incomplet : { $count }. Un caractère de contrôle dans une page a interrompu son texte indexé. Le texte complet est indexé.
+processing-update-page_text-explanation = Fichiers dont le texte de recherche est à vérifier : { $count }. Un caractère de contrôle dans une page peut interrompre son texte indexé. Chaque page est comparée, et le texte incomplet est indexé à nouveau.
 processing-update-page_text-runs = Texte de l’index de recherche de ces pages
 processing-update-text_rows-title = Découpage du texte
 processing-update-text_rows-explanation = Fichiers dont le texte vient d'un découpage antérieur : { $count }. Le texte des PDF passe dans une ligne par partie de PDF, et le texte long est coupé avec un court chevauchement. Aucun nouvel OCR ni nouvelle analyse n'est lancé.

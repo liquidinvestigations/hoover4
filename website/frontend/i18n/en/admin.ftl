@@ -818,7 +818,7 @@ processing-update-pdf_text-explanation = { $files ->
 } That layer copied each letter outside the Western European alphabets as a black square. This step marks each PDF part with black squares or without its file. The OCR step replaces the marked parts. Until then, the earlier PDF stays available.
 processing-update-pdf_text-runs = A check of the searchable PDF parts. The OCR step repairs the marked parts.
 processing-update-page_text-title = Indexed page text
-processing-update-page_text-explanation = Files with incomplete search text: { $count }. A control character in a page ended its indexed text. The complete text is indexed.
+processing-update-page_text-explanation = Files to check for incomplete search text: { $count }. A control character in a page can end its indexed text. Each page is compared, and incomplete text is indexed again.
 processing-update-page_text-runs = Search index text of these pages
 processing-update-text_rows-title = Text split
 processing-update-text_rows-explanation = Files with text from an earlier split: { $count }. PDF text moves into one row for each PDF part, and long text gets cuts with a short overlap. No new OCR or parsing runs.

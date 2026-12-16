@@ -830,7 +830,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Diese Ebene kopierte jeden Buchstaben außerhalb der westeuropäischen Alphabete als schwarzes Quadrat. Dieser Schritt markiert jeden PDF-Teil mit schwarzen Quadraten oder ohne seine Datei. Der OCR-Schritt ersetzt die markierten Teile. Bis dahin bleibt das frühere PDF verfügbar.
 processing-update-pdf_text-runs = Eine Prüfung der Teile durchsuchbarer PDFs. Der OCR-Schritt repariert die markierten Teile.
 processing-update-page_text-title = Indizierter Seitentext
-processing-update-page_text-explanation = Dateien mit unvollständigem Suchtext: { $count }. Ein Steuerzeichen auf einer Seite hat ihren indizierten Text beendet. Der vollständige Text wird indiziert.
+processing-update-page_text-explanation = Dateien, deren Suchtext geprüft wird: { $count }. Ein Steuerzeichen auf einer Seite kann ihren indizierten Text beenden. Jede Seite wird verglichen, und unvollständiger Text wird erneut indiziert.
 processing-update-page_text-runs = Suchindextext dieser Seiten
 processing-update-text_rows-title = Textaufteilung
 processing-update-text_rows-explanation = Dateien mit Text aus einer früheren Aufteilung: { $count }. PDF-Text wandert in eine Zeile je PDF-Teil, und langer Text wird mit einer kurzen Überlappung getrennt. Es laufen kein neues OCR und kein neues Parsen.

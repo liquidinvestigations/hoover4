@@ -830,7 +830,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Acel strat copia fiecare literă din afara alfabetelor vest-europene ca un pătrat negru. Acest pas marchează fiecare parte de PDF cu pătrate negre sau fără fișierul său. Pasul OCR înlocuiește părțile marcate. Până atunci, PDF-ul anterior rămâne disponibil.
 processing-update-pdf_text-runs = O verificare a părților PDF-urilor căutabile. Pasul OCR repară părțile marcate.
 processing-update-page_text-title = Text indexat al paginilor
-processing-update-page_text-explanation = Fișiere cu text de căutare incomplet: { $count }. Un caracter de control dintr-o pagină i-a încheiat textul indexat. Textul complet este indexat.
+processing-update-page_text-explanation = Fișiere de verificat pentru text de căutare incomplet: { $count }. Un caracter de control dintr-o pagină îi poate încheia textul indexat. Fiecare pagină este comparată, iar textul incomplet este indexat din nou.
 processing-update-page_text-runs = Textul indexului de căutare pentru aceste pagini
 processing-update-text_rows-title = Împărțirea textului
 processing-update-text_rows-explanation = Fișiere cu text dintr-o împărțire anterioară: { $count }. Textul PDF trece într-un rând pentru fiecare parte de PDF, iar textul lung este tăiat cu o suprapunere scurtă. Nu rulează OCR sau analiză nouă.

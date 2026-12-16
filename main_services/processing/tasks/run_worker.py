@@ -985,7 +985,7 @@ async def run_indexing_worker():
       retire_cached_searches, stale_virus_attributes, stale_virus_plan_hashes, verify_update_vector_plan,
   )
   from .P_admin.updates.entities import finish_entity_terms, finish_entity_update
-  from .P_admin.updates.page_text import rewrite_page_text
+  from .P_admin.updates.page_text import rewrite_page_text, rewrite_page_text_generation
   from .visibility import ensure_search_attributes
   log.info("Starting Indexing worker...")
   client = await temporal_client.connect()
@@ -1010,7 +1010,8 @@ async def run_indexing_worker():
                   resolve_canonical_file_type, index_entity_terms,
                   refresh_stale_document_locations, retire_cached_searches, stale_virus_attributes,
                   stale_virus_plan_hashes, finish_entity_update,
-                  rewrite_page_text, finish_entity_terms, verify_update_vector_plan],
+                  rewrite_page_text, rewrite_page_text_generation, finish_entity_terms,
+                  verify_update_vector_plan],
       activity_executor=activity_executor,
       max_concurrent_activities=CONCURRENCY,
     )

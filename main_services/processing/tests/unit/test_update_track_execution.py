@@ -193,7 +193,7 @@ def test_a_legacy_operation_keeps_its_inputs(monkeypatch):
     assert entities[0].window == 0
 
 
-def test_the_dependency_revision_changes_only_ner_and_vector_fingerprints():
+def test_the_dependency_revision_changes_only_ner_vector_and_page_text_fingerprints():
     ctx_a = selectors.ScopeContext("dataset", "c_ds", "c", "in-1", dependency_revision="op-ocr-1")
     ctx_b = selectors.ScopeContext("dataset", "c_ds", "c", "in-1", dependency_revision="op-ocr-2")
     changed = []
@@ -202,7 +202,7 @@ def test_the_dependency_revision_changes_only_ner_and_vector_fingerprints():
         b = registry.desired(step, "k", ctx_b.input_revision, dependency_revision=ctx_b.dependency_revision)
         if a.fingerprint != b.fingerprint:
             changed.append(step.step_id)
-    assert changed == ["entities", "vectors"]
+    assert changed == ["entities", "page_text", "vectors"]
     # A step without the revision keeps the fingerprint that it had before the revision existed.
     step = registry.STEPS_BY_ID["ocr"]
     assert registry.fingerprint(step, "k", "in-1") == registry.fingerprint(step, "k", "in-1", "op-ocr-1")

@@ -810,7 +810,7 @@ processing-update-pdf_text-explanation = { $files ->
 } そのレイヤーは、西ヨーロッパのアルファベット以外の文字をすべて黒い四角としてコピーしていました。このステップは、黒い四角がある PDF の部分と、ファイルがない PDF の部分に印を付けます。OCR のステップが印の付いた部分を置き換えます。それまでは、以前の PDF を引き続き利用できます。
 processing-update-pdf_text-runs = 検索可能な PDF の部分の確認。OCR のステップが印の付いた部分を修復します。
 processing-update-page_text-title = インデックス済みのページテキスト
-processing-update-page_text-explanation = 検索テキストが不完全なファイル数：{ $count }。ページ内の制御文字でインデックス済みテキストが途切れています。全文をインデックスします。
+processing-update-page_text-explanation = 検索テキストが不完全かを確認するファイル数：{ $count }。ページ内の制御文字でインデックス済みテキストが途切れることがあります。各ページを比較し、不完全なテキストを再びインデックスします。
 processing-update-page_text-runs = これらのページの検索インデックステキスト
 processing-update-text_rows-title = テキストの分割
 processing-update-text_rows-explanation = 以前の分割によるテキストを持つファイル数：{ $count }。PDF のテキストは PDF パートごとに 1 行へ移り、長いテキストは短い重なりを持たせて区切ります。新しい OCR や解析は実行しません。

@@ -840,7 +840,7 @@ processing-update-pdf_text-explanation = { $files ->
 } Ta warstwa kopiowała każdą literę spoza alfabetów zachodnioeuropejskich jako czarny kwadrat. Ten krok oznacza każdą część pliku PDF z czarnymi kwadratami lub bez jej pliku. Krok OCR zastępuje oznaczone części. Do tego czasu wcześniejszy plik PDF pozostaje dostępny.
 processing-update-pdf_text-runs = Sprawdzenie części przeszukiwalnych plików PDF. Krok OCR naprawia oznaczone części.
 processing-update-page_text-title = Zindeksowany tekst stron
-processing-update-page_text-explanation = Pliki z niepełnym tekstem wyszukiwania: { $count }. Znak sterujący na stronie zakończył jej zindeksowany tekst. Indeksowany jest pełny tekst.
+processing-update-page_text-explanation = Pliki do sprawdzenia pod kątem niepełnego tekstu wyszukiwania: { $count }. Znak sterujący na stronie może zakończyć jej zindeksowany tekst. Każda strona jest porównywana, a niepełny tekst jest ponownie indeksowany.
 processing-update-page_text-runs = Tekst indeksu wyszukiwania tych stron
 processing-update-text_rows-title = Podział tekstu
 processing-update-text_rows-explanation = Pliki z tekstem z wcześniejszego podziału: { $count }. Tekst PDF przechodzi do jednego wiersza na każdą część PDF, a długi tekst jest cięty z krótkim nakładaniem. Nie jest uruchamiany nowy OCR ani nowa analiza.
