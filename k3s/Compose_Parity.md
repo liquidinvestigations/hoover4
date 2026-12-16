@@ -50,11 +50,12 @@ See [the k3s Readme](Readme.md) for the zone state.
 | `hoover4-vllm` | gpu | `ai_services/compose/vllm.yaml` | Forwarder `gpu`, port 21960 | Same | The shared GPU pool serves it. The pool checks the key of the model server. |
 | `hoover4-ai-server` | gpu | `ai_services/compose/ai-server.yaml` | Forwarder `gpu`, port 21961 | Same | NER, embeddings and reranking. |
 | `hoover4-easyocr-gpu` | gpu | `ai_services/compose/easyocr.yaml` | Forwarder `gpu`, port 21962 | Same | |
+| `hoover4-ai-balancer` | excluded | `ai_services/compose/balancer.yaml` | Not rendered | Not rendered | The gateway of each GPU node serves the ports of the shared GPU pool. |
 | `redis` | excluded | `docker-compose.yaml` | Not rendered | Not rendered | No Hoover service connects to Redis. |
 | `hoover4-processing-pdf-to-html` | excluded | `docker-compose.yaml` | Not rendered | Not rendered | No Hoover service calls it. The website names its address only. |
 | `hoover4-development-auth-backdoor` | excluded | `development-auth-backdoor.yaml` | Not rendered | Not rendered | oauth2-proxy with Keycloak signs in every user. |
 
-The removed services `hoover4-ner-spacy`, `serena` and the two earlier GPU ports 21963 and 21964 have no form in the cluster.
+The removed services `hoover4-ner-spacy` and `serena` have no form in the cluster. The backend ports of the AI server and EasyOCR behind `hoover4-ai-balancer` have no form in the cluster.
 
 ## Volume folders
 

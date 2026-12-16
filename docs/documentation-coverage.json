@@ -3530,6 +3530,20 @@
       "audience": "admin",
       "screenshot": "docs/user-manual/img/admin-collection.png",
       "scenario": "website/browser-tests/612-admin-collection-detail.ini"
+    },
+    {
+      "id": "F-admin-69",
+      "source": [
+        "deploy.py",
+        "ai_services/compose/balancer.yaml"
+      ],
+      "docs": [
+        "docs/technical-specification/Features.md",
+        "docs/operations/Configuration_Reference.md#the-proxy-of-the-ai-server-and-easyocr",
+        "ai_services/README.md#the-proxy-of-the-ai-server-and-easyocr"
+      ],
+      "audience": "operator",
+      "no_screenshot_reason": "The capability is a container of the GPU host. It has no page."
     }
   ],
   "routes": {

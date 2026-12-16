@@ -10,6 +10,11 @@ One overlay per service in the standalone GPU tier. [deploy.py](../../deploy.py)
 | [vllm.yaml](vllm.yaml) | the language model, Qwen4 on vLLM |
 | [ai-server-after-llm.yaml](ai-server-after-llm.yaml) | `hoover4-ai-server` waits for the healthy model server |
 | [easyocr-after-llm.yaml](easyocr-after-llm.yaml) | `hoover4-easyocr-gpu` waits for the healthy model server |
+| [balancer.yaml](balancer.yaml) | `hoover4-ai-balancer`, the proxy of the AI server and EasyOCR, on the host network |
+
+`ai-server.yaml` and `easyocr.yaml` publish the backend ports. `balancer.yaml` mounts
+`ai_services/ai-balancer.conf`, which [deploy.py](../../deploy.py) renders, and listens on the
+service ports. See [the tier Readme](../README.md#the-proxy-of-the-ai-server-and-easyocr).
 
 Relative paths in these files resolve against the **project directory** (the first compose
 file's directory) not against the overlay's own location. Render the merged configuration

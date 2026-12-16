@@ -31,7 +31,9 @@ services:
     image: hoover4-easyocr:local
     container_name: hoover4-easyocr-gpu
     ports:
-      - "${AI_BIND_IP:-0.0.0.0}:${EASYOCR_PORT}:8000"
+      # The workload port behind hoover4-ai-balancer (balancer.yaml), which listens on
+      # [ai_services] easyocr_port.
+      - "${AI_BIND_IP:-0.0.0.0}:${EASYOCR_BACKEND_PORT:?deploy.py renders it from [ai_services] easyocr_backend_port}:8000"
     # The service reads the GPU key from HOOVER4_GPU_API_KEY and refuses to start without it.
     # The wrapper sets the variable from the key file, which ./deploy mounts from
     # [ai_services] vllm_api_key_file. A value that the environment already holds wins.

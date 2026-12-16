@@ -192,3 +192,6 @@ logs/
 
 # The GPU key that ./deploy writes when [ai_services] vllm_api_key_file is empty.
 /gpu-api-key
+
+# The proxy configuration that ./deploy --ai-services renders from hoover4.ini.
+/ai-balancer.conf

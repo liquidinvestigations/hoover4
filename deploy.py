@@ -160,7 +160,11 @@ DEFAULTS = {
         "vllm_api_key_file": "",
         # GPU NER + embeddings
         "ai_server_enabled": "true",
+        # The proxy hoover4-ai-balancer listens on ai_server_port and easyocr_port. The AI
+        # server and EasyOCR publish the two backend ports. The backend ports are required
+        # (ai_balancer_conf).
         "ai_server_port": "21961",
+        "ai_server_backend_port": "",
         "ner_enabled": "true",
         "embeddings_enabled": "true",
         "reranker_enabled": "true",
@@ -171,6 +175,11 @@ DEFAULTS = {
         # GPU OCR
         "easyocr_enabled": "true",
         "easyocr_port": "21962",
+        "easyocr_backend_port": "",
+        # The private addresses of the GPU hosts whose AI server and EasyOCR the proxy of
+        # this host serves, separated by commas. Empty: this host only.
+        # The file must set the key. An empty value is valid.
+        "balancer_targets": "",
     },
     "main_services": {
         "pdf_ocr_provider": "tesseract",
@@ -490,6 +499,19 @@ def _after_llm(flag):
                         and cfg.get_bool("ai_services", flag))
 
 
+#: The proxy of the ai side. It sends each request for the AI server and EasyOCR to the
+#: next workload of [ai_services] balancer_targets.
+AI_BALANCER = "hoover4-ai-balancer"
+#: Its nginx configuration, which deploy.py renders from hoover4.ini (ai_balancer_conf).
+AI_BALANCER_CONF = AI_COMPOSE_DIR / "ai-balancer.conf"
+
+
+def ai_balancer_selected(cfg):
+    """The proxy runs when the AI server or EasyOCR runs, also with one GPU host."""
+    return (cfg.get_bool("ai_services", "ai_server_enabled")
+            or cfg.get_bool("ai_services", "easyocr_enabled"))
+
+
 # Compose overlays per side, in order, with the ini flag that enables them.
 AI_OVERLAYS = [
     ("llm_enabled", "compose/vllm.yaml", "hoover4-vllm"),
@@ -503,6 +525,7 @@ AI_OVERLAYS = [
     # list holds. They add no service of their own.
     (_after_llm("ai_server_enabled"), "compose/ai-server-after-llm.yaml", None),
     (_after_llm("easyocr_enabled"), "compose/easyocr-after-llm.yaml", None),
+    (ai_balancer_selected, "compose/balancer.yaml", AI_BALANCER),
 ]
 #: Settings that hoover4 no longer reads, with the text that tells the operator what to
 #: do instead. `(section, key)` names one key. `(section, None)` names a whole section.
@@ -652,11 +675,17 @@ AI_PUBLISHED = {
     "compose/vllm.yaml": (),
     "compose/vllm-distributed.yaml": (),
     "compose/vllm-standalone.yaml": ("vllm_port",),
-    "compose/ai-server.yaml": ("ai_server_port",),
-    "compose/easyocr.yaml": ("easyocr_port",),
+    "compose/ai-server.yaml": ("ai_server_backend_port",),
+    "compose/easyocr.yaml": ("easyocr_backend_port",),
     "compose/ai-server-after-llm.yaml": (),
     "compose/easyocr-after-llm.yaml": (),
+    # The proxy uses the host network and listens on bind_ip.
+    "compose/balancer.yaml": ("ai_server_port", "easyocr_port"),
 }
+
+#: The services of the ai side on the host network. `ps` shows no published port for
+#: them, and they have no name on the ai_services network.
+AI_HOST_NETWORK_SERVICES = (AI_BALANCER,)
 
 # Services that request the GPU on the ai side (for the GPU/CDI preflights).
 AI_GPU_OVERLAYS = ("compose/vllm.yaml", "compose/ai-server.yaml", "compose/easyocr.yaml")
@@ -881,8 +910,10 @@ class Config:
         ini and different deploy.py revisions also get different fingerprints."""
         lines = []
         for key in sorted(self.values["ai_services"]):
-            if key.endswith("_file"):
-                continue  # host paths differ legitimately between the two boxes
+            if key.endswith("_file") or key == "balancer_targets":
+                # Host paths differ between the two boxes. Only the proxy host lists
+                # the GPU hosts that its proxy serves.
+                continue
             lines.append("%s=%s" % (key, self.values["ai_services"][key].strip()))
         for name, value in sorted(QWEN_ENV.items()):
             lines.append("model.%s=%s" % (name, value))
@@ -1327,6 +1358,12 @@ def start_refusals(cfg, side):
     if side == "main":
         out.extend(cpu_host_refusals(cfg))
         out.extend(dataset_mount_refusals(cfg))
+    if side == "ai" and ai_balancer_selected(cfg):
+        # Before the port preflight, which reads the backend ports.
+        try:
+            ai_balancer_conf(cfg)
+        except DeployError as exc:
+            out.append(str(exc))
     return out
 
 
@@ -2056,6 +2093,15 @@ def render_ai_env(cfg):
         port_number(cfg, a, key)
         env[key.upper()] = cfg.get(a, key)
     cfg.get_bool(a, "llm_enabled")
+    # The workloads publish the backend ports, and the proxy listens on the service ports.
+    # A change of the rendered proxy configuration changes this value, so `compose up`
+    # recreates the proxy, which reads its configuration only at its start.
+    env["AI_BALANCER_CONF_SHA256"] = ""
+    for key in AI_BALANCER_PORTS.values():
+        env[key.upper()] = cfg.get(a, key).strip()
+    if _ai_tier_present(cfg) and ai_balancer_selected(cfg):
+        conf = ai_balancer_conf(cfg)
+        env["AI_BALANCER_CONF_SHA256"] = hashlib.sha256(conf.encode("utf-8")).hexdigest()
 
     # Rendered whether or not llm_enabled is true: the VOLUMES rows of the model server
     # name its image through these variables, and a reset resolves them.
@@ -2096,6 +2142,129 @@ def render_ai_env(cfg):
     env["CONTAINER_LOG_MAX_SIZE"] = cfg.get("main_services", "container_log_max_size")
     env["CONTAINER_LOG_MAX_FILES"] = str(whole_number(cfg, "container_log_max_files"))
     return env
+
+
+#: The service port of each service behind the proxy, with the port of its workload.
+AI_BALANCER_PORTS = {
+    "ai_server_port": "ai_server_backend_port",
+    "easyocr_port": "easyocr_backend_port",
+}
+#: The nginx upstream of each service port.
+AI_BALANCER_UPSTREAMS = {"ai_server_port": "ai_server", "easyocr_port": "easyocr"}
+
+
+def ai_port(cfg, key):
+    """A port key of [ai_services]. The two backend ports are required."""
+    a = "ai_services"
+    if key in AI_BALANCER_PORTS.values() and not cfg.get(a, key).strip():
+        fail("[ai_services] %s is required: the port that the workload publishes on bind_ip "
+             "behind the proxy. See docs/operations/Configuration_Reference.md" % key)
+    return port_number(cfg, a, key)
+
+
+def _ip_address(cfg, key, text):
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        fail("[ai_services] %s holds %r, which is not an IP address" % (key, text))
+
+
+def _nginx_address(address, port):
+    if address.version == 6:
+        return "[%s]:%d" % (address, port)
+    return "%s:%d" % (address, port)
+
+
+def ai_balancer_targets(cfg):
+    """The workload addresses of the proxy, from [ai_services] balancer_targets.
+
+    An empty value gives this host: bind_ip, or the loopback address when
+    bind_ip names every interface. The proxy uses the host network, so it reaches both.
+    """
+    a = "ai_services"
+    if (a, "balancer_targets") not in cfg.explicit:
+        fail("[ai_services] balancer_targets is required: the private addresses of the GPU "
+             "hosts that the proxy serves, separated by commas. Leave it empty to serve "
+             "the AI server and EasyOCR of this host only.")
+    raw = cfg.get(a, "balancer_targets").strip()
+    if not raw:
+        own = _ip_address(cfg, "bind_ip", cfg.get(a, "bind_ip").strip() or "0.0.0.0")
+        if own.is_unspecified:
+            own = ipaddress.ip_address("::1" if own.version == 6 else "127.0.0.1")
+        return [own]
+    targets = []
+    for item in raw.split(","):
+        address = _ip_address(cfg, "balancer_targets", item.strip())
+        if address.is_unspecified:
+            fail("[ai_services] balancer_targets holds %s, which names no host" % address)
+        if address in targets:
+            fail("[ai_services] balancer_targets holds %s twice" % address)
+        targets.append(address)
+    return targets
+
+
+def ai_balancer_conf(cfg):
+    """The nginx configuration of hoover4-ai-balancer (compose/balancer.yaml).
+
+    One upstream for each service, with one server for each target. nginx sends the
+    requests in rotation. A target that refuses the connection or does not connect in 5 s
+    is skipped for 10 s. nginx does not send a POST to a second target after it sent the
+    POST to the first, so no OCR, embedding, reranking or entity request runs twice. Every
+    status and every header passes through. The access log holds no request body and no
+    header value.
+    """
+    a = "ai_services"
+    ports = {}
+    for key in list(AI_BALANCER_PORTS) + list(AI_BALANCER_PORTS.values()):
+        ports[key] = ai_port(cfg, key)
+    if len(set(ports.values())) != len(ports):
+        fail("[ai_services] %s need four different ports" % ", ".join(sorted(ports)))
+    targets = ai_balancer_targets(cfg)
+    listen = _ip_address(cfg, "bind_ip", cfg.get(a, "bind_ip").strip() or "0.0.0.0")
+    blocks = []
+    for key, backend_key in AI_BALANCER_PORTS.items():
+        name = AI_BALANCER_UPSTREAMS[key]
+        servers = "\n".join(
+            "        server %s max_fails=1 fail_timeout=10s;"
+            % _nginx_address(target, ports[backend_key]) for target in targets)
+        blocks.append("""
+    upstream %(name)s {
+        zone %(name)s 64k;
+%(servers)s
+    }
+
+    server {
+        listen %(listen)s;
+
+        location / {
+            proxy_pass http://%(name)s;
+        }
+    }
+""" % {"name": name, "servers": servers,
+       "listen": (str(ports[key]) if listen.is_unspecified and listen.version == 4
+                  else _nginx_address(listen, ports[key]))})
+    return ENV_HEADER + """
+user nginx;
+worker_processes 2;
+error_log /dev/stderr warn;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    log_format balancer '$time_iso8601 $remote_addr $request_method $uri $status '
+                        '$request_time $upstream_addr $upstream_status';
+    access_log /dev/stdout balancer;
+
+    client_max_body_size 0;
+    proxy_http_version 1.1;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 900s;
+    proxy_read_timeout 900s;
+    proxy_next_upstream error timeout;
+%s}
+""" % "".join(blocks)
 
 
 def _write_if_changed(path, content):
@@ -2480,7 +2649,7 @@ def expected_ports(cfg, side):
     preflight and the post-`down` wait so the two can never disagree."""
     if side == "ai":
         selected = selected_overlays(cfg, "ai")
-        return [(svc or "hoover4-vllm", int(cfg.get("ai_services", key)))
+        return [(svc or "hoover4-vllm", ai_port(cfg, key))
                 for _flag, rel, svc in AI_OVERLAYS if rel in selected
                 for key in AI_PUBLISHED[rel]]
     backdoor_on = cfg.get_bool("main_services", "development_auth_backdoor_enabled")
@@ -2500,8 +2669,20 @@ def expected_ports(cfg, side):
     return checks
 
 
+def running_host_network_services(rt, side):
+    """The running containers of this project on the host network. Their ports are their
+    own, but `ps` does not show them."""
+    if side != "ai":
+        return set()
+    result = rt.run(["ps", "--filter", "label=com.docker.compose.project=%s"
+                     % project_name(side), "--format", "{{.Names}}"],
+                    capture_output=True, text=True)
+    return set(result.stdout.split()) & set(AI_HOST_NETWORK_SERVICES)
+
+
 def preflight_ports(cfg, side, rt):
     own = project_published_ports(rt, side)
+    own_services = running_host_network_services(rt, side)
     taken = []
     checks = expected_ports(cfg, side)
     if side == "ai":
@@ -2511,7 +2692,7 @@ def preflight_ports(cfg, side, rt):
         # either fails.
         bind_ips = ["127.0.0.1", "0.0.0.0"]
     for svc, port in checks:
-        if port in own:
+        if port in own or svc in own_services:
             continue  # already published by this project's own running container
         if not port_is_free(port, bind_ips):
             taken.append((svc, port))
@@ -2758,7 +2939,7 @@ def verify_network_dns(rt, cfg, side):
     result = rt.run(["ps", "--filter", "label=com.docker.compose.project=%s"
                      % project_name(side), "--format", "{{.Names}}"],
                     capture_output=True, text=True)
-    names = [n for n in result.stdout.split() if n]
+    names = [n for n in result.stdout.split() if n and n not in AI_HOST_NETWORK_SERVICES]
     if side == "ai" and cfg.get_bool("ai_services", "llm_distributed"):
         names = [name for name in names if name != "hoover4-vllm"]
     if len(names) < 2:
@@ -2819,7 +3000,7 @@ MODEL_SERVER_PROBE_SECONDS = 5
 MODEL_SERVER_SMOKE_QUESTION = "What is the capital of France?"
 MODEL_SERVER_SMOKE_ANSWER = "paris"
 #: Every GPU service of the ai side, in the order of AI_OVERLAYS.
-AI_SERVICES = tuple(svc for _flag, _rel, svc in AI_OVERLAYS if svc)
+AI_SERVICES = tuple(svc for _flag, _rel, svc in AI_OVERLAYS if svc and svc != AI_BALANCER)
 
 
 def model_server_address(cfg):
@@ -3388,6 +3569,10 @@ def main(argv=None):
         env_path = MAIN_COMPOSE_DIR / ".env"
     print("rendered %s%s" % (env_path, " (changed)" if changed else " (unchanged)"))
 
+    if side == "ai" and env["AI_BALANCER_CONF_SHA256"]:
+        balancer_changed = _write_if_changed(AI_BALANCER_CONF, ai_balancer_conf(cfg))
+        print("rendered %s%s" % (AI_BALANCER_CONF,
+                                 " (changed)" if balancer_changed else " (unchanged)"))
     if side == "main":
         _write_if_changed(MAIN_COMPOSE_DIR / "clickhouse-server-config-override.xml",
                           render_clickhouse_config(cfg))

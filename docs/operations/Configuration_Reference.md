@@ -35,7 +35,8 @@ has at runtime. The two disagreeing is a finding rather than a curiosity.
 The two sides render separately. `[ai_services]` feeds the accelerated tier's compose
 project; `[main_services]` feeds everything else. The two hosts hold **identical copies** of
 this file, copied by hand, which is why the stack verification compares a configuration
-fingerprint between them: it will drift.
+fingerprint between them: it will drift. `balancer_targets` can differ between the hosts and
+is not part of the fingerprint.
 
 ## Start from a sample.
 
@@ -83,7 +84,9 @@ The message names the section and the key of each problem, and it does not show 
 A `;` or `#` inside a value with no space before it stays part of the value. A key that the file does not
 set keeps its default. The file must set `[storage] volumes_path`. The file of the main side
 must also set `manticore_mem_limit` and `manticore_vectors_mem_limit`, and it must have at
-least one `[dataset_mount.<name>]` section.
+least one `[dataset_mount.<name>]` section. With `[ai_services] enabled = true` and the AI
+server or EasyOCR on, the file must set `ai_server_backend_port`, `easyocr_backend_port` and
+`balancer_targets`. `balancer_targets` can be empty.
 
 `./deploy --check` validates the file and stops. It needs `hoover4.ini` and does not read a
 sample in its place. It renders the environment of both sides in memory. It validates the
@@ -170,7 +173,7 @@ Deployment creates each daemon's authentication file when it is absent and prese
 
 ## `[ai_services]`
 
-Eighteen keys. Read by [deploy.py](../../deploy.py), by the tier's compose overlays, and by the model
+Twenty-three keys. Read by [deploy.py](../../deploy.py), by the tier's compose overlays, and by the model
 server itself.
 
 | group | keys | decides |
@@ -181,6 +184,7 @@ server itself.
 | model server | `ai_server_enabled`, `ai_server_port`, `*_concurrency` | the embeddings, reranking and entity service, and how many of each it will do at once |
 | capabilities | `ner_enabled`, `embeddings_enabled`, `reranker_enabled` | which capabilities load, and which endpoints the main side receives. The models, the embedding dimension and the precision are constants of [the model server](../../ai_services/hoover4_ai_server/README.md) |
 | OCR | `easyocr_enabled`, `easyocr_port` | the accelerated OCR service. Its language groups are constants of [the EasyOCR server](../../ai_services/easyocr_server/README.md) |
+| proxy | `ai_server_backend_port`, `easyocr_backend_port`, `balancer_targets` | the ports of the AI server and EasyOCR behind the proxy `hoover4-ai-balancer`, and the GPU hosts that the proxy serves |
 | credentials | `vllm_api_key_file` | the path of the GPU key file, never the value. Empty: `./deploy` writes a new key to `ai_services/gpu-api-key` once |
 
 The model server, NER, embeddings, reranking and EasyOCR accept a request only with the key of
@@ -195,6 +199,34 @@ The main side reads `ai_server_enabled`, `ner_enabled` and `embeddings_enabled` 
 `NER_URL` is set only when `enabled`, `ai_server_enabled` and `ner_enabled` are true.
 `EMBEDDINGS_URL` follows the same rule with `embeddings_enabled`, and `RERANK_URL` also needs `reranker_enabled`.
 An empty URL makes the stage skip its work. Set `ner_enabled = false` or `embeddings_enabled = false` to turn a capability off.
+
+### The proxy of the AI server and EasyOCR
+
+Each GPU host runs the proxy `hoover4-ai-balancer` when `ai_server_enabled` or
+`easyocr_enabled` is true. The proxy listens on `ai_server_port` and `easyocr_port` of
+`bind_ip`. The AI server publishes `ai_server_backend_port`, and EasyOCR publishes
+`easyocr_backend_port`, on `bind_ip`. The main side still sends its requests to `host` on
+`ai_server_port` and `easyocr_port`.
+
+`balancer_targets` lists the private addresses of the GPU hosts whose workloads the proxy
+serves, separated by commas. The proxy sends each request to the next address in the list. On
+the host that `host` names, list the private address of that host and of each other GPU host.
+A host that is not in the list gets no request from this proxy. Leave the key empty on every
+other GPU host. An empty value serves the containers of the host itself, on `bind_ip`, or on
+`127.0.0.1` when `bind_ip` is `0.0.0.0`. `./deploy` refuses a value that is not an IP address,
+a repeated address and `0.0.0.0`. The four ports must differ.
+
+A target that refuses a connection, or does not connect within 5 s, gets no request for 10 s.
+The proxy then sends the request to the next target. The proxy does not send a `POST` to a
+second target after the first target received it, so no OCR, embedding, reranking or entity
+request runs twice. Status codes such as 503 with `Retry-After`, and the `Authorization`
+header, pass through. `/health` reaches one target. The access log of the proxy records the
+method, the path, the status, the time, and the target of each request. It records no header
+value and no request body.
+
+[deploy.py](../../deploy.py) writes the configuration of the proxy to `ai_services/ai-balancer.conf`
+from this file. Each change of the configuration recreates the proxy at the next
+`./deploy --ai-services`.
 
 ## `[main_services]`
 
@@ -735,6 +767,7 @@ literally. This index maps each key to the group above that explains it.
 - `ner_enabled`, `embeddings_enabled`, `reranker_enabled`
 - `ai_server_ner_concurrency`, `ai_server_embed_concurrency`, `ai_server_rerank_concurrency`
 - `easyocr_enabled`, `easyocr_port`
+- `ai_server_backend_port`, `easyocr_backend_port`, `balancer_targets`
 
 ### `[main_services]`: everything else
 

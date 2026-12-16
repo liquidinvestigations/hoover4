@@ -157,6 +157,8 @@ SERVICES = {
     'hoover4-vllm': {'role': 'gpu', 'image': None},
     'hoover4-ai-server': {'role': 'gpu', 'image': None},
     'hoover4-easyocr-gpu': {'role': 'gpu', 'image': None},
+    'hoover4-ai-balancer': {'role': 'excluded',
+                            'reason': 'The gateway of each GPU node serves the ports of the shared GPU pool.'},
     'redis': {'role': 'excluded', 'reason': 'No Hoover service connects to Redis.'},
     'hoover4-processing-pdf-to-html': {'role': 'excluded',
                                        'reason': 'No Hoover service calls it. The website names its address only.'},

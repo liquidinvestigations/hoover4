@@ -1,7 +1,8 @@
 # Hoover4 ai_services: the optional GPU tier
 
 GPU-backed embeddings / NER / reranking (`hoover4-ai-server`), the language model
-(`hoover4-vllm`), and GPU EasyOCR (`hoover4-easyocr-gpu`).
+(`hoover4-vllm`), GPU EasyOCR (`hoover4-easyocr-gpu`), and the proxy of the AI server and
+EasyOCR (`hoover4-ai-balancer`).
 
 > **Standalone.** This tier is fully optional and has **no
 > dependencies on anything else**: no external network, nothing here calls into
@@ -24,9 +25,10 @@ Every service is an optional overlay under [compose/](compose), selected by `hoo
 
 | Overlay | Service | Port (ini key) | Enabled by | Purpose |
 |---|---|---|---|---|
-| [compose/ai-server.yaml](compose/ai-server.yaml) | `hoover4-ai-server` | 21961 (`ai_server_port`) | `ai_server_enabled` | Embeddings, reranking, NER. Also serves the pipeline's P4 stage (`NER_URL`). |
+| [compose/ai-server.yaml](compose/ai-server.yaml) | `hoover4-ai-server` | 21963 (`ai_server_backend_port`) | `ai_server_enabled` | Embeddings, reranking, NER. Also serves the pipeline's P4 stage (`NER_URL`). |
 | [compose/vllm.yaml](compose/vllm.yaml) | `hoover4-vllm` | 21960 (`vllm_port`) | `llm_enabled` | The language model (**Qwen4-35B-A3B**, NVFP4) on vLLM, OpenAI-compatible. It serves agent turns and every short call. The switch is off by default, and the stack then has no language model. See [The model server](#the-model-server). |
-| [compose/easyocr.yaml](compose/easyocr.yaml) | `hoover4-easyocr-gpu` | 21962 (`easyocr_port`) | `easyocr_enabled` | GPU OCR over HTTP ([`easyocr_server/`](easyocr_server/README.md)). Speaks the same request contract as the CPU twin `main_services/ocr_tesseract`, so [tasks/ocr_client.py](../main_services/processing/tasks/ocr_client.py) posts one request shape to either. |
+| [compose/easyocr.yaml](compose/easyocr.yaml) | `hoover4-easyocr-gpu` | 21964 (`easyocr_backend_port`) | `easyocr_enabled` | GPU OCR over HTTP ([`easyocr_server/`](easyocr_server/README.md)). Speaks the same request contract as the CPU twin `main_services/ocr_tesseract`, so [tasks/ocr_client.py](../main_services/processing/tasks/ocr_client.py) posts one request shape to either. |
+| [compose/balancer.yaml](compose/balancer.yaml) | `hoover4-ai-balancer` | 21961 (`ai_server_port`), 21962 (`easyocr_port`) | `ai_server_enabled` or `easyocr_enabled` | The proxy of the AI server and EasyOCR. It sends each request to the next GPU host of `balancer_targets`. See [The proxy of the AI server and EasyOCR](#the-proxy-of-the-ai-server-and-easyocr). |
 
 ## Deploy
 
@@ -121,6 +123,31 @@ The runtime image carries the server module and nothing else (no `tests/`, no py
 so the suite is mounted in rather than run with `docker exec`. `AI_SERVER_TEST_URL`
 defaults to `http://localhost:21961`; point it at a container name on the `ai_services`
 network as above, or at a remote GPU host.
+
+## The proxy of the AI server and EasyOCR
+
+`hoover4-ai-balancer` is an nginx container on the host network. It listens on
+`ai_server_port` and `easyocr_port` of `bind_ip`, the ports that the main side calls. It sends
+each request to the next address of `[ai_services] balancer_targets`, on
+`ai_server_backend_port` or `easyocr_backend_port`. A tier of one GPU host runs the proxy with
+one target. The model server does not go through the proxy.
+
+With two GPU hosts, `host` names one host, and only its proxy gets requests. Set
+`balancer_targets` on that host to the private addresses of both hosts. Leave it empty on the
+other host. An empty value serves the containers of the host itself. The proxy uses the host
+network, so it reaches the containers of its own host on their published ports. Both hosts
+run the same revision, so the two EasyOCR servers report the same language list.
+
+[deploy.py](../deploy.py) renders `ai-balancer.conf` from `hoover4.ini` and refuses an invalid address.
+The rendered file holds the proxy settings, which
+[the configuration reference](../docs/operations/Configuration_Reference.md#the-proxy-of-the-ai-server-and-easyocr)
+explains. Read the proxy log with `docker logs hoover4-ai-balancer`. Each line names the target
+in `$upstream_addr`. A request that went to a second target names both targets.
+
+A deployment that moves the workloads to the backend ports starts the proxy on the ports that
+the earlier workload containers held. The proxy can restart until compose has recreated those
+containers. Remove `hoover4-ai-server` and `hoover4-easyocr-gpu` before the first
+`./deploy --ai-services` to start the proxy at once.
 
 ## The model server
 

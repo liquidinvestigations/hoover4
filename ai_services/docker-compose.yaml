@@ -9,6 +9,7 @@
 #   compose/vllm.yaml       [ai_services] llm_enabled       (Qwen Flash on vLLM)
 #   compose/ai-server.yaml  [ai_services] ai_server_enabled (GPU NER + embeddings)
 #   compose/easyocr.yaml    [ai_services] easyocr_enabled   (no server image in tree)
+#   compose/balancer.yaml   ai_server_enabled or easyocr_enabled (the proxy of both)
 #
 # SECURITY (hard requirement): the two hosts must share a PRIVATE network or VPN.
 # The model server, NER, embeddings and EasyOCR check one GPU key, the content of

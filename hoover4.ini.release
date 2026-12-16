@@ -39,7 +39,9 @@ vllm_api_key_file =
 # ---- NER, embeddings and reranking ----
 
 ai_server_enabled = true
+# The proxy hoover4-ai-balancer listens on this port. The AI server publishes ai_server_backend_port.
 ai_server_port = 21961
+ai_server_backend_port = 21963
 ner_enabled = true
 embeddings_enabled = true
 reranker_enabled = true
@@ -51,7 +53,14 @@ ai_server_rerank_concurrency = 4
 # ---- GPU OCR ----
 
 easyocr_enabled = true
+# The proxy listens on this port. EasyOCR publishes easyocr_backend_port.
 easyocr_port = 21962
+easyocr_backend_port = 21964
+
+# ---- proxy of the AI server and EasyOCR ----
+
+# The private addresses of the GPU hosts that the proxy serves, separated by commas. Empty serves this host only.
+balancer_targets =
 
 [main_services]
 # ---- OCR ----

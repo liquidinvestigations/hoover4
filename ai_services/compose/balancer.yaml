@@ -1,0 +1,36 @@
+# Optional overlay: hoover4-ai-balancer, the proxy of the AI server and EasyOCR. deploy.py
+# selects this file when [ai_services] ai_server_enabled or easyocr_enabled is true, also
+# on a GPU tier of one host.
+#
+# The proxy listens on ai_server_port and easyocr_port of bind_ip. It sends each request
+# to the next workload of [ai_services] balancer_targets, on ai_server_backend_port or
+# easyocr_backend_port. deploy.py renders ai-balancer.conf from hoover4.ini.
+#
+# The proxy uses the host network. It reaches the AI server and EasyOCR of this host on
+# their published ports, and those of the other GPU host over the private network,
+# without a route from a container network to an address of its own host.
+
+# Log rotation for every service in this file, from container_log_max_size and
+# container_log_max_files in hoover4.ini. A YAML anchor does not cross files, so each
+# compose file carries this field, and deploy.py's tests check that no service lacks it.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${CONTAINER_LOG_MAX_SIZE:-100m}"
+    max-file: "${CONTAINER_LOG_MAX_FILES:-5}"
+
+services:
+  hoover4-ai-balancer:
+    logging: *logging
+    image: nginx:1.31.8-alpine
+    container_name: hoover4-ai-balancer
+    network_mode: host
+    volumes:
+      # The whole nginx.conf, so the default server of the image does not listen on
+      # port 80 of the host.
+      - ${HOOVER4_REPO_ROOT}/ai_services/ai-balancer.conf:/etc/nginx/nginx.conf:ro
+    environment:
+      # nginx reads its configuration only at its start. A new value recreates the
+      # container.
+      - AI_BALANCER_CONF_SHA256=${AI_BALANCER_CONF_SHA256:?deploy.py renders it from the proxy configuration}
+    restart: unless-stopped

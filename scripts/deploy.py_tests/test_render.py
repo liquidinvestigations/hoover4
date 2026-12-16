@@ -662,7 +662,7 @@ def test_every_service_rotates_its_logs():
                 continue  # an override of a service another file defines
             assert definition.get("logging") == expected, "%s: %s" % (name, service)
             ai_checked += 1
-    assert ai_checked == 3
+    assert ai_checked == 4
 
 
 def test_gpu_tier_env_carries_the_log_rotation():
@@ -2275,6 +2275,8 @@ def test_print_modes_refuse_an_invalid_schema(argv, capsys):
 
 #: The values that both samples set over DEFAULTS.
 SAMPLE_VALUES_OVER_DEFAULTS = {
+    ("ai_services", "ai_server_backend_port"): "21963",
+    ("ai_services", "easyocr_backend_port"): "21964",
     ("main_services", "manticore_mem_limit"): "32G",
     ("main_services", "manticore_vectors_mem_limit"): "32G",
     ("main_services", "indexing_workers"): "8",
@@ -2434,7 +2436,7 @@ def test_the_model_server_starts_alone_and_the_others_start_after_its_smoke_test
                          ("rt", "stop", "hoover4-easyocr-gpu")]
     assert calls[3:] == [("compose", ("up", "-d", "--no-deps", "hoover4-vllm")), ("wait",),
                          ("compose", ("up", "-d", "--no-deps", "hoover4-ai-server",
-                                      "hoover4-easyocr-gpu"))]
+                                      "hoover4-easyocr-gpu", "hoover4-ai-balancer"))]
 
 
 def test_the_smoke_test_passes_on_an_answer_that_names_paris(monkeypatch):
@@ -2618,3 +2620,164 @@ def test_two_rank_model_render():
     ai["llm_rank_addresses"] = "192.0.2.1,192.0.2.1"
     with pytest.raises(deploy.DeployError):
         deploy.render_ai_env(cfg)
+
+
+# ---- the proxy of the AI server and EasyOCR ---------------------------------------------
+
+
+def _balancer_cfg(tmp_path, targets=None, bind_ip="0.0.0.0", omit=()):
+    """A GPU host file with the proxy keys. `targets=None` omits balancer_targets."""
+    lines = ["[storage]", "volumes_path = /srv/hoover4-volumes", "", "[ai_services]",
+             "enabled = true", "bind_ip = %s" % bind_ip]
+    keys = {"ai_server_backend_port": "21963", "easyocr_backend_port": "21964"}
+    if targets is not None:
+        keys["balancer_targets"] = targets
+    lines += ["%s = %s" % (key, value) for key, value in keys.items() if key not in omit]
+    path = tmp_path / "hoover4.ini"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _upstreams(conf):
+    """Each upstream name with its server lines."""
+    return {name: re.findall(r"^\s+server (\S+ \S+ \S+);$", body, re.MULTILINE)
+            for name, body in re.findall(r"upstream (\w+) \{(.*?)\}", conf, re.DOTALL)}
+
+
+@pytest.mark.parametrize(("bind_ip", "target", "listen"), [
+    ("0.0.0.0", "127.0.0.1", "21961"),
+    ("10.0.0.5", "10.0.0.5", "10.0.0.5:21961"),
+])
+def test_the_proxy_without_targets_serves_the_workloads_of_its_host(tmp_path, bind_ip, target,
+                                                                     listen):
+    conf = deploy.ai_balancer_conf(deploy.Config(_balancer_cfg(tmp_path, "", bind_ip)))
+    assert _upstreams(conf) == {
+        "ai_server": ["%s:21963 max_fails=1 fail_timeout=10s" % target],
+        "easyocr": ["%s:21964 max_fails=1 fail_timeout=10s" % target],
+    }
+    assert "listen %s;" % listen in conf
+
+
+@pytest.mark.parametrize(("targets", "addresses"), [
+    ("10.0.0.5", ["10.0.0.5"]),
+    ("10.0.0.5, 10.0.0.6", ["10.0.0.5", "10.0.0.6"]),
+    ("10.0.0.5,fd00::6", ["10.0.0.5", "[fd00::6]"]),
+])
+def test_the_proxy_has_one_server_for_each_target(tmp_path, targets, addresses):
+    conf = deploy.ai_balancer_conf(deploy.Config(_balancer_cfg(tmp_path, targets, "10.0.0.5")))
+    assert _upstreams(conf) == {
+        "ai_server": ["%s:21963 max_fails=1 fail_timeout=10s" % a for a in addresses],
+        "easyocr": ["%s:21964 max_fails=1 fail_timeout=10s" % a for a in addresses],
+    }
+    assert "listen 10.0.0.5:21961;" in conf and "listen 10.0.0.5:21962;" in conf
+
+
+@pytest.mark.parametrize(("targets", "expected"), [
+    ("gpu-b", "'gpu-b', which is not an IP address"),
+    ("10.0.0.300", "'10.0.0.300', which is not an IP address"),
+    ("10.0.0.5,,10.0.0.6", "'', which is not an IP address"),
+    ("0.0.0.0", "0.0.0.0, which names no host"),
+    ("10.0.0.5,10.0.0.5", "10.0.0.5 twice"),
+])
+def test_an_invalid_target_stops_the_deployment(tmp_path, capsys, targets, expected):
+    path = _balancer_cfg(tmp_path, targets)
+    with pytest.raises(deploy.DeployError) as refused:
+        deploy.ai_balancer_conf(deploy.Config(path))
+    assert "[ai_services] balancer_targets holds " + expected in str(refused.value)
+    assert deploy.start_refusals(deploy.Config(path), "ai")
+    code, out, err = _run(["--check", "--ai-services"], path, capsys)
+    assert code == 1 and "configuration valid" not in out
+    assert expected in err
+
+
+@pytest.mark.parametrize("key", ["ai_server_backend_port", "easyocr_backend_port",
+                                 "balancer_targets"])
+def test_a_file_without_a_proxy_key_names_the_key(tmp_path, capsys, key):
+    path = _balancer_cfg(tmp_path, "", omit=(key,))
+    code, out, err = _run(["--check", "--ai-services"], path, capsys)
+    assert code == 1 and "configuration valid" not in out
+    assert "[ai_services] %s is required" % key in err
+
+
+def test_a_file_with_the_proxy_keys_is_valid(tmp_path, capsys):
+    code, out, err = _run(["--check", "--ai-services"], _balancer_cfg(tmp_path, "10.0.0.5"),
+                          capsys)
+    assert (code, out) == (0, "configuration valid\n"), err
+
+
+def test_a_proxy_port_must_differ_from_the_other_three(tmp_path):
+    cfg = deploy.Config(_balancer_cfg(tmp_path, ""))
+    cfg.values["ai_services"]["easyocr_backend_port"] = "21961"
+    with pytest.raises(deploy.DeployError, match="need four different ports"):
+        deploy.ai_balancer_conf(cfg)
+
+
+def test_the_proxy_passes_requests_through_and_logs_no_header_or_body(tmp_path):
+    conf = deploy.ai_balancer_conf(deploy.Config(_balancer_cfg(tmp_path, "10.0.0.5")))
+    for line in ("client_max_body_size 0;", "proxy_read_timeout 900s;",
+                 "proxy_send_timeout 900s;", "proxy_connect_timeout 5s;",
+                 "proxy_next_upstream error timeout;", "access_log /dev/stdout balancer;"):
+        assert line in conf
+    log_format = re.search(r"log_format balancer (.*?);", conf, re.DOTALL).group(1)
+    for variable in ("$upstream_addr", "$status", "$request_time"):
+        assert variable in log_format
+    assert not re.search(r"\$(http_|request_body|request\b|request_uri|args)", log_format)
+    # Status codes and headers pass unchanged: no interception and no header change.
+    assert "proxy_intercept_errors" not in conf and "proxy_set_header" not in conf
+    assert "non_idempotent" not in conf
+    # One location for each service, so /health reaches a workload as every other route.
+    assert conf.count("location / {") == 2
+
+
+def test_the_proxy_runs_with_either_workload_and_publishes_the_service_ports(tmp_path):
+    cfg = deploy.Config(_balancer_cfg(tmp_path, ""))
+    ports = deploy.expected_ports(cfg, "ai")
+    assert ("hoover4-ai-balancer", 21961) in ports and ("hoover4-ai-balancer", 21962) in ports
+    assert ("hoover4-ai-server", 21963) in ports and ("hoover4-easyocr-gpu", 21964) in ports
+    env = deploy.render_ai_env(cfg)
+    assert env["AI_SERVER_BACKEND_PORT"] == "21963" and env["EASYOCR_BACKEND_PORT"] == "21964"
+    assert env["AI_BALANCER_CONF_SHA256"] == __import__("hashlib").sha256(
+        deploy.ai_balancer_conf(cfg).encode()).hexdigest()
+    cfg.values["ai_services"]["ai_server_enabled"] = "false"
+    assert "compose/balancer.yaml" in deploy.selected_overlays(cfg, "ai")
+    cfg.values["ai_services"]["easyocr_enabled"] = "false"
+    assert "compose/balancer.yaml" not in deploy.selected_overlays(cfg, "ai")
+    assert deploy.render_ai_env(cfg)["AI_BALANCER_CONF_SHA256"] == ""
+
+
+def test_the_proxy_service_uses_the_host_network_and_the_rendered_file():
+    service = dict(_ai_compose_documents())["ai_services/balancer.yaml"]["services"][
+        "hoover4-ai-balancer"]
+    assert re.fullmatch(r"nginx:\d+\.\d+\.\d+-alpine", service["image"])
+    assert service["network_mode"] == "host" and "ports" not in service
+    assert service["volumes"] == [
+        "${HOOVER4_REPO_ROOT}/ai_services/ai-balancer.conf:/etc/nginx/nginx.conf:ro"]
+    assert deploy.AI_BALANCER_CONF == deploy.AI_COMPOSE_DIR / "ai-balancer.conf"
+
+
+def test_a_running_proxy_holds_its_own_ports(tmp_path):
+    cfg = deploy.Config(_balancer_cfg(tmp_path, ""))
+    rt = mock.Mock()
+    rt.run.return_value = subprocess.CompletedProcess([], 0, "hoover4-ai-balancer\n", "")
+    free = {21963, 21964}
+    with mock.patch.object(deploy, "port_is_free", side_effect=lambda port, ips: port in free):
+        deploy.preflight_ports(cfg, "ai", rt)
+        rt.run.return_value = subprocess.CompletedProcess([], 0, "", "")
+        with pytest.raises(deploy.DeployError, match="port 21961 wanted by hoover4-ai-balancer"):
+            deploy.preflight_ports(cfg, "ai", rt)
+
+
+def test_the_name_check_skips_the_proxy(tmp_path):
+    cfg = deploy.Config(_balancer_cfg(tmp_path, ""))
+    rt = mock.Mock()
+    rt.run.return_value = subprocess.CompletedProcess(
+        [], 0, "hoover4-ai-balancer\nhoover4-ai-server\n", "")
+    deploy.verify_network_dns(rt, cfg, "ai")
+    assert [call.args[0][0] for call in rt.run.call_args_list] == ["ps"]
+
+
+def test_the_fingerprint_holds_no_proxy_target():
+    cfg = _config("settings-defaults.ini")
+    before = cfg.ai_fingerprint()
+    cfg.values["ai_services"]["balancer_targets"] = "10.0.0.5,10.0.0.6"
+    assert cfg.ai_fingerprint() == before

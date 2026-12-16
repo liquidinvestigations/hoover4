@@ -159,6 +159,7 @@ EXCLUDED = {
     ('ai_services', 'host'): 'The GPU forwarder of the Hoover namespace is the GPU host.',
     ('ai_services', 'bind_ip'): 'The GPU installation publishes its own ports.',
     ('ai_services', 'vllm_api_key_file'): 'The GPU proxy sends the generated GPU key of the cluster.',
+    ('ai_services', 'balancer_targets'): 'The gateway of each GPU node serves the ports of the shared GPU pool.',
     ('main_services', 'website_release_mode'): 'The cluster runs the release image.',
     ('main_services', 'development_auth_backdoor_enabled'): 'Keycloak and oauth2-proxy sign in every user.',
     ('main_services', 'proxy_username'): 'Only the development identity proxy reads it.',
