@@ -22,7 +22,9 @@ liveness of each page and its shard assignment. A newer version is checked at th
 After a rewrite, it reads the indexed copy again and compares it.
 
 A source change makes a generation stale. The rewrite then builds a new generation, and the
-settlement does not settle on a stale one. `stale_page_files` and `rewrite_page_text` are the
+settlement does not settle on a stale one. A rewrite reads the state of its generation after
+each batch. When a build removed the generation, the rewrite deletes the keys of the
+generation again and fails, and the retry uses the newest complete generation. `stale_page_files` and `rewrite_page_text` are the
 earlier contract that a history before the generation calls.
 """
 
@@ -103,13 +105,16 @@ def _carried(client, cd: str, previous: str, batch: List[tuple]) -> Dict[tuple, 
     """The `current` keys of the previous generation among the keys of a batch, with their versions."""
     if not previous or not batch:
         return {}
+    from database.clickhouse import in_slices
     wanted = {(h, s, int(p)) for h, s, p, _v in batch}
-    rows = client.query("SELECT file_hash, extracted_by, page_id, text_version FROM page_text_selection FINAL "
-                        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} "
-                        "AND state = 'current' AND file_hash IN {h:Array(String)}",
-                        parameters={"cd": cd, "g": previous,
-                                    "h": sorted({key[0] for key in wanted})}).result_rows
-    return {(h, s, int(p)): int(v) for h, s, p, v in rows if (h, s, int(p)) in wanted}
+    carried = {}
+    for hashes in in_slices(sorted({key[0] for key in wanted})):
+        rows = client.query("SELECT file_hash, extracted_by, page_id, text_version FROM page_text_selection FINAL "
+                            "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} "
+                            "AND state = 'current' AND file_hash IN {h:Array(String)}",
+                            parameters={"cd": cd, "g": previous, "h": hashes}).result_rows
+        carried.update({(h, s, int(p)): int(v) for h, s, p, v in rows if (h, s, int(p)) in wanted})
+    return carried
 
 
 def _remove_old_generations(client, cd: str, keep: set) -> int:
@@ -123,10 +128,14 @@ def _remove_old_generations(client, cd: str, keep: set) -> int:
         return 0
     for generation_id, source, keys, created in old:
         _write_generation(client, cd, generation_id, int(source), "removed", int(keys), created)
+    _delete_keys(client, cd, [row[0] for row in old])
+    return len(old)
+
+
+def _delete_keys(client, cd: str, generations: List[str]) -> None:
     client.command("DELETE FROM page_text_selection WHERE collection_dataset = {cd:String} "
                    "AND generation_id IN {g:Array(String)}",
-                   parameters={"cd": cd, "g": [row[0] for row in old]})
-    return len(old)
+                   parameters={"cd": cd, "g": generations})
 
 
 def build_generation(client, collectionname: str, cd: str, stream_client=None) -> dict:
@@ -220,6 +229,12 @@ def rewrite_generation(client, connection, cd: str, generation_id: str,
     batch: List[tuple] = []
 
     def check() -> None:
+        hashes = sorted({key[0] for key in batch})
+        alive = {h for h, in client.query(
+            "SELECT DISTINCT hash FROM vfs_files FINAL WHERE collection_dataset = {cd:String} "
+            "AND is_deleted = 0 AND hash IN {hashes:Array(String)}",
+            parameters={"cd": cd, "hashes": hashes}).result_rows}
+        batch[:] = [(*key, key[0] in alive) for key in batch]
         live = [key for key in batch if key[4]]
         pages = {(p["file_hash"], p["extracted_by"], int(p["page_id"])): p
                  for p in fetch_text_batch(client, cd, [key[:3] for key in live])}
@@ -266,6 +281,11 @@ def rewrite_generation(client, connection, cd: str, generation_id: str,
         insert_durable(client, "page_text_selection",
                        [[cd, generation_id, h, s, p, v, state, revision] for (h, s, p), (state, v) in states.items()],
                        column_names=_SELECTION_COLUMNS)
+        if generation_state(client, cd, generation_id)[0] == "removed":
+            # The removal of the generation can run before this insert. A removal that
+            # runs after it deletes these rows too.
+            _delete_keys(client, cd, [generation_id])
+            raise RuntimeError(f"The page text generation {generation_id} was removed during the rewrite")
         for state, _version in states.values():
             if state != "selected":
                 counts[state] += 1
@@ -279,8 +299,7 @@ def rewrite_generation(client, connection, cd: str, generation_id: str,
     opened = (get_dedicated_collection_client(collectionname) if stream_client is None
               else nullcontext(stream_client))
     with opened as reader, reader.query_row_block_stream(
-            "SELECT file_hash, extracted_by, page_id, text_version, file_hash IN (SELECT hash FROM vfs_files FINAL "
-            "WHERE collection_dataset = {cd:String} AND is_deleted = 0) AS live FROM page_text_selection FINAL "
+            "SELECT file_hash, extracted_by, page_id, text_version FROM page_text_selection FINAL "
             "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} "
             "AND state IN {states:Array(String)} ORDER BY file_hash, extracted_by, page_id",
             parameters={"cd": cd, "g": generation_id, "states": list(OPEN_STATES)}) as stream:

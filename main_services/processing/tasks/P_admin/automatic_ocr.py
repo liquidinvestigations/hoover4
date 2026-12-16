@@ -301,10 +301,11 @@ def selection_reasons(reader, cd: str, wanted: dict, installed: dict) -> dict:
     reasons = {}
     for h, kind in reader.rows(f"SELECT hash, {SOURCE_KIND_SQL} FROM ({hash_sql()})", parameters):
         reasons.setdefault((h, kind), set()).add(NO_ACCEPTED_PLAN)
+    from database.clickhouse import in_slices
     duplicates = duplicate_hashes(reader, cd)
-    if duplicates:
+    for hashes in in_slices(sorted(duplicates)):
         for h, kind in reader.rows(f"SELECT hash, {SOURCE_KIND_SQL} FROM ({OCR_SOURCES_SQL}) "
-                                   "WHERE hash IN {h:Array(String)}", {"cd": cd, "h": sorted(duplicates)}):
+                                   "WHERE hash IN {h:Array(String)}", {"cd": cd, "h": hashes}):
             reasons.setdefault((h, kind), set()).update(duplicates[h])
     for h, kind in changed_decisions(reader, cd, wanted, installed):
         reasons.setdefault((h, kind), set()).add(DECISION_CHANGED)

@@ -33,6 +33,10 @@ PDF_ROW_MAX_BYTES = 1024 * 1024
 #: page of a text position is `page_id` plus the count of breaks before that position.
 PAGE_BREAK = "\f"
 DELETE_PAGE_BATCH = 1000
+#: The most bytes of the keys of one page delete. The client sends the key list as one URL
+#: field, and the server refuses a field longer than 128 KiB. A long `extracted_by` makes
+#: 1,000 keys longer than that.
+DELETE_PAGE_KEY_BYTES = 64 * 1024
 
 
 # The largest encoded input of one record activity, as the payload guard measures it.
@@ -195,9 +199,7 @@ def delete_page_keys(client: Any, collection_dataset: str, keys: Sequence[tuple]
     `version` is the upper version that the replacement read for that page. The delete
     keeps a row with a higher version, because a later write stored that row.
     """
-    keys = sorted(keys)
-    for start in range(0, len(keys), DELETE_PAGE_BATCH):
-        part = keys[start:start + DELETE_PAGE_BATCH]
+    for part in _page_key_batches(sorted(keys)):
         client.command(
             "DELETE FROM text_content WHERE collection_dataset = {cd:String} "
             "AND (file_hash, extracted_by, page_id) IN {keys:Array(Tuple(String, String, UInt32))} "
@@ -207,6 +209,22 @@ def delete_page_keys(client: Any, collection_dataset: str, keys: Sequence[tuple]
             parameters={"cd": collection_dataset, "keys": [key[:3] for key in part],
                         "versions": [key[3] for key in part]},
         )
+
+
+def _page_key_batches(keys: list) -> list:
+    """Split the keys into batches of at most `DELETE_PAGE_BATCH` keys and `DELETE_PAGE_KEY_BYTES`."""
+    batches, current, size = [], [], 0
+    for key in keys:
+        # The quoted tuple of one key: the two strings, the page number and the separators.
+        key_bytes = len(key[0].encode()) + len(key[1].encode()) + len(str(key[2])) + 16
+        if current and (len(current) >= DELETE_PAGE_BATCH or size + key_bytes > DELETE_PAGE_KEY_BYTES):
+            batches.append(current)
+            current, size = [], 0
+        current.append(key)
+        size += key_bytes
+    if current:
+        batches.append(current)
+    return batches
 
 
 def _delete_obsolete_pages(client: Any, collection_dataset: str, file_hash: str,

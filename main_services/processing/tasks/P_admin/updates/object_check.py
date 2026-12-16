@@ -73,12 +73,18 @@ def absent_keys(objects, bucket: str, keys: list, clock=None) -> list:
 
 def mark_absent(client, cd: str, keys: list) -> int:
     """Write an open `object_missing` mark for each live part row of the keys without an open mark."""
+    from database.clickhouse import in_slices
     from tasks.ocr_repair_marks import OBJECT_MISSING, write_marks
-    if not keys:
-        return 0
     names = ("hash", "source_kind", "engine", "languages", "segmentation", "part_index", "blob_key", "size_bytes",
              "publication_epoch")
-    rows = client.query(
+    # An object key is longer than a hash, so the slices are bounded by their bytes too.
+    return sum(write_marks(client, [dict(zip(names, row), collection_dataset=cd, reason=OBJECT_MISSING)
+                                    for row in _unmarked_parts(client, cd, part)])
+               for part in in_slices(sorted(keys)))
+
+
+def _unmarked_parts(client, cd: str, keys: list) -> list:
+    return client.query(
         "SELECT hash, source_kind, engine, languages, segmentation, part_index, blob_key, size_bytes, "
         "toUInt64(toUnixTimestamp64Micro(updated_at)) AS publication_epoch FROM pdf_ocr_parts FINAL "
         "WHERE collection_dataset = {cd:String} AND is_deleted = 0 AND blob_key IN {keys:Array(String)} "
@@ -86,7 +92,6 @@ def mark_absent(client, cd: str, keys: list) -> int:
         "(SELECT hash, source_kind, engine, languages, segmentation, part_index, blob_key, publication_epoch "
         "FROM ocr_repair_marks FINAL WHERE collection_dataset = {cd:String} AND state = 'open')",
         parameters={"cd": cd, "keys": list(keys)}).result_rows
-    return write_marks(client, [dict(zip(names, row), collection_dataset=cd, reason=OBJECT_MISSING) for row in rows])
 
 
 def check_dataset(client, objects, bucket: str, cd: str, limit: int = OBJECT_CHECK_BATCH, clock=None) -> dict:

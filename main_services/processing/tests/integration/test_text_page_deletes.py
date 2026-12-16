@@ -130,3 +130,21 @@ def test_a_failed_delete_fails_its_file_and_the_retry_removes_the_page(storage, 
     monkeypatch.setattr(parse_common, "delete_page_keys", original)
     assert replace(collection, "a") == ["ok"]
     assert pages(client, "a") == [(1, "new a")]
+
+
+def test_a_thousand_obsolete_pages_with_a_long_source_name_are_deleted(storage):
+    collection, client = storage
+    file_hash, source = "f" * 64, "ocr_tesseract_" + "x" * 31
+    assert len(source) == 45
+    rows = [["dataset", file_hash, source, page, f"page {page}", 6, 1] for page in range(1, 1002)]
+    client.insert("text_content", rows, column_names=COLUMNS, settings={"async_insert": 1, "wait_for_async_insert": 1})
+    parse_common.insert_text_pages(collection, "dataset", file_hash, source, [(1, "kept")])
+    assert client.query("SELECT page_id, text FROM text_content FINAL WHERE file_hash = {fh:String}",
+                        parameters={"fh": file_hash}).result_rows == [(1, "kept")]
+    # The per-file fallback of a failed shared delete sends the same keys.
+    other = "e" * 64
+    client.insert("text_content", [["dataset", other, source, page, "x", 1, 1] for page in range(1, 1001)],
+                  column_names=COLUMNS, settings={"async_insert": 1, "wait_for_async_insert": 1})
+    parse_common._delete_obsolete_pages(client, "dataset", other, source, {page: 1 for page in range(1, 1001)})
+    assert client.query("SELECT count() FROM text_content WHERE file_hash = {fh:String}",
+                        parameters={"fh": other}).result_rows == [(0,)]

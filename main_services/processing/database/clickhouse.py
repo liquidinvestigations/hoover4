@@ -47,9 +47,35 @@ COLLECTION_MIGRATIONS_PATH = str(_MIGRATIONS_ROOT / 'db_collection_migrations')
 CLIENT_SETTINGS = {
     'async_insert': 1,
     'wait_for_async_insert': 1,
+    # A FINAL read of vfs_files that filters `hash` uses the bloom filter index of that column.
+    # Without the exact mode, the index can skip the newer row of a path whose hash changed,
+    # and FINAL then returns the older row.
+    'use_skip_indexes_if_final_exact_mode': 1,
 }
 
 _INSERT_WAIT = {'async_insert': 1, 'wait_for_async_insert': 1}
+
+#: The most file hashes in one bound array parameter. The client sends each parameter as one
+#: URL field, and the server refuses a field longer than `http_max_field_value_size` (128 KiB).
+#: About 1,900 hashes of 64 characters exceed it.
+HASHES_PER_PARAMETER = 500
+#: The most bytes of the strings in one bound array parameter, half the server limit.
+PARAMETER_BYTES = 64 * 1024
+
+
+def in_slices(values, size: int = HASHES_PER_PARAMETER, max_bytes: int = PARAMETER_BYTES):
+    """The consecutive slices of the strings `values`, each with at most `size` items and `max_bytes`."""
+    current, used = [], 0
+    for value in values:
+        # The quotes and the separator of each item add 4 bytes.
+        length = len(value.encode()) + 4
+        if current and (len(current) >= size or used + length > max_bytes):
+            yield current
+            current, used = [], 0
+        current.append(value)
+        used += length
+    if current:
+        yield current
 
 # Common and tika workers run 8 concurrent activities; nested resolve_collection
 # holds a second client on the same thread. urllib3's default maxsize is 8 and

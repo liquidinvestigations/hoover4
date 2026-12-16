@@ -26,6 +26,7 @@ class Store:
         self.generations, self.selection = {}, {}
         self.scans, self.streams, self.inserts, self.deletes = 0, [], [], []
         self.fail_after_insert = None
+        self.liveness_reads = 0
 
     # -- reads ----------------------------------------------------------------------------
     def newest(self, key):
@@ -48,6 +49,9 @@ class Store:
         if "state = 'current' AND file_hash IN" in sql:
             return Result([(h, s, pg, r[0]) for (g, h, s, pg), r in self.selection.items()
                            if g == p["g"] and r[1] == "current" and h in p["h"]])
+        if sql.startswith("SELECT DISTINCT hash FROM vfs_files FINAL"):
+            self.liveness_reads += 1
+            return Result([(h,) for h in sorted(self.live) if h in p["hashes"]])
         if sql.startswith("SELECT file_hash, shard_name"):
             return Result([(h, s) for h, s in self.shards.items() if h in p["hashes"]])
         if sql.startswith("SELECT state, count()"):
@@ -73,7 +77,7 @@ class Store:
                     rows.append((*key, self.newest(key)[0]))
             yield iter([rows[i:i + 7000] for i in range(0, len(rows), 7000)])
             return
-        rows = [(h, s, pg, r[0], h in self.live) for (g, h, s, pg), r in sorted(self.selection.items())
+        rows = [(h, s, pg, r[0]) for (g, h, s, pg), r in sorted(self.selection.items())
                 if g == p["g"] and r[1] in p["states"]]
         yield iter([rows])
 
@@ -328,3 +332,44 @@ def test_old_generations_lose_their_keys_except_the_kept_ones():
     assert page_text._remove_old_generations(store, "d", {"new", "previous"}) == 1
     assert store.generations["old"]["state"] == "removed" and "previous" not in store.generations
     assert store.deletes == [{"cd": "d", "g": ["old"]}]
+
+
+def test_the_rewrite_reads_liveness_for_each_batch(manticore, texts, monkeypatch):
+    store = Store({("f", "raw_text", 1): [(5, "a\0b")], ("g", "raw_text", 1): [(5, "c\0d")]},
+                  live=("f", "g"), shards={"f": "c_1", "g": "c_1"})
+    generation = build(store)["generation_id"]
+    monkeypatch.setattr(page_text, "REWRITE_BATCH", 1)
+    # The file g is deleted after the first batch, while the stream is open.
+    counts = page_text.rewrite_generation(store, Connection({}), "d", generation, stream_client=store,
+                                          on_batch=lambda _checked: store.live.discard("g"))
+    assert store.liveness_reads == 2
+    assert store.selection[(generation, "g", "raw_text", 1)] == (5, "dropped")
+    assert counts["dropped"] == 1 and counts["unindexed"] == 1
+
+
+def test_a_rewrite_of_a_removed_generation_deletes_its_keys_again_and_fails(manticore, texts, monkeypatch):
+    store = Store({("f", "raw_text", 1): [(5, "a\0b")], ("f", "raw_text", 2): [(5, "c\0d")]})
+    generation = build(store)["generation_id"]
+    monkeypatch.setattr(page_text, "REWRITE_BATCH", 1)
+
+    def removed(_checked):
+        store.generations[generation]["state"] = "removed"
+    with pytest.raises(RuntimeError, match="removed during the rewrite"):
+        page_text.rewrite_generation(store, Connection({}), "d", generation, stream_client=store,
+                                     on_batch=removed)
+    assert store.deletes[-1] == {"cd": "d", "g": [generation]}
+
+
+def test_the_carried_keys_are_read_in_bounded_hash_lists():
+    class Counting(Store):
+        def query(self, sql, parameters=None):
+            if "state = 'current' AND file_hash IN" in sql:
+                self.carried_reads.append(len(parameters["h"]))
+            return super().query(sql, parameters)
+
+    store = Counting()
+    store.carried_reads = []
+    batch = [(f"h{n:05d}", "raw_text", 1, 3) for n in range(1200)]
+    store.selection[("previous", "h00042", "raw_text", 1)] = (3, "current")
+    assert page_text._carried(store, "d", "previous", batch) == {("h00042", "raw_text", 1): 3}
+    assert store.carried_reads == [500, 500, 200]

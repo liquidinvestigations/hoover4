@@ -114,3 +114,13 @@ def test_pdftotext_failure_is_not_a_page(monkeypatch):
     """No output at all is an empty list, distinct from a document of blank pages."""
     monkeypatch.setattr(parse_pdf, "_maybe_pdftotext", lambda path: None)
     assert parse_pdf._pdftotext_pages("/tmp/x.pdf") == []
+
+
+def test_page_deletes_are_bounded_by_the_bytes_of_their_keys():
+    from tasks.P3_parse_files import parse_common
+    keys = [("f" * 64, "ocr_tesseract_" + "x" * 31, page, 1) for page in range(1, 1001)]
+    batches = parse_common._page_key_batches(keys)
+    assert sum(map(len, batches)) == 1000 and len(batches) > 1
+    assert max(sum(64 + 45 + len(str(k[2])) + 16 for k in batch) for batch in batches) <= parse_common.DELETE_PAGE_KEY_BYTES
+    short = [("f", "raw_text", page, 1) for page in range(1, 2501)]
+    assert [len(batch) for batch in parse_common._page_key_batches(short)] == [1000, 1000, 500]

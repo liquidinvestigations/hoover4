@@ -213,3 +213,41 @@ def test_a_purge_without_part_tombstones_is_completed_by_the_sweep(collection, b
         assert removed_rows(client) == [0, 0]
         assert_current_downloads_open(client, bucket)
     assert not exists(bucket, own)
+
+
+def test_more_than_two_thousand_files_of_one_pair_are_swept_in_slices_and_a_retry_continues(collection, bucket, monkeypatch):
+    hashes = [f"{n:064x}" for n in range(2100)]
+    with_objects = {hashes[0]: 1, hashes[600]: 2, hashes[1500]: 3}
+    with clickhouse.get_collection_client(collection) as client:
+        insert_durable(client, "pdf_ocr_parts", [[CD, h, "original", *REMOVED, 1, 1, 1, 1, "", 13, [1], ["page 1"], 0]
+                                                 for h in hashes], column_names=PART_COLUMNS)
+        keys = {h: f"derived/ocr-pdf/{CD}/{h}/tesseract+deu.pdf" if h in with_objects else "" for h in hashes}
+        insert_durable(client, "pdf_ocr_results", [[CD, h, *REMOVED, keys[h], "", 1, 13, "original", "overlay", 1, 1]
+                                                   for h in hashes], column_names=RESULT_COLUMNS)
+        for h in with_objects:
+            put(bucket, keys[h])
+    purge.purge_dropped_ocr_variants(params(collection))
+
+    def files_with_rows():
+        # A merge can join a row and its tombstone, so the test counts files and not rows.
+        with clickhouse.get_collection_client(collection) as client:
+            return [client.query(f"SELECT uniqExact({column}) FROM {table} WHERE languages = 'deu'").result_rows[0][0]
+                    for table, column in (("pdf_ocr_parts", "hash"), ("pdf_ocr_results", "pdf_hash"))]
+    assert files_with_rows() == [2100, 2100]
+    command = table_generations.apply_table_generation_command
+
+    def crash(sent):
+        removed = command(sent)
+        if sent.file_hash == hashes[600]:
+            raise RuntimeError("the attempt ended in the second slice")
+        return removed
+    monkeypatch.setattr(table_generations, "send_command", crash)
+    with pytest.raises(RuntimeError):
+        purge.delete_orphaned_derived_pdfs(params(collection))
+    # The first slice of 500 files has no rows left, and the files after it keep theirs.
+    assert files_with_rows() == [1600, 1600]
+    monkeypatch.setattr(table_generations, "send_command", command)
+    assert purge.delete_orphaned_derived_pdfs(params(collection)) == 2
+    with clickhouse.get_collection_client(collection) as client:
+        assert removed_rows(client) == [0, 0]
+    assert not any(exists(bucket, keys[h]) for h in with_objects)

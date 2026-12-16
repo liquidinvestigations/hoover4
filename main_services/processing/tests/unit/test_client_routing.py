@@ -72,13 +72,14 @@ def test_collection_client_validates_the_name(monkeypatch):
     assert calls == []
 
 
-def test_clients_keep_async_insert_settings(monkeypatch):
+def test_clients_keep_async_insert_and_exact_final_index_settings(monkeypatch):
     calls = _record_get_client(monkeypatch)
 
     with clickhouse.get_collection_client("testdata"):
         pass
 
-    assert calls[0]["settings"] == {"async_insert": 1, "wait_for_async_insert": 1}
+    assert calls[0]["settings"] == {"async_insert": 1, "wait_for_async_insert": 1,
+                                    "use_skip_indexes_if_final_exact_mode": 1}
 
 
 def test_sequential_contexts_reuse_one_client(monkeypatch):

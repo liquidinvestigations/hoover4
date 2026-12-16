@@ -34,7 +34,7 @@ by the row.
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from temporalio import activity
 
@@ -425,11 +425,13 @@ def retired_results(client, values: dict) -> Dict[str, tuple]:
     return {pdf_hash: (key, int(retired_at)) for pdf_hash, key, retired_at in rows}
 
 
-def _by_time(retired: Dict[str, tuple]) -> Dict[int, List[str]]:
+def _by_time(retired: Dict[str, tuple]) -> List[Tuple[int, List[str]]]:
+    """`(tombstone time, hashes)` groups, with at most `HASHES_PER_PARAMETER` hashes in a group."""
+    from database.clickhouse import in_slices
     groups: Dict[int, List[str]] = {}
     for pdf_hash, (_, retired_at) in sorted(retired.items()):
         groups.setdefault(retired_at, []).append(pdf_hash)
-    return groups
+    return [(retired_at, part) for retired_at, hashes in sorted(groups.items()) for part in in_slices(hashes)]
 
 
 def tombstone_retired_parts(client, values: dict, retired: Dict[str, tuple]) -> None:
@@ -439,7 +441,7 @@ def tombstone_retired_parts(client, values: dict, retired: Dict[str, tuple]) -> 
     part row that is newer than the result tombstone belongs to a later publication and
     stays live.
     """
-    for retired_at, hashes in sorted(_by_time(retired).items()):
+    for retired_at, hashes in _by_time(retired):
         client.command(
             "INSERT INTO pdf_ocr_parts SELECT * REPLACE (1 AS is_deleted, "
             "fromUnixTimestamp64Micro({t:Int64}) AS updated_at) FROM pdf_ocr_parts FINAL "
@@ -455,7 +457,7 @@ def retired_objects(client, values: dict, retired: Dict[str, tuple]) -> Dict[str
     result tombstone. A borrowed part names a source object and does not count.
     """
     objects = {pdf_hash: {key} for pdf_hash, (key, _) in retired.items() if key}
-    for retired_at, hashes in sorted(_by_time(retired).items()):
+    for retired_at, hashes in _by_time(retired):
         rows = client.query(
             "SELECT hash, latest.1 FROM (SELECT hash, "
             "argMax((blob_key, is_deleted, toUnixTimestamp64Micro(updated_at), borrows_source), updated_at) AS latest "
@@ -549,7 +551,7 @@ def remove_unowned_objects(client, command) -> int:
 
 def delete_retired_rows(client, values: dict, retired: Dict[str, tuple]) -> None:
     """Delete the result and part rows of each retired generation: the tombstones and the older rows."""
-    for retired_at, hashes in sorted(_by_time(retired).items()):
+    for retired_at, hashes in _by_time(retired):
         for table, column in (("pdf_ocr_parts", "hash"), ("pdf_ocr_results", "pdf_hash")):
             client.command(
                 f"ALTER TABLE {table} DELETE WHERE collection_dataset = {{cd:String}} "
@@ -566,10 +568,12 @@ def delete_orphaned_derived_pdfs(params: PurgeVariantsParams) -> int:
     Objects before rows, the reverse of the write path and for the same reason: the row
     is the sole index of the object, so a row deleted first leaves bytes nothing knows
     about. The metadata coordinator of each file removes only the objects that no other
-    row, source, claim or staged output names (`owned_keys`). A run after a crash finds the
-    same tombstones, and an object that is already gone counts as removed, so it converges.
+    row, source, claim or staged output names (`owned_keys`). The files go in slices of
+    `HASHES_PER_PARAMETER`, and the rows of a slice are deleted after its objects. A run after
+    a crash finds the tombstones of the slices that are not done, and an object that is already
+    gone counts as removed, so it converges.
     """
-    from database.clickhouse import get_collection_client
+    from database.clickhouse import get_collection_client, in_slices
     from database.s3 import collection_bucket
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
 
@@ -584,17 +588,19 @@ def delete_orphaned_derived_pdfs(params: PurgeVariantsParams) -> int:
         values = {"cd": params.collection_dataset, "en": engine, "la": languages}
         with get_collection_client(params.collectionname) as client:
             retired = retired_results(client, values)
-            if not retired:
-                continue
-            tombstone_retired_parts(client, values, retired)
-            objects = retired_objects(client, values, retired)
-        for pdf_hash, keys in sorted(objects.items()):
-            heartbeat.beat(f"delete {engine}+{languages}")
-            removed += send_command(GenerationCommand(
-                params.collectionname, pdf_hash, "remove_retired_ocr_objects",
-                manifest=json.dumps(dict(bucket=bucket, keys=sorted(keys))).encode()))
-        with get_collection_client(params.collectionname) as client:
-            delete_retired_rows(client, values, retired)
+        for hashes in in_slices(sorted(retired)):
+            files = {pdf_hash: retired[pdf_hash] for pdf_hash in hashes}
+            with get_collection_client(params.collectionname) as client:
+                tombstone_retired_parts(client, values, files)
+                objects = retired_objects(client, values, files)
+            for pdf_hash, keys in sorted(objects.items()):
+                heartbeat.beat(f"delete {engine}+{languages}")
+                removed += send_command(GenerationCommand(
+                    params.collectionname, pdf_hash, "remove_retired_ocr_objects",
+                    manifest=json.dumps(dict(bucket=bucket, keys=sorted(keys))).encode()))
+            # The rows of each slice go after its objects, so a retry starts at the next slice.
+            with get_collection_client(params.collectionname) as client:
+                delete_retired_rows(client, values, files)
 
     log.info("[P_admin] %s: removed %d derived PDF(s)", params.collection_dataset, removed)
     return removed
