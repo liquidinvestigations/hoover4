@@ -540,49 +540,84 @@ def select_search_terms(ctx: ScopeContext) -> Selection:
     return Selection(count=count, automatic=count)
 
 
+#: The ids of one Manticore read in the search terms comparison.
+TERM_BATCH = 500
+#: The examples that the result of one field keeps.
+TERM_EXAMPLES = 5
+
+
+def compare_term_field(client, cursor, table: str, collection_dataset: str, term_field: str,
+                       on_batch=None) -> dict:
+    """Compare the terms of one field with the indexed copy, in one streaming read.
+
+    `FINAL` applies the replacement rule of the unversioned table, so a key with rows of
+    two values gives the value that the indexing activity reads. The result counts the
+    terms with another value in `wrong`, the terms without a row in `absent`, and keeps up
+    to `TERM_EXAMPLES` examples. `on_batch(checked)` runs after each batch.
+    """
+    from database.manticore import stored_string
+    from tasks.P6_index_data.activities import entity_term_row_id
+
+    result = {"term_field": term_field, "checked": 0, "wrong": 0, "absent": 0, "examples": []}
+
+    def compare(rows) -> None:
+        expected = {entity_term_row_id(collection_dataset, term_field, int(term_id)):
+                    (term_field, int(term_id), stored_string(value)) for term_id, value in rows}
+        ids = ",".join(str(row_id) for row_id in expected)
+        cursor.execute(f"SELECT id, term_field, term_id, term_display FROM {table} "
+                       f"WHERE id IN ({ids}) LIMIT {TERM_BATCH} OPTION max_matches={TERM_BATCH}")
+        actual = {int(row[0]): (row[1], int(row[2]), row[3]) for row in cursor.fetchall()}
+        for row_id, value in expected.items():
+            kind = "absent" if row_id not in actual else ""
+            if not kind and actual[row_id] != value:
+                # Manticore 29.9.0 returned another term's text for a correct row in a
+                # wide `id IN` read. A read of the one row decides the comparison.
+                cursor.execute(f"SELECT term_field, term_id, term_display FROM {table} "
+                               f"WHERE id = {row_id}")
+                single = [(row[0], int(row[1]), row[2]) for row in cursor.fetchall()]
+                kind = "" if single == [value] else "absent" if not single else "wrong"
+            if kind:
+                result[kind] += 1
+                if len(result["examples"]) < TERM_EXAMPLES:
+                    result["examples"].append(f"{term_field} term {value[1]}")
+        result["checked"] += len(rows)
+        if on_batch is not None:
+            on_batch(result["checked"])
+
+    batch: list = []
+    with client.query_row_block_stream(
+            "SELECT term_id, term_value FROM string_term_id_to_text FINAL "
+            "WHERE collection_dataset = {cd:String} AND term_field = {f:String} ORDER BY term_id",
+            parameters={"cd": collection_dataset, "f": term_field}) as stream:
+        for block in stream:
+            for row in block:
+                batch.append(row)
+                if len(batch) == TERM_BATCH:
+                    compare(batch)
+                    batch = []
+    if batch:
+        compare(batch)
+    return result
+
+
 def missing_search_terms(client, ctx: ScopeContext, examples: Optional[List[str]] = None) -> int:
-    """Count missing or changed terms with bounded reads from both datastores.
+    """Count missing or changed terms with one streaming read for each searchable field.
 
     When `examples` is a list, it receives `<field> term <id>` for the first 5 terms.
     """
-    from database.manticore import create_entities_table, get_manticore_client, stored_string
-    from tasks.P6_index_data.activities import SEARCHABLE_TERM_FIELDS, entity_term_row_id
+    from database.manticore import create_entities_table, get_manticore_client
+    from tasks.P6_index_data.activities import SEARCHABLE_TERM_FIELDS
 
     table = create_entities_table(ctx.collectionname)
-    after = ("", -1)
     missing = 0
     with get_manticore_client() as connection:
         cursor = connection.cursor()
-        while True:
-            rows = client.query(
-                "SELECT term_field, term_id, term_value FROM string_term_id_to_text FINAL "
-                "WHERE collection_dataset = {cd:String} AND term_field IN {fields:Array(String)} "
-                "AND (term_field, term_id) > ({field:String}, {id:Int64}) "
-                "ORDER BY term_field, term_id LIMIT 500",
-                parameters={"cd": ctx.scope_id, "fields": list(SEARCHABLE_TERM_FIELDS),
-                            "field": after[0], "id": after[1]}).result_rows
-            if not rows:
-                return missing
-            expected = {entity_term_row_id(ctx.scope_id, field, int(term_id)):
-                        (field, int(term_id), stored_string(value)) for field, term_id, value in rows}
-            ids = ",".join(str(row_id) for row_id in expected)
-            cursor.execute(f"SELECT id, term_field, term_id, term_display FROM {table} "
-                           f"WHERE id IN ({ids}) LIMIT 500 OPTION max_matches=500")
-            actual = {int(row[0]): (row[1], int(row[2]), row[3]) for row in cursor.fetchall()}
-            for row_id, value in expected.items():
-                wrong = row_id not in actual
-                if not wrong and actual[row_id] != value:
-                    # Manticore 29.9.0 returned another term's text for a correct row in a
-                    # wide `id IN` read. A read of the one row decides the comparison.
-                    cursor.execute(f"SELECT term_field, term_id, term_display FROM {table} "
-                                   f"WHERE id = {row_id}")
-                    single = [(row[0], int(row[1]), row[2]) for row in cursor.fetchall()]
-                    wrong = single != [value]
-                if wrong:
-                    missing += 1
-                    if examples is not None and len(examples) < 5:
-                        examples.append(f"{value[0]} term {value[1]}")
-            after = (rows[-1][0], int(rows[-1][1]))
+        for term_field in SEARCHABLE_TERM_FIELDS:
+            result = compare_term_field(client, cursor, table, ctx.scope_id, term_field)
+            missing += result["wrong"] + result["absent"]
+            if examples is not None:
+                examples.extend(result["examples"][:TERM_EXAMPLES - len(examples)])
+    return missing
 
 
 def select_folder_counts(client, ctx: ScopeContext) -> Selection:

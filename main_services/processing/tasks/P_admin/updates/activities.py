@@ -623,6 +623,12 @@ def _settle(params: StepParams) -> Tuple[bool, str]:
                     f"{counts['old_parts']} searchable PDF parts have an earlier text layer and no repair mark, and "
                     f"{counts['unmarked_tombstones']} removed PDF parts have no repair mark.")
         if step_id == "search_terms":
+            if params.field_results:
+                from tasks.P_admin.updates.search_terms import settle_field_results
+
+                return settle_field_results(params.field_results, params.op_id, scope_id,
+                                            params.step.fingerprint)
+            # A history before the field comparison compares the whole dataset here.
             examples: List[str] = []
             missing = selectors.missing_search_terms(client, ctx, examples)
             if not missing:

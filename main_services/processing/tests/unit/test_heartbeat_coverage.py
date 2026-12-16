@@ -88,6 +88,11 @@ def _iter_activity_defs():
                 yield path, node
 
 
+#: Activities that send a heartbeat with their progress after each bounded batch. The
+#: periodic sender would send fixed details while the progress stops.
+EXPLICIT_PROGRESS = {"compare_search_terms_field"}
+
+
 def test_every_activity_body_heartbeats():
     """The other half of the contract, and the one that bites hardest.
 
@@ -116,7 +121,7 @@ def test_every_activity_body_heartbeats():
     missing = [
         f"{path.relative_to(TASKS_ROOT)}:{node.lineno} {node.name}"
         for path, node in _iter_activity_defs()
-        if "with_heartbeat" not in decorator_names(node)
+        if "with_heartbeat" not in decorator_names(node) and node.name not in EXPLICIT_PROGRESS
     ]
     assert not missing, (
         "@activity.defn without @with_heartbeat -- these will be killed at the "

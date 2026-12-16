@@ -94,6 +94,8 @@ with workflow.unsafe.imports_passed_through():
     from tasks.P_admin.updates.table_receipts import TableReceiptParams, record_table_update_receipts
     from tasks.P_admin.updates.entities import EntityUpdateParams, list_entity_update_hashes, finish_entity_update
     from tasks.P_admin.updates.registry import PROFILE_TRACKS, SCOPE_DATASET, STEPS
+    from tasks.P_admin.updates.search_terms import SearchTermsFieldParams, compare_search_terms_field
+    from tasks.P6_index_data.activities import SEARCHABLE_TERM_FIELDS
     from tasks.P6_index_data.params import RefreshDocumentLocationsParams, RefreshDocumentLocationsResult
     from tasks.visibility import dataset_search_attributes
     from tasks.workflow_window import run_with_window
@@ -112,6 +114,9 @@ PDF_TEXT_MARKS_PATCH = "pdf-text-repair-marks-v1"
 #: The patch of a `failed_files` step that retries the automatic OCR errors through a scoped
 #: `retry` run of `RerunOcr` (`select_automatic_ocr_retry`), and reopens no plan for them.
 FAILED_FILES_OCR_PATCH = "failed-files-automatic-ocr-v1"
+#: The patch of a `search_terms` step that compares each searchable field in its own
+#: activity (`compare_search_terms_field`). An earlier history compares in the settlement.
+SEARCH_TERMS_FIELDS_PATCH = "search-terms-field-comparison-v1"
 #: The live operations that one coordinator state can name.
 MAX_ACTIVE_OPS = 64
 IDLE_WAIT = timedelta(minutes=2)
@@ -486,7 +491,18 @@ class RunProcessingUpdate:
                 {"collectionname": params.collectionname, "collection_dataset": params.collection_dataset},
                 task_queue="processing-indexing-queue", start_to_close_timeout=timedelta(minutes=30),
                 heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=RetryPolicy(maximum_attempts=2))
-            return "filter terms written"
+            if not workflow.patched(SEARCH_TERMS_FIELDS_PATCH):
+                return "filter terms written"
+            # One activity for each field. Each one reads its field in one streaming read,
+            # and the settlement reads their results.
+            step.field_results = [await workflow.execute_activity(
+                compare_search_terms_field,
+                SearchTermsFieldParams(params.op_id, params.collectionname, params.collection_dataset,
+                                       step.step.fingerprint, term_field),
+                start_to_close_timeout=timedelta(hours=6),
+                heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
+                for term_field in SEARCHABLE_TERM_FIELDS]
+            return "filter terms written and compared"
         if step_id == "text_rows":
             done = await workflow.execute_child_workflow(
                 UpdateDatasetTextRows.run,

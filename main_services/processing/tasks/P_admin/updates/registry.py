@@ -217,7 +217,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Embedding and vector indexing",
         track=TRACK_VECTORS, uses_dependency_revision=True),
     UpdateStep(
-        step_id="search_terms", scope=SCOPE_DATASET, version=3, stages=("index_terms",),
+        step_id="search_terms", scope=SCOPE_DATASET, version=4, stages=("index_terms",),
         automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),
         title="Search terms",
         explanation="{files} search tables need current filter terms. Language, OCR, script, and red-flag terms become searchable.",

@@ -1,5 +1,7 @@
 """One unreadable file stays selected, and the other files of its plan continue."""
 
+from contextlib import contextmanager
+
 import pytest
 
 from tasks.P3_parse_files import ocr_detection
@@ -125,11 +127,14 @@ class Connection:
 
 
 class Terms:
-    def __init__(self, rows):
-        self.pages = [rows, []]
+    """The streaming read of the term table, one block for each field."""
 
-    def query(self, _sql, parameters=None):
-        return Result(self.pages.pop(0))
+    def __init__(self, rows):
+        self.rows = rows
+
+    @contextmanager
+    def query_row_block_stream(self, _sql, parameters=None):
+        yield [[(term_id, value) for field, term_id, value in self.rows if field == parameters["f"]]]
 
 
 CTX = selectors.ScopeContext("dataset", "dataset", "collection")

@@ -64,6 +64,8 @@ The `selection-` set holds one `ocr` operation whose snapshot names a selection 
 The `repair-` set holds one `ocr` and `pdf_text` operation. Its `pdf_text` scan reports an earlier tombstone, and the step starts no `RerunOcr` (`pdf-text-repair-marks-v1`). Generate it with `--set repair`.
 The `terminal-` set holds one `ocr` operation whose scoped run asks for terminal outcomes (`automatic-ocr-terminal-errors-v1`). One source ends with a terminal outcome and is not published. Generate it with `--set terminal`.
 The `retry-` set holds one `failed_files` operation with automatic OCR errors. The step starts a scoped `retry` run of `RerunOcr` (`failed-files-automatic-ocr-v1`). Generate it with `--set retry`.
+The `termscan-` set holds one `search_terms` operation of the code before the field comparison. The settlement compares the whole dataset. Generate it with `--set termscan` from a checkout of that code.
+The `termfields-` set holds one `search_terms` operation with one `compare_search_terms_field` activity for each searchable field (`search-terms-field-comparison-v1`). Generate it with `--set termfields`.
 
 ```sh
 uv run python tests/replay/generate_update_histories.py --set tracks
@@ -74,3 +76,4 @@ It also verifies that the legacy set has no tracks patch marker and that a track
 It verifies that only the `selection-` and `repair-` histories hold the `ocr-selection-generation-v1` marker, and that the `RerunOcr` input of a `selection-` history holds the `base` selection of the generation.
 It verifies that only the `repair-` histories hold the `pdf-text-repair-marks-v1` marker.
 It verifies that each `run_automatic_ocr_files` input of a `terminal-` history asks for terminal outcomes, and that only the `retry-` histories hold the `failed-files-automatic-ocr-v1` marker.
+It verifies that only the `termfields-` histories hold the `search-terms-field-comparison-v1` marker, and that their settlement receives one result for each field.

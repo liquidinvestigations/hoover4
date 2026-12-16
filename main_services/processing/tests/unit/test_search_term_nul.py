@@ -32,10 +32,9 @@ class Terms:
         self.table = {entity_term_row_id("d", field, term_id): (field, term_id, value.partition("\0")[0])
                       for field, term_id, value in stored}
 
-    def query(self, sql, parameters):
-        after = (parameters["field"], parameters["id"])
-        rows = [row for row in self.terms if (row[0], row[1]) > after][:500]
-        return type("R", (), {"result_rows": rows})()
+    @contextmanager
+    def query_row_block_stream(self, sql, parameters):
+        yield [[(term_id, value) for field, term_id, value in self.terms if field == parameters["f"]]]
 
     def cursor(self):
         table = self.table

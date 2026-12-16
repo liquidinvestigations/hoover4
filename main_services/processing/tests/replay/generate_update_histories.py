@@ -18,6 +18,11 @@ Three sets exist, and each one needs the code of its own revision:
   outcomes, and one source ends with a terminal error. Use the current code, with ``--set terminal``.
 - ``retry``: a `failed_files` step with automatic OCR errors, which starts a scoped `retry`
   run of `RerunOcr`. Use the current code, with ``--set retry``.
+- ``termscan``: a `search_terms` step that writes the terms and leaves the whole comparison to
+  the settlement. Run the script from a checkout before the field comparison, with
+  ``--set termscan``.
+- ``termfields``: a `search_terms` step that compares each field in its own activity. Use the
+  current code, with ``--set termfields``.
 
     python tests/replay/generate_update_histories.py --set tracks --out fixtures/update_histories.json.gz
 
@@ -129,6 +134,11 @@ def fake_activity(args: Sequence[RawValue]):
         return {"selected_errors": 4, "plan_hashes": []}
     if name == "select_automatic_ocr_retry":
         return {"generation_id": "g-retry", "rows": 4, "origin_mode": "base"}
+    if name == "index_entity_terms":
+        return "3 terms"
+    if name == "compare_search_terms_field":
+        return {"term_field": arg["term_field"], "op_id": arg["op_id"], "collection_dataset": arg["collection_dataset"],
+                "fingerprint": arg["fingerprint"], "checked": 1, "wrong": 0, "absent": 0, "examples": []}
     if name == "reconcile_selected_errors":
         return {"recovered_errors": 3, "still_failing_errors": 1, "unknown_task_errors": 0}
     return None
@@ -207,7 +217,7 @@ async def generate(set_name: str) -> dict:
             # run ignores the request, as an older worker that takes the signal does.
             from tasks.P_admin.updates.workflows import ProcessingUpdates
 
-            if set_name not in ("selection", "repair", "terminal", "retry"):
+            if set_name not in ("selection", "repair", "terminal", "retry", "termscan", "termfields"):
                 handle = await client.start_workflow(ProcessingUpdates.run, id=f"coordinator-{uuid.uuid4().hex[:6]}",
                                                      task_queue="processing-common-queue")
                 await env.sleep(timedelta(minutes=5))
@@ -222,6 +232,7 @@ async def generate(set_name: str) -> dict:
                           ("update-vectors", ["vectors"], "vectors")] if set_name == "tracks" else
                          [("update-ocr", ["ocr"], "ocr")] if set_name in ("selection", "terminal") else
                          [("update-failed", ["failed_files"], "main")] if set_name == "retry" else
+                         [("update-terms", ["search_terms"], "main")] if set_name in ("termscan", "termfields") else
                          [("update-ocr", ["ocr", "pdf_text"], "ocr")] if set_name == "repair" else
                          [("update-mixed", ["ocr", "entities", "vectors"], "")])
             for prefix, steps, track in scenarios:
@@ -238,7 +249,8 @@ def main() -> None:
     import logging
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair", "terminal", "retry"), required=True)
+    parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair", "terminal", "retry",
+                                                 "termscan", "termfields"), required=True)
     parser.add_argument("--out", type=Path, default=HERE / "fixtures" / "update_histories.json.gz")
     options = parser.parse_args()
     existing = {}

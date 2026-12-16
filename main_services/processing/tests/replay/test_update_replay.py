@@ -7,7 +7,9 @@ code with tracks: one coordinator run and one operation of each GPU or OCR track
 `selection-` histories hold an `ocr` step whose snapshot names a selection generation. The
 `repair-` histories hold a `pdf_text` step that only marks parts. The `terminal-` histories
 hold a scoped run that asks for terminal outcomes, and the `retry-` histories a
-`failed_files` step that retries automatic OCR errors in a scoped run. A deployment
+`failed_files` step that retries automatic OCR errors in a scoped run. The `termscan-`
+histories hold a `search_terms` step before the field comparison, and the `termfields-`
+histories the same step with one comparison activity for each field. A deployment
 replays the legacy histories of running workflows on the current code, so each one must
 give the recorded commands.
 """
@@ -157,6 +159,26 @@ def test_a_failed_files_history_retries_automatic_ocr_in_a_scoped_run():
     assert ocr and _input(ocr[0])["selection"] == {"generation_id": "g-retry", "mode": "retry", "origin_mode": "base"}
     for entry in [e for k, e in HISTORIES.items() if not k.startswith("retry-")]:
         assert "failed-files-automatic-ocr-v1" not in _patches(entry)
+
+
+def test_a_terms_history_compares_each_field_behind_the_patch():
+    """The `termscan` history comes from the code before the field comparison."""
+    from tasks.P6_index_data.activities import SEARCHABLE_TERM_FIELDS
+
+    before = [e for k, e in HISTORIES.items() if k.startswith("termscan-")]
+    after = [e for k, e in HISTORIES.items() if k.startswith("termfields-")]
+    assert before and after
+    for entry in before:
+        assert "index_entity_terms" in _text(entry) and not _activity_inputs(entry, "compare_search_terms_field")
+    for entry in after:
+        assert "search-terms-field-comparison-v1" in _patches(entry)
+        inputs = _activity_inputs(entry, "compare_search_terms_field")
+        assert [value["term_field"] for value in inputs] == list(SEARCHABLE_TERM_FIELDS)
+        assert all(value["fingerprint"] == "F-search_terms" for value in inputs)
+        settled = _activity_inputs(entry, "settle_update_step")
+        assert len(settled[0]["field_results"]) == len(SEARCHABLE_TERM_FIELDS)
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("termfields-")]:
+        assert "search-terms-field-comparison-v1" not in _patches(entry)
 
 
 def _input(entry: dict) -> dict:

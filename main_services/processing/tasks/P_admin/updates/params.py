@@ -98,6 +98,9 @@ class StepParams:
     #: The error of a failed adapter, for `finish_update_step`.
     error: str = ""
     state: str = ""
+    #: The results of `compare_search_terms_field`, one for each field, for the settlement
+    #: of the `search_terms` step. Empty in a history before the field comparison.
+    field_results: List[dict] = field(default_factory=list)
 
 
 @dataclass
