@@ -18,19 +18,21 @@ def qualifying_words(text: str) -> int:
     return len(re.findall(r"[^\W_]{2,}", text, re.UNICODE))
 
 
-def make_image_pdf(params: StageBatchParams, file):
+def make_image_pdf(params: StageBatchParams, file, live=None):
+    """Build the missing image PDF variants. A batch read `live` is checked again before the first write."""
     from database.clickhouse import get_collection_client
     from tasks.ocr_pdf_client import build_ocr_pdf, service_configured
     from tasks.P3_parse_files.parse_ocr_pdf import _passes_for
-    from tasks.P3_parse_files.pdf_parts import live_hashes, store_part, write_row, variant_result
+    from tasks.P3_parse_files.pdf_parts import is_live, still_live, store_part, write_row, variant_result
     from tasks.P3_parse_files.image_preview import read_preview_bytes
     from tasks.P3_parse_files.image_loader import image_dimensions
     from tasks.ocr_targets import record_ocr_skips
     if not service_configured():
         return SkippedOutcome("pdf_builder_disabled")
     with get_collection_client(params.collectionname) as client:
-        if file.item_hash not in live_hashes(client, params.collection_dataset, [file.item_hash]):
+        if not is_live(client, params.collection_dataset, file.item_hash, live):
             return SkippedOutcome("pdf_source_removed")
+        current = live is None
         rows = client.query(
             "SELECT languages, raw_json FROM raw_ocr_results FINAL "
             "WHERE collection_dataset = {cd:String} AND image_hash = {h:String} "
@@ -78,6 +80,10 @@ def make_image_pdf(params: StageBatchParams, file):
                 collection_dataset=params.collection_dataset, pdf_hash=file.item_hash,
                 engine=params.engine, languages=languages, mode="image", words=words,
                 source_b64=base64.b64encode(image).decode("ascii"))
+            if not current:
+                if not still_live(client, params.collection_dataset, file.item_hash):
+                    return SkippedOutcome("pdf_source_removed")
+                current = True
             part = dataclasses.replace(file, source_kind="image", part_index=1, first_page=1, last_page=1)
             store_part(client, params, part, languages, key=outcome.dest_key, size=outcome.size_bytes, pages=[])
             write_row(client, "pdf_ocr_results", dict(collection_dataset=params.collection_dataset,
@@ -94,6 +100,8 @@ def make_image_pdf(params: StageBatchParams, file):
 @with_heartbeat
 def make_image_pdf_batch(params: StageBatchParams) -> BatchResult:
     """Create the image PDF variants that have stored OCR word boxes."""
+    from tasks.P3_parse_files.pdf_parts import batch_live
+    live = batch_live(params)
     return run_batch("make_image_pdf_batch", params.files, key=lambda f: f.item_hash,
-                     size=lambda f: f.file_size_bytes, step=lambda f: make_image_pdf(params, f),
+                     size=lambda f: f.file_size_bytes, step=lambda f: make_image_pdf(params, f, live),
                      task_name="make_image_pdf")

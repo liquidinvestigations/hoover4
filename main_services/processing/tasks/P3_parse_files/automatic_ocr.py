@@ -27,9 +27,10 @@ def write_plan(client, plan, state, reason="", presence=0):
 
 
 def read_outputs(client, plan):
+    """Every staged output of the plan, each the newest row of its `output_id` by `revision`."""
     return {identity: json.loads(payload) for identity, payload in client.query(
-        "SELECT output_id, payload FROM automatic_ocr_output FINAL WHERE collection_dataset = {cd:String} "
-        "AND hash = {h:String} AND plan_digest = {p:String} AND output_id != 'publication-metadata'",
+        "SELECT output_id, argMax(payload, revision) FROM automatic_ocr_output WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} AND output_id != 'publication-metadata' GROUP BY output_id",
         parameters={"cd": plan["dataset"], "h": plan["file_hash"], "p": plan["plan_digest"]}).result_rows}
 
 
@@ -156,15 +157,15 @@ def pinned_plan(client, dataset, h, op_id, claim=None):
 
     `claim` is the `claim_identity` of a scoped run. The plan then holds it as `claim`.
     """
-    receipts = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
+    receipts = client.query("SELECT output_identity, max(receipt_version) FROM processing_output_receipts "
         "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} AND fingerprint = {op:String} "
-        "AND output_kind = 'automatic_ocr' AND stage = 'planned' LIMIT 1",
+        "AND output_kind = 'automatic_ocr' AND stage = 'planned' GROUP BY output_identity LIMIT 1",
         parameters={"cd": dataset, "h": h, "op": claim or op_id}).result_rows
     if not receipts:
         return None
     identity, epoch = receipts[0]
-    rows = client.query("SELECT plan_json FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
-        "AND hash = {h:String} AND plan_digest = {p:String}",
+    rows = client.query("SELECT plan_json FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1",
         parameters={"cd": dataset, "h": h, "p": identity}).result_rows
     if not rows:
         raise RuntimeError("The claimed automatic OCR plan is absent")
@@ -190,8 +191,8 @@ def claim_automatic_plan(client, command):
     current = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op, claim)
     claimed = current is None
     if current is None:
-        found = client.query("SELECT plan_json FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
-            "AND hash = {h:String} AND plan_digest = {p:String}",
+        found = client.query("SELECT plan_json FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+            "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1",
             parameters={"cd": values["dataset"], "h": command.file_hash, "p": values["plan_digest"]}).result_rows
         if not found:
             raise RuntimeError("Automatic OCR candidate is absent")
@@ -208,8 +209,8 @@ def claim_automatic_plan(client, command):
     if claimed and values.get("diagnostics") is not None:
         plan["diagnostics"] = values["diagnostics"]
     if require_current_claim(client, plan) <= plan["claim_version"]:
-        states = client.query("SELECT state FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
-            "AND hash = {h:String} AND plan_digest = {p:String}",
+        states = client.query("SELECT state FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+            "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1",
             parameters={"cd": values["dataset"], "h": command.file_hash, "p": plan["plan_digest"]}).result_rows
         if states[0][0] not in ("published", "applied"):
             write_plan(client, plan, "planned")
@@ -218,7 +219,7 @@ def claim_automatic_plan(client, command):
 
 def require_current_claim(client, plan):
     """Return the highest durable published epoch and reject older different plans."""
-    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
+    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts "
         "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
         "AND output_kind = 'automatic_ocr' AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
         parameters={"cd": plan["dataset"], "h": plan["file_hash"]}).result_rows
@@ -256,24 +257,27 @@ def source_state(client, cd, h, kind, file):
     return expected, parts, source_digest(parts, parts[-1]["last_page"], expected)
 
 
-def _execute_file(params, file, total, selection=None, reuse=False):
+def _execute_file(params, file, total, selection=None, reuse=False, live=None):
     """Plan, recognize and publish one OCR source. Return its `completion` entry.
 
     With `reuse`, a source without a claim of the run first compares its applied
     publication with the current inputs (`reuse_publication`). A verified reuse returns the
     outcome `reused` and writes no plan, no claim and no staged output.
+
+    `live` is the batch read of the live hashes (`BatchLive`). The publication reads the
+    current state of the file again, because a rescan can remove it during recognition.
     """
     from database.clickhouse import get_collection_client
     from tasks import ocr_phases
     from tasks.P3_parse_files import ocr_detection
-    from tasks.P3_parse_files.pdf_parts import live_hashes
+    from tasks.P3_parse_files.pdf_parts import is_live, still_live
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
     from tasks.text_sources import PDF_SEGMENTATION_VERSION
     cd, h = params.collection_dataset, file.item_hash
     kind = "image" if "image" in file.routes else file.source_kind
     claim = claim_identity(params.op_id, selection, kind) if selection else None
     with get_collection_client(params.collectionname) as client:
-        if h not in live_hashes(client, cd, [h]):
+        if not is_live(client, cd, h, live):
             raise RuntimeError("Automatic OCR source is no longer live")
         plan = pinned_plan(client, cd, h, params.op_id, claim)
         was_pinned = plan is not None
@@ -325,7 +329,7 @@ def _execute_file(params, file, total, selection=None, reuse=False):
                     parts = bounded_source_parts(client, params, file, parts, revision)
                     record.extra["parts"] = len(parts)
             plan["source_parts"] = parts
-            stored = client.query("SELECT count() FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
+            stored = client.query("SELECT count() FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
                 "AND hash = {h:String} AND plan_digest = {p:String}", parameters={"cd": cd, "h": h, "p": plan["plan_digest"]}).result_rows
             if not stored[0][0]:
                 write_plan(client, plan, "candidate")
@@ -382,6 +386,8 @@ def _execute_file(params, file, total, selection=None, reuse=False):
                     record.result = "reused"
         if set(outputs) != {job[0] for job in jobs} | {job["identity"] for job in adoptions}:
             raise RuntimeError("Automatic OCR staged output does not cover the pinned plan")
+        if not still_live(client, cd, h):
+            raise RuntimeError("Automatic OCR source is no longer live")
         publish(client, params, file, plan, outputs)
     return completion(plan)
 
@@ -540,7 +546,7 @@ def open_repair(client, cd: str, h: str, applied_revision: int) -> str:
 
 def current_applied_plan(client, cd: str, h: str):
     """`(plan, revision)` of the newest plan row of the source when its state is `applied`, else None."""
-    rows = client.query("SELECT plan_json, state, revision FROM automatic_ocr_plans FINAL "
+    rows = client.query("SELECT plan_json, state, revision FROM automatic_ocr_plans "
         "WHERE collection_dataset = {cd:String} AND hash = {h:String} ORDER BY revision DESC LIMIT 1",
         parameters={"cd": cd, "h": h}).result_rows
     if not rows or rows[0][1] != "applied":
@@ -550,7 +556,7 @@ def current_applied_plan(client, cd: str, h: str):
 
 def published_epoch(client, cd: str, h: str, plan_digest: str) -> int | None:
     """The epoch of the newest `published` receipt of the source when it names `plan_digest`, else None."""
-    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
+    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts "
         "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
         "AND output_kind = 'automatic_ocr' AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
         parameters={"cd": cd, "h": h}).result_rows
@@ -724,7 +730,8 @@ def stage_adoptions(client, params, file, plan, pending, outputs, clock):
             outputs[job["identity"]] = output
 
 
-def execute_file(params, file, selection: dict | None = None, contract: int = 0, reuse: bool | None = None):
+def execute_file(params, file, selection: dict | None = None, contract: int = 0, reuse: bool | None = None,
+                 live=None):
     """Retain failure provenance while transport failures remain retryable.
 
     The `file` phase line holds the time of the whole file and the sum of its request
@@ -735,14 +742,14 @@ def execute_file(params, file, selection: dict | None = None, contract: int = 0,
     `selection` binds the claim to the run (`claim_identity`). `reuse` allows the reuse of
     the applied publication (`reuse_publication`). It defaults to `contract == 2`. The
     outcome `reused` writes no `prepared` receipt, so the ingestion verification does not
-    apply the plan again.
+    apply the plan again. `live` is the batch read of the live hashes (`BatchLive`).
     """
     from tasks import ocr_phases
     claim = (claim_identity(params.op_id, selection, "image" if "image" in file.routes else file.source_kind)
              if selection else None)
     try:
         with ocr_phases.phase(params.op_id, file.item_hash, "file") as total:
-            entry = _execute_file(params, file, total, selection, contract == 2 if reuse is None else reuse)
+            entry = _execute_file(params, file, total, selection, contract == 2 if reuse is None else reuse, live=live)
             if entry["outcome"] != "reused":
                 from database.clickhouse import get_collection_client, insert_durable
                 with get_collection_client(params.collectionname) as client:
@@ -902,8 +909,8 @@ def apply_automatic_state_command(client, command):
         return 1
     parameters = {"cd": values["dataset"], "h": command.file_hash, "p": plan["plan_digest"]}
     if command.action == "fail_ocr_plan":
-        rows = client.query("SELECT state FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
-            "AND hash = {h:String} AND plan_digest = {p:String}", parameters=parameters).result_rows
+        rows = client.query("SELECT state FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+            "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1", parameters=parameters).result_rows
         if rows and rows[0][0] in ("planned", "failed"):
             write_plan(client, plan, "failed", values["error_type"])
         return 1
@@ -912,12 +919,14 @@ def apply_automatic_state_command(client, command):
     if command.action == "apply_ocr_plan":
         if epoch != int(values["publication_epoch"]):
             raise RuntimeError("Automatic OCR publication changed during verification")
-        rows = client.query("SELECT plan_json, has_ocr_output FROM automatic_ocr_plans FINAL "
-            "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest = {p:String}", parameters=parameters).result_rows
+        rows = client.query("SELECT plan_json, has_ocr_output FROM automatic_ocr_plans "
+            "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest = {p:String} "
+            "ORDER BY revision DESC LIMIT 1", parameters=parameters).result_rows
         write_plan(client, json.loads(rows[0][0]), "applied", presence=int(rows[0][1]))
         return 1
-    metadata = client.query("SELECT payload FROM automatic_ocr_output FINAL WHERE collection_dataset = {cd:String} "
-        "AND hash = {h:String} AND plan_digest = {p:String} AND output_id = 'publication-metadata'", parameters=parameters).result_rows
+    metadata = client.query("SELECT payload FROM automatic_ocr_output WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} AND output_id = 'publication-metadata' "
+        "ORDER BY revision DESC LIMIT 1", parameters=parameters).result_rows
     if not metadata:
         raise RuntimeError("Automatic OCR publication metadata is absent")
     metadata = json.loads(metadata[0][0])
@@ -969,8 +978,8 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
         sources[extractor(engine, languages)] = sorted((int(page), text) for value in values for page, text in value["pages"])
     sources = publication_rows(client, params.collection_dataset, file.item_hash, plan["source_kind"], sources)
     layout = part_layout(plan["source_kind"], groups)
-    states = client.query("SELECT state, has_ocr_output FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
-        "AND hash = {h:String} AND plan_digest = {p:String}",
+    states = client.query("SELECT state, has_ocr_output FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1",
         parameters={"cd": params.collection_dataset, "h": file.item_hash, "p": plan["plan_digest"]}).result_rows
     if states and states[0][0] in ("published", "applied"):
         try:
@@ -1207,9 +1216,14 @@ def part_waivers(source_kind, values) -> dict:
 
 def supersede_prior_plans(client, plan):
     """Retain old plan provenance after its normal replacement output publishes."""
-    rows = client.query("SELECT plan_json, has_ocr_output FROM automatic_ocr_plans FINAL "
+    # The newest row of each plan decides its state, so an older `published` row of a
+    # superseded plan does not count. The inner read has no plan text, and the outer read
+    # takes the text of the chosen rows only.
+    rows = client.query("SELECT plan_json, has_ocr_output FROM automatic_ocr_plans "
+        "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND (plan_digest, revision) IN ("
+        "SELECT plan_digest, max(revision) FROM automatic_ocr_plans "
         "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest != {p:String} "
-        "AND state IN ('published', 'applied')",
+        "GROUP BY plan_digest HAVING argMax(state, revision) IN ('published', 'applied')) LIMIT 1 BY plan_digest",
         parameters={"cd": plan["dataset"], "h": plan["file_hash"], "p": plan["plan_digest"]}).result_rows
     for raw, presence in rows:
         previous = json.loads(raw)
@@ -1289,6 +1303,9 @@ def automatic_ocr_batch(params: StageBatchParams) -> BatchResult:
 
     A file whose applied publication matches the current inputs is reused (`reuse_publication`).
     """
+    from tasks.P3_parse_files.pdf_parts import batch_live
+    live = batch_live(params)
     return run_batch("automatic_ocr_batch", params.files, key=lambda file: file.item_hash,
-                     size=lambda file: file.file_size_bytes, step=lambda file: execute_file(params, file, reuse=True),
+                     size=lambda file: file.file_size_bytes,
+                     step=lambda file: execute_file(params, file, reuse=True, live=live),
                      task_name="automatic_ocr")

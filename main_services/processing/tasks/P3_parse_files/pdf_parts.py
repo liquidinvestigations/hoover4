@@ -38,9 +38,23 @@ def source_ranges(page_count: int, size_bytes: int) -> list[tuple[int, int]]:
 
 
 def live_hashes(client, dataset: str, hashes: list[str]) -> set[str]:
-    """Return the hashes that a current source path reaches."""
+    """Return the hashes that a current source path reaches.
+
+    The sort key of `vfs_files` has no hash, so the skip index `hash_bloom` selects the
+    granules. For one hash, a read without FINAL first finds the paths that held the hash,
+    and FINAL then resolves only those paths. A set of hashes hits most granules, so it is
+    read with FINAL in one pass.
+    """
     if not hashes:
         return set()
+    if len(hashes) == 1:
+        return {row[0] for row in client.query(
+            "SELECT DISTINCT hash FROM vfs_files FINAL WHERE collection_dataset = {cd:String} "
+            "AND (container_hash, path) IN (SELECT container_hash, path FROM vfs_files "
+            "WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)}) "
+            "AND is_deleted = 0 AND hash IN {h:Array(String)}",
+            parameters={"cd": dataset, "h": list(hashes)},
+        ).result_rows}
     result = set()
     for start in range(0, len(hashes), 500):
         result.update(row[0] for row in client.query(
@@ -49,6 +63,41 @@ def live_hashes(client, dataset: str, hashes: list[str]) -> set[str]:
             parameters={"cd": dataset, "h": hashes[start:start + 500]},
         ).result_rows)
     return result
+
+
+class BatchLive:
+    """The live hashes of the files of one stage activity, read in one query at the first step.
+
+    A step skips a removed source with this set. The set can be old when a later file
+    starts, so a step reads the current state of its file again (`still_live`) before it
+    publishes output after long work. A hash outside the batch gets a read of its own.
+    """
+
+    def __init__(self, dataset: str, hashes):
+        self.dataset = dataset
+        self.hashes = set(hashes)
+        self.found: set[str] | None = None
+
+    def has(self, client, file_hash: str) -> bool:
+        if file_hash not in self.hashes:
+            return still_live(client, self.dataset, file_hash)
+        if self.found is None:
+            self.found = live_hashes(client, self.dataset, sorted(self.hashes))
+        return file_hash in self.found
+
+
+def batch_live(params: StageBatchParams) -> BatchLive:
+    return BatchLive(params.collection_dataset, [file.item_hash for file in params.files])
+
+
+def still_live(client, dataset: str, file_hash: str) -> bool:
+    """Read the current state of one file, for the check before its output is published."""
+    return file_hash in live_hashes(client, dataset, [file_hash])
+
+
+def is_live(client, dataset: str, file_hash: str, live: BatchLive | None = None) -> bool:
+    """Answer from the batch read `live`, or read the one file when there is no batch read."""
+    return live.has(client, file_hash) if live is not None else still_live(client, dataset, file_hash)
 
 
 
@@ -221,14 +270,15 @@ def native_text_pages(path: str, count: int, folder: str, file_hash: str = "") -
         type=PDF_PAGE_MISMATCH, non_retryable=True)
 
 
-def prepare_pdf(params: StageBatchParams, file: BatchFile, *, compact: bool = False, automatic: bool = False) -> dict | SkippedOutcome:
+def prepare_pdf(params: StageBatchParams, file: BatchFile, *, compact: bool = False, automatic: bool = False,
+                live: BatchLive | None = None) -> dict | SkippedOutcome:
     from database.clickhouse import get_collection_client
     from database.s3 import collection_bucket, get_s3_client
     from tasks.P3_parse_files.parse_pdf import NOT_A_PDF, _qpdf_show_npages, _insert_pdf_text_pages
     from tasks.P3_parse_files.insert_batch import current_batch
     cd, h, kind = params.collection_dataset, file.item_hash, file.source_kind
     with get_collection_client(params.collectionname) as client:
-        if h not in live_hashes(client, cd, [h]):
+        if not is_live(client, cd, h, live):
             return SkippedOutcome("pdf_source_removed")
         stored = source_parts(client, cd, h, kind)
         need_rows = client.query(
@@ -266,6 +316,9 @@ def prepare_pdf(params: StageBatchParams, file: BatchFile, *, compact: bool = Fa
             with tempfile.TemporaryDirectory(prefix="hoover4-pdf-parts-") as folder:
                 pages, readable = native_text_pages(path, count, folder, h)
                 needs = page_needs(readable, count, pages)
+                # A rescan can remove the file during the download and the text reads.
+                if not still_live(client, cd, h):
+                    return SkippedOutcome("pdf_source_removed")
                 ranges = source_ranges(count, size)
                 parts = []
                 for index, (first, last) in enumerate(ranges, 1):
@@ -334,8 +387,9 @@ def preparation_value(client, params: StageBatchParams, file: BatchFile,
 @with_heartbeat
 def pdf_prepare_batch(params: StageBatchParams) -> BatchResult:
     """Prepare the sources and native parent text for one group."""
+    live = batch_live(params)
     return run_batch("pdf_prepare_batch", params.files, key=lambda f: f.item_hash,
-                     size=lambda f: f.file_size_bytes, step=lambda f: prepare_pdf(params, f),
+                     size=lambda f: f.file_size_bytes, step=lambda f: prepare_pdf(params, f, live=live),
                      task_name="pdf_prepare")
 
 
@@ -352,7 +406,8 @@ def store_part(client, params: StageBatchParams, file: BatchFile, languages: str
               waived_pages=sorted(int(page) for page in waived or [])))
 
 
-def build_part(params: StageBatchParams, file: BatchFile) -> str | SkippedOutcome:
+def build_part(params: StageBatchParams, file: BatchFile, live: BatchLive | None = None) -> str | SkippedOutcome:
+    """Store the searchable part of one source range. `complete_pdf` publishes the variant."""
     from database.clickhouse import get_collection_client
     from tasks.ocr_pdf_client import build_ocr_pdf, service_configured, engines_for_provider
     from tasks.P3_parse_files.parse_ocr_pdf import _passes_for, MAX_INLINE_PDF_BYTES
@@ -362,7 +417,7 @@ def build_part(params: StageBatchParams, file: BatchFile) -> str | SkippedOutcom
     if passes is None:
         passes = _passes_for(params.engine, params.collection_dataset)
     with get_collection_client(params.collectionname) as client:
-        if file.item_hash not in live_hashes(client, params.collection_dataset, [file.item_hash]):
+        if not is_live(client, params.collection_dataset, file.item_hash, live):
             return SkippedOutcome("pdf_source_removed")
         for languages in passes:
             result = variant_result(client, params.collection_dataset, file.item_hash, params.engine, languages)
@@ -406,9 +461,10 @@ def build_part(params: StageBatchParams, file: BatchFile) -> str | SkippedOutcom
 @with_heartbeat
 def run_ocr_pdf_parts_batch(params: StageBatchParams) -> BatchResult:
     """Build each missing searchable part in sequential batch order."""
+    live = batch_live(params)
     result = run_batch("run_ocr_pdf_parts_batch", params.files,
                        key=lambda f: f"{f.item_hash}:{f.first_page}-{f.last_page}",
-                       size=lambda f: f.file_size_bytes, step=lambda f: build_part(params, f),
+                       size=lambda f: f.file_size_bytes, step=lambda f: build_part(params, f, live),
                        task_name="run_ocr_pdf_and_store")
     for item, file in zip(result.results, params.files):
         item.item_hash = file.item_hash
@@ -526,20 +582,26 @@ def recover_legacy_variant(client, params, languages: str) -> bool:
     return True
 
 
-def complete_pdf(params: StageBatchParams, file: BatchFile) -> str | SkippedOutcome:
+def complete_pdf(params: StageBatchParams, file: BatchFile, live: BatchLive | None = None) -> str | SkippedOutcome:
+    """Publish each incomplete variant. A batch read `live` is checked again before the first write."""
     from database.clickhouse import get_collection_client
     from tasks.P3_parse_files.parse_ocr_pdf import _passes_for
     from tasks.ocr_pdf_client import service_configured, engines_for_provider
     if not service_configured() or params.engine not in engines_for_provider():
         return SkippedOutcome("pdf_builder_disabled")
     with get_collection_client(params.collectionname) as client:
-        if file.item_hash not in live_hashes(client, params.collection_dataset, [file.item_hash]):
+        if not is_live(client, params.collection_dataset, file.item_hash, live):
             return SkippedOutcome("pdf_source_removed")
+        current = live is None
         passes = getattr(params, "languages", None)
         for languages in (passes if passes is not None else _passes_for(params.engine, params.collection_dataset)):
             result = variant_result(client, params.collection_dataset, file.item_hash, params.engine, languages)
             if result and result["text_complete"]:
                 continue
+            if not current:
+                if not still_live(client, params.collection_dataset, file.item_hash):
+                    return SkippedOutcome("pdf_source_removed")
+                current = True
             if result and result["form"] == "raster":
                 backfill_saved_pdf(client, params, file, languages, result)
             else:
@@ -551,8 +613,9 @@ def complete_pdf(params: StageBatchParams, file: BatchFile) -> str | SkippedOutc
 @with_heartbeat
 def pdf_ocr_finalize_batch(params: StageBatchParams) -> BatchResult:
     """Complete each variant after every part and its OCR text reach storage."""
+    live = batch_live(params)
     return run_batch("pdf_ocr_finalize_batch", params.files, key=lambda f: f.item_hash,
-                     size=lambda f: f.file_size_bytes, step=lambda f: complete_pdf(params, f),
+                     size=lambda f: f.file_size_bytes, step=lambda f: complete_pdf(params, f, live),
                      task_name="run_ocr_pdf_and_store")
 
 
@@ -581,10 +644,11 @@ def bounded_result(value):
 @with_heartbeat
 def pdf_prepare_compact_batch(params: StageBatchParams) -> BatchResult:
     """Return source identities after source manifests and native text reach storage."""
+    live = batch_live(params)
     return bounded_result(run_batch(
         "pdf_prepare_compact_batch", params.files, key=lambda file: file.item_hash,
         size=lambda file: file.file_size_bytes,
-        step=lambda file: prepare_pdf(params, file, compact=True), task_name="pdf_prepare"))
+        step=lambda file: prepare_pdf(params, file, compact=True, live=live), task_name="pdf_prepare"))
 
 
 def cursor_source(client, params):
@@ -642,10 +706,11 @@ def run_ocr_pdf_part_cursor(params: PdfPartCursorParams) -> PdfPartProgress:
                                   if part["first_page"] <= page <= part["last_page"]])
              for part in chosen]
     stage = cursor_stage(params, files)
+    live = BatchLive(params.collection_dataset, [source.item_hash])
     result = run_batch("run_ocr_pdf_parts_batch", files,
                        key=lambda file: f"{file.item_hash}:{file.first_page}-{file.last_page}",
                        size=lambda file: file.file_size_bytes,
-                       step=lambda file: build_part(stage, file), task_name="run_ocr_pdf_and_store")
+                       step=lambda file: build_part(stage, file, live), task_name="run_ocr_pdf_and_store")
     failed = next((row for row in result.results if row.status == "failed"), None)
     if failed:
         failed = dataclasses.replace(failed, item_hash=source.item_hash)
@@ -674,6 +739,8 @@ def pdf_ocr_finalize_cursor(params: PdfPartCursorParams) -> FileResult:
 @with_heartbeat
 def pdf_prepare_automatic_batch(params: StageBatchParams) -> BatchResult:
     """Prepare automatic sources without resolving retired manual OCR settings."""
+    live = batch_live(params)
     return run_batch("pdf_prepare_automatic_batch", params.files, key=lambda file: file.item_hash,
                      size=lambda file: file.file_size_bytes,
-                     step=lambda file: prepare_pdf(params, file, compact=True, automatic=True), task_name="pdf_process")
+                     step=lambda file: prepare_pdf(params, file, compact=True, automatic=True, live=live),
+                     task_name="pdf_process")

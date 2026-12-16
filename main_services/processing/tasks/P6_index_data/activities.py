@@ -889,6 +889,45 @@ def empty_document_metadata() -> dict:
     return row
 
 
+#: The container nodes whose file is one of a set of container hashes. The inner read has no
+#: FINAL, so it reads `kind` and `file_hash` and no sort key. FINAL then resolves only the
+#: node keys that it found, and the outer conditions apply to the newest row of each key.
+CONTAINER_NODES_SQL = """
+    SELECT container_hash, path, kind, file_hash
+    FROM vfs_nodes FINAL
+    WHERE collection_dataset = {collection_dataset:String}
+    AND node_key IN (
+        SELECT node_key FROM vfs_nodes
+        WHERE collection_dataset = {collection_dataset:String}
+        AND kind = 'container' AND file_hash IN {hashes:Array(String)}
+    )
+    AND kind = 'container' AND file_hash IN {hashes:Array(String)}
+"""
+
+
+def read_container_parents(client, collection_dataset: str, container_hashes) -> dict[str, list[tuple[str, str]]]:
+    """The `container_parents` map of the containers above `container_hashes`.
+
+    One read for each container level: the nodes of the containers of one level give the
+    containers of the next level. A container that sits at several paths gives every path.
+    The read stops at `MAX_ANCESTOR_DEPTH` levels, where `ancestor_node_keys` stops, and a
+    container that holds itself is read once.
+    """
+    from .vfs_nodes import MAX_ANCESTOR_DEPTH, container_parents_from_nodes
+    parents: dict[str, list[tuple[str, str]]] = {}
+    frontier = sorted({value for value in container_hashes if value})
+    for _level in range(MAX_ANCESTOR_DEPTH):
+        if not frontier:
+            break
+        found = container_parents_from_nodes(client.query_arrow(
+            CONTAINER_NODES_SQL, {"collection_dataset": collection_dataset, "hashes": frontier}).to_pylist())
+        for value in frontier:
+            parents[value] = found.get(value, [])
+        frontier = sorted({parent for values in found.values() for parent, _path in values
+                           if parent and parent not in parents})
+    return {value: paths for value, paths in parents.items() if paths}
+
+
 def document_metadata(params: IndexShardParams) -> dict[str, dict]:
     """The chunk's per-document metadata, keyed by ``file_hash``.
 
@@ -909,7 +948,6 @@ def document_metadata(params: IndexShardParams) -> dict[str, dict]:
         STRUCT_FLAG_EMAIL_HAS_ATTACHMENTS,
         STRUCT_FLAG_TRUNCATED_ANCESTRY,
         ancestor_node_keys,
-        container_parents_from_nodes,
     )
 
     collection_dataset: str = params.collection_dataset
@@ -1041,25 +1079,17 @@ def document_metadata(params: IndexShardParams) -> dict[str, dict]:
             }).to_pylist()
         }
 
-        # The dataset's container nodes, for the multi-parent closure. The closure needs
-        # the containers this chunk's documents are NOT in, so it cannot be narrowed to
-        # the chunk. container_parents_from_nodes reads only nodes of kind 'container',
-        # so the query leaves out the 'dir' and 'file' rows, which are almost all of the
-        # table.
-        node_rows = client.query_arrow("""
-            SELECT container_hash, path, kind, file_hash
-            FROM vfs_nodes FINAL
-            WHERE collection_dataset = {collection_dataset:String}
-            AND kind = 'container'
-        """, {"collection_dataset": collection_dataset}).to_pylist()
+        # The container nodes above this chunk's documents, for the multi-parent closure.
+        # The activity reads them and does not keep them, so the next activity reads the
+        # topology again after a rebuild of `vfs_nodes`.
+        container_parents = read_container_parents(
+            client, collection_dataset, [row['container_hash'] for row in vfs_rows])
 
     with get_collection_client(params.collectionname) as client:
         presence_by_hash = document_ocr_presence(client, collection_dataset, item_hashes)
         languages_by_hash = document_languages(client, collection_dataset, item_hashes)
         ocr_scripts_by_hash, ocr_languages_by_hash = document_ocr_attributes(
             client, collection_dataset, item_hashes)
-
-    container_parents = container_parents_from_nodes(node_rows)
 
     vfs_by_hash: dict[str, list[dict]] = {}
     for row in vfs_rows:

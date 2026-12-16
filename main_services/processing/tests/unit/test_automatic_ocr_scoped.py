@@ -190,7 +190,7 @@ def test_execute_file_result_shape_and_prepared_receipt(monkeypatch, contract, o
     from tasks import ocr_phases
     from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams
     inserted, seen = [], []
-    monkeypatch.setattr(automatic_ocr, "_execute_file", lambda params, file, total, sel=None, reuse=False: (
+    monkeypatch.setattr(automatic_ocr, "_execute_file", lambda params, file, total, sel=None, reuse=False, live=None: (
         seen.append(sel), automatic_ocr.completion(dict(plan_digest="digest", claim_version=3), outcome))[1])
     monkeypatch.setattr(clickhouse, "get_collection_client", lambda _name: _Client())
     monkeypatch.setattr(clickhouse, "insert_durable", lambda client, table, rows, **_kwargs: inserted.append((table, rows)))

@@ -51,7 +51,7 @@ def parameters(db):
 def test_large_source_loads_parts_inside_each_bounded_activity(source_store, monkeypatch):
     db, _setting = source_store
     calls = []
-    monkeypatch.setattr(parts, "build_part", lambda params, file: calls.append(
+    monkeypatch.setattr(parts, "build_part", lambda params, file, live=None: calls.append(
         (file.part_index, file.first_page, file.ocr_pages, params.languages)) or "complete")
     params = parameters(db)
     windows = []
@@ -74,7 +74,7 @@ def test_retry_after_repeated_cancellation_reuses_durable_parts(source_store, mo
     requests = []
     interruptions = {4, 10}
 
-    def build(params, file):
+    def build(params, file, live=None):
         if file.part_index in saved:
             return "saved"
         if file.part_index in interruptions:
@@ -121,7 +121,7 @@ def test_source_and_settings_changes_stop_before_part_work(source_store, monkeyp
 def test_part_failure_returns_one_bounded_document_error(source_store, monkeypatch):
     db, _setting = source_store
 
-    def build(_params, _file):
+    def build(_params, _file, _live=None):
         raise ApplicationError("界" * 10000, type="Broken", non_retryable=True)
 
     monkeypatch.setattr(parts, "build_part", build)

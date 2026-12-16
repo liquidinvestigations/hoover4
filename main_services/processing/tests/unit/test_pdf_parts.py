@@ -131,6 +131,31 @@ def test_missing_parts_cannot_complete_a_variant(store,params,monkeypatch):
         parts.finalize_variant(store,params,BatchFile("doc","/unused"),"eng")
 
 
+def test_batch_read_is_used_once_and_publication_reads_the_file_again(store,params,monkeypatch):
+    from tasks import ocr_pdf_client
+    from tasks.P3_parse_files import parse_ocr_pdf
+    real=parts.live_hashes;calls=[]
+    monkeypatch.setattr(parts,"live_hashes",lambda client,cd,hashes:calls.append(list(hashes)) or real(client,cd,hashes))
+    monkeypatch.setattr(ocr_pdf_client,"service_configured",lambda:True)
+    monkeypatch.setattr(ocr_pdf_client,"engines_for_provider",lambda:["tesseract"])
+    monkeypatch.setattr(parse_ocr_pdf,"_passes_for",lambda *args:["eng"])
+    published=[];monkeypatch.setattr(parts,"finalize_variant",lambda c,p,file,*a:published.append(file.item_hash))
+    live=parts.BatchLive(CD,["doc","other"])
+    assert parts.complete_pdf(params,BatchFile("doc","/unused"),live)=="pdf_variant_complete"
+    assert calls==[["doc","other"],["doc"]] and published==["doc"]
+    # A rescan removes the file after the batch read: the batch set still holds it, the
+    # check before publication does not.
+    store.removed.add("doc");published.clear()
+    assert parts.complete_pdf(params,BatchFile("doc","/unused"),live).value=="pdf_source_removed"
+    assert calls[2:]==[["doc"]] and published==[]
+    # A complete variant publishes nothing, so it reads no file again.
+    store.removed.discard("doc");calls.clear()
+    store.results.append(dict(pdf_hash="doc",engine="tesseract",languages="eng",blob_key="",blob_hash="",page_count=2,
+                              size_bytes=1,run_time_ms=0,source_kind="original",form="overlay",part_count=1,text_complete=1))
+    assert parts.complete_pdf(params,BatchFile("doc","/unused"),parts.BatchLive(CD,["doc"]))=="pdf_variant_complete"
+    assert calls==[["doc"]]
+
+
 def test_multipart_completion_has_no_stored_join_and_accepts_borrowed_ranges(store,params,monkeypatch):
     store.source_part(1,2,1);store.source_part(3,4,2)
     store.ocr_part(texts=["one","two"]);store.ocr_part(3,4,2,borrowed=1)

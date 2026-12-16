@@ -440,6 +440,7 @@ A plan of policy 3 also stores `document_decision`, the vote that gives every pa
 Its JSON contract pins source, detector, policy, capability, and page identities.
 `automatic_ocr_output` stores resumable request results under the plan digest.
 Plan states distinguish candidate, planned, failed, incomplete, unsupported, published, applied, and superseded output.
+A read of one file takes the newest row of each key by `revision` or `receipt_version` without `FINAL`, and filters the state after that.
 Only verified published text determines OCR presence.
 A later failed replacement preserves prior published presence.
 Operation-scoped prepared receipts pin ingestion settlement to its exact plan digest.

@@ -800,16 +800,17 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
                 files.append(dict(item_hash=h, file_size_bytes=int(row[0]), s3_url=row[1], routes=["image"] if image else [], source_kind="preview" if preview else "original"))
     from tasks import ocr_phases
     completed = {}
+    from tasks.P3_parse_files.pdf_parts import BatchLive
+    live = BatchLive(params.collection_dataset, [item["item_hash"] for item in files])
     if params.selection and files:
         # A deleted file of a scoped run ends as `dropped`, without a result entry.
         from database.clickhouse import get_collection_client
-        from tasks.P3_parse_files.pdf_parts import live_hashes
         with get_collection_client(params.collectionname) as client:
-            live = live_hashes(client, params.collection_dataset, [item["item_hash"] for item in files])
+            kept = [item for item in files if live.has(client, item["item_hash"])]
             for item in files:
-                if item["item_hash"] not in live:
+                if item not in kept:
                     mark_selection(client, params, item["item_hash"], item["kind"], "dropped")
-        files = [item for item in files if item["item_hash"] in live]
+        files = kept
         if not files:
             return completed
     with tempfile.TemporaryDirectory(prefix="hoover4-automatic-ocr-") as folder:
@@ -840,8 +841,8 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
             try:
                 if not file.routes:
                     with ocr_phases.phase(params.op_id, file.item_hash, "prepare"):
-                        prepare_pdf(scope, file, compact=True, automatic=True)
-                result = execute_file(scope, file, selection, params.contract)
+                        prepare_pdf(scope, file, compact=True, automatic=True, live=live)
+                result = execute_file(scope, file, selection, params.contract, live=live)
             except Exception as exc:  # noqa: BLE001 -- only a terminal cause is returned
                 found = terminal_cause(exc) if terminal else None
                 if found is None:
@@ -880,7 +881,7 @@ def verify_automatic_ocr_files(params: AutomaticOcrScope) -> None:
                           scope=ocr_phases.group_scope(len(hashes)), files=len(hashes)), \
             get_collection_client(params.collectionname) as client:
         for h in hashes:
-            rows = client.query("SELECT plan_json, state, has_ocr_output FROM automatic_ocr_plans FINAL "
+            rows = client.query("SELECT plan_json, state, has_ocr_output FROM automatic_ocr_plans "
                 "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest = {p:String} "
                 "ORDER BY revision DESC LIMIT 1",
                 parameters={"cd": params.collection_dataset, "h": h, "p": params.plans.get(h, "")}).result_rows
