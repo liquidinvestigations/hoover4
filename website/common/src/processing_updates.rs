@@ -70,6 +70,10 @@ pub struct UpdateStepView {
     /// collection step and for a check that the pipeline wrote before the tracks.
     #[serde(default)]
     pub track: String,
+    /// The services that the step waits for before it can count files, for example
+    /// `easyocr` before its first answer. Empty when the step does not wait.
+    #[serde(default)]
+    pub waits_for: Vec<String>,
 }
 
 /// The execution profile of an update operation that runs one track. It mirrors

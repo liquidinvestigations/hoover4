@@ -74,6 +74,7 @@ processing-updates-panel-runs = Ejecuciones: { $step_runs }
 processing-updates-panel-a-run-again-would-select = Una nueva ejecución seleccionaría aproximadamente esta cantidad de { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } en una nueva ejecución
 processing-updates-panel-never = Nunca
+processing-updates-panel-waits-for-service = Espera la primera respuesta de { $services }
 processing-updates-panel-update-collection = Actualizar la colección
 processing-updates-panel-update-processing = Actualizar el procesamiento
 processing-updates-panel-check-again = Comprobar de nuevo

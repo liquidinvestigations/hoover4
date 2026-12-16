@@ -74,6 +74,7 @@ processing-updates-panel-runs = Körningar: { $step_runs }
 processing-updates-panel-a-run-again-would-select = En ny körning skulle välja ungefär så här många { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } vid en ny körning
 processing-updates-panel-never = Aldrig
+processing-updates-panel-waits-for-service = Väntar på det första svaret från { $services }
 processing-updates-panel-update-collection = Uppdatera samlingen
 processing-updates-panel-update-processing = Uppdatera bearbetningen
 processing-updates-panel-check-again = Kontrollera igen

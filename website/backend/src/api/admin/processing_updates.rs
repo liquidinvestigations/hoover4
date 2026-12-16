@@ -203,6 +203,11 @@ pub async fn read_view(scope_kind: &str, scope_id: &str, collectionname: &str) -
                 last_op_id: attempt.map(|a| a.op_id.clone()).unwrap_or_default(),
                 last_error: attempt.map(|a| a.error.clone()).unwrap_or_default(),
                 track: text("track"),
+                waits_for: detail
+                    .get("waits_for")
+                    .and_then(|v| v.as_array())
+                    .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default(),
             },
         ));
     }

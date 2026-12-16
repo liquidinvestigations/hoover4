@@ -20,6 +20,9 @@ The plan of `ocr_plan` version 2 has these additions.
   so the same output decisions give the same plan identity after other history changes.
 * `output_contract` records the stage versions of the stored output without the
   installed models. A later stage change makes the output of this plan stale.
+* `diagnostics` gets `previous_plan_digest`, `previous_state` and `selection_reason` from
+  the newest earlier plan row of the file (`selection_diagnostics`). The plan digest
+  excludes `diagnostics`.
 
 Execution reads the evidence with these changes to the assessment.
 
@@ -92,8 +95,11 @@ def _stale_reason(candidate, plans: dict, revision: str, current_contract: str, 
 
 
 def read_evidence(client, collectionname: str, cd: str, h: str, kind: str, revision: str,
-                  eligible: list[int], ranges: list[tuple[int, int]], folder: str, op_id: str = "") -> tuple:
+                  eligible: list[int], ranges: list[tuple[int, int]], folder: str, op_id: str = "",
+                  plan_rows: list | None = None) -> tuple:
     """Return `(evidence, described, payloads)` for execution. See the module docstring.
+
+    When `plan_rows` is a list, the stored plan rows of the file are added to it.
 
     The `history` phase line times the load of the stored earlier output, with its bytes and
     payload count. The `evidence` phase line times the raster reads and the artifact checks.
@@ -111,6 +117,8 @@ def read_evidence(client, collectionname: str, cd: str, h: str, kind: str, revis
         evidence, described = batch.evidence(h, kind, raster_reader_for(objects, folder, RASTER_READS), payloads,
                                              read_retired=False)
         plans = {plan["plan_digest"]: plan for plan in batch.plans.get(h, [])}
+        if plan_rows is not None:
+            plan_rows.extend(batch.plans.get(h, []))
         contract, legacy = output_contract(), _legacy_stale()
         preview = _preview_pages(client, cd, h) if kind == "preview" else 0
         candidates = []
@@ -136,14 +144,47 @@ def execution_contract(plan: dict) -> recovery.Contract:
 def reconcile_plan(client, params, file, kind: str, plan: dict, ranges: list[tuple[int, int]]) -> dict:
     """Classify the stored evidence of the file and record the decision in the unclaimed plan."""
     eligible = [page["page_id"] for page in plan["pages"]]
+    rows = []
     with tempfile.TemporaryDirectory(prefix="hoover4-ocr-reconcile-") as folder:
         evidence, described, _ = read_evidence(client, params.collectionname, params.collection_dataset,
                                                file.item_hash, kind, plan["source_revision"], eligible, ranges, folder,
-                                               op_id=params.op_id)
+                                               op_id=params.op_id, plan_rows=rows)
+    plan.setdefault("diagnostics", {}).update(selection_diagnostics(rows, plan))
     from tasks import ocr_phases
     with ocr_phases.phase(params.op_id, file.item_hash, "classify"):
         decision = recovery.classify_file(evidence, execution_contract(plan))
         return apply_decision(plan, decision, evidence)
+
+
+def selection_diagnostics(rows: list[dict], plan: dict) -> dict:
+    """The newest earlier plan row of the file and the reason that the file is planned again.
+
+    `rows` are stored plan rows (`Batch.plans`). The newest row has the highest revision. The
+    reason compares it with the selector of the `ocr` step (`P_admin/automatic_ocr.hash_sql`):
+
+    * `no_plan`: the file has no plan row;
+    * `newest_plan_<state>`: the newest row is not `applied`;
+    * `policy_changed`, `capability_changed`, `source_changed`: the newest applied plan has
+      another policy, a capability digest that the plan does not accept, or another source;
+    * `no_accepted_plan`: the newest applied plan matches. Another path planned the file,
+      for example ingestion.
+    """
+    from tasks.automatic_ocr import accepted_capability_digests
+    if not rows:
+        return dict(previous_plan_digest="", previous_state="", selection_reason="no_plan")
+    newest = max(rows, key=lambda row: row["revision"])
+    found = dict(previous_plan_digest=newest["plan_digest"], previous_state=newest["state"])
+    if newest["state"] != "applied":
+        reason = "newest_plan_" + newest["state"]
+    elif newest["policy_version"] != plan["policy_version"]:
+        reason = "policy_changed"
+    elif newest["capability_digest"] not in accepted_capability_digests(plan["capabilities"]):
+        reason = "capability_changed"
+    elif newest["source_revision"] != plan["source_revision"]:
+        reason = "source_changed"
+    else:
+        reason = "no_accepted_plan"
+    return dict(found, selection_reason=reason)
 
 
 def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recovery.FileEvidence) -> dict:

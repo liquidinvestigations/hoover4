@@ -74,6 +74,7 @@ processing-updates-panel-runs = 실행 횟수: { $step_runs }
 processing-updates-panel-a-run-again-would-select = 다시 실행하면 대략 이 정도의 { $step_unit }이(가) 선택됩니다.
 processing-updates-panel-on-a-run-again = 다시 실행 시 { $unit } { $step_pending }개
 processing-updates-panel-never = 없음
+processing-updates-panel-waits-for-service = { $services }의 첫 응답을 기다리는 중
 processing-updates-panel-update-collection = 컬렉션 업데이트
 processing-updates-panel-update-processing = 처리 업데이트
 processing-updates-panel-check-again = 다시 확인

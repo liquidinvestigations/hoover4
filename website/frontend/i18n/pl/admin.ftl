@@ -74,6 +74,7 @@ processing-updates-panel-runs = Uruchomienia: { $step_runs }
 processing-updates-panel-a-run-again-would-select = Przy ponownym uruchomieniu zostałaby wybrana mniej więcej taka liczba (jednostka: { $step_unit }).
 processing-updates-panel-on-a-run-again = Przy ponownym uruchomieniu: { $step_pending } { $unit }
 processing-updates-panel-never = Nigdy
+processing-updates-panel-waits-for-service = Czeka na pierwszą odpowiedź usługi { $services }
 processing-updates-panel-update-collection = Zaktualizuj kolekcję
 processing-updates-panel-update-processing = Zaktualizuj przetwarzanie
 processing-updates-panel-check-again = Sprawdź ponownie

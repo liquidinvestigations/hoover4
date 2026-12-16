@@ -74,6 +74,7 @@ processing-updates-panel-runs = Запусков: { $step_runs }
 processing-updates-panel-a-run-again-would-select = Повторный запуск выберет примерно столько ({ $step_unit }).
 processing-updates-panel-on-a-run-again = При повторном запуске: { $step_pending } { $unit }
 processing-updates-panel-never = Никогда
+processing-updates-panel-waits-for-service = Ожидает первого ответа от { $services }
 processing-updates-panel-update-collection = Обновить коллекцию
 processing-updates-panel-update-processing = Обновить обработку
 processing-updates-panel-check-again = Проверить снова

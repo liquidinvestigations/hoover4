@@ -74,6 +74,7 @@ processing-updates-panel-runs = Kørsler: { $step_runs }
 processing-updates-panel-a-run-again-would-select = En ny kørsel ville vælge omtrent dette antal { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } ved en ny kørsel
 processing-updates-panel-never = Aldrig
+processing-updates-panel-waits-for-service = Venter på det første svar fra { $services }
 processing-updates-panel-update-collection = Opdatér samling
 processing-updates-panel-update-processing = Opdatér behandling
 processing-updates-panel-check-again = Kontrollér igen

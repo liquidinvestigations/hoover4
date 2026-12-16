@@ -74,6 +74,7 @@ processing-updates-panel-runs = مرات التشغيل: { $step_runs }
 processing-updates-panel-a-run-again-would-select = ستحدد إعادة التشغيل نحو هذا العدد من { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } عند إعادة التشغيل
 processing-updates-panel-never = أبدًا
+processing-updates-panel-waits-for-service = ينتظر أول رد من { $services }
 processing-updates-panel-update-collection = تحديث المجموعة
 processing-updates-panel-update-processing = تحديث المعالجة
 processing-updates-panel-check-again = إعادة الفحص

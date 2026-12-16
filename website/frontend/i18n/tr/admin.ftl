@@ -73,6 +73,7 @@ processing-updates-panel-runs = Çalışma sayısı: { $step_runs }
 processing-updates-panel-a-run-again-would-select = Yeniden çalıştırma yaklaşık bu kadar { $step_unit } seçerdi.
 processing-updates-panel-on-a-run-again = Yeniden çalıştırmada { $step_pending } { $unit }
 processing-updates-panel-never = Hiç
+processing-updates-panel-waits-for-service = { $services } hizmetinin ilk yanıtını bekliyor
 processing-updates-panel-update-collection = Koleksiyonu güncelle
 processing-updates-panel-update-processing = İşlemeyi güncelle
 processing-updates-panel-check-again = Yeniden denetle

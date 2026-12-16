@@ -74,6 +74,7 @@ processing-updates-panel-runs = Εκτελέσεις: { $step_runs }
 processing-updates-panel-a-run-again-would-select = Μια νέα εκτέλεση θα επέλεγε περίπου τόσα: { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } σε νέα εκτέλεση
 processing-updates-panel-never = Ποτέ
+processing-updates-panel-waits-for-service = Αναμένει την πρώτη απάντηση του { $services }
 processing-updates-panel-update-collection = Ενημέρωση συλλογής
 processing-updates-panel-update-processing = Ενημέρωση επεξεργασίας
 processing-updates-panel-check-again = Έλεγχος ξανά

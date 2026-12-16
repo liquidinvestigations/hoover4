@@ -201,6 +201,17 @@ class PurgeDataset:
 #: The patch id of the target-based OCR run. A RerunOcr that started before it replays the
 #: whole-plan path.
 RUN_OCR_TARGETS_PATCH = "run-ocr-targets"
+#: `run_automatic_ocr_files` waits for an OCR engine outage (`with_remote_outage_retry`).
+#: A run with the marker of this id schedules it with unlimited Temporal attempts. The wrapper
+#: then enforces the failure limit and the outage budget.
+AUTOMATIC_OCR_OUTAGE_PATCH = "automatic-ocr-outage-wait"
+
+
+def _automatic_ocr_run_options(options: dict) -> dict:
+    """The options of `run_automatic_ocr_files`. Earlier histories keep the ordinary policy."""
+    if workflow.patched(AUTOMATIC_OCR_OUTAGE_PATCH):
+        return dict(options, retry_policy=RetryPolicy(maximum_attempts=0))
+    return options
 #: The download folder of the target phase. ExecutePlans uses the plan folders beside it.
 OCR_RUN_TEMP_DIR = "/tmp/hoover4/ocr-run"
 #: Plans of the target phase that run at once, the window of ExecutePlans.
@@ -305,7 +316,8 @@ class RerunOcr:
         hashes = [file["item_hash"] for file in files]
         scope.hashes = hashes
         scope.plans = await workflow.execute_activity("run_automatic_ocr_files", scope,
-                                        task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
+                                        task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                                        **_automatic_ocr_run_options(options))
         plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, hashes[0])
         published = workflow.now()
         await OcrRunPlan()._text_steps(plan, hashes, suffix="-automatic", strict=True)
@@ -334,10 +346,11 @@ class RerunOcr:
                                         "failed_dataset_steps":params.failed_dataset_steps}}
         hashes = [file["item_hash"] for file in files]
         started = workflow.now()
+        run_options = _automatic_ocr_run_options(options)
         async def one(file_hash):
             pinned = dataclasses.replace(scope, hashes=[file_hash])
             pinned.plans = await workflow.execute_activity("run_automatic_ocr_files", pinned,
-                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
+                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **run_options)
             plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, file_hash)
             await OcrRunPlan()._text_steps(plan, [file_hash], suffix="-automatic", strict=True)
             await workflow.execute_activity("verify_automatic_ocr_files", pinned, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
@@ -389,11 +402,12 @@ class RerunOcr:
                                          "failed_dataset_steps": params.failed_dataset_steps}}
         hashes = [file["item_hash"] for file in files]
         started = workflow.now()
+        run_options = _automatic_ocr_run_options(options)
 
         async def ocr(file_hash):
             return await workflow.execute_activity(
                 "run_automatic_ocr_files", dataclasses.replace(scope, hashes=[file_hash]),
-                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
+                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **run_options)
 
         results = await run_with_window([lambda h=h: ocr(h) for h in hashes],
                                         params.ocr_window or AUTOMATIC_OCR_FILE_WINDOW)

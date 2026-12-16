@@ -10,6 +10,7 @@ from temporalio import activity
 from tasks.automatic_ocr import (POLICY_VERSION, accepted_capability_digests, capability_digest, capability_view,
                                  installed_models, waiting_engines)
 from tasks.heartbeat import with_heartbeat
+from tasks.remote_busy_retry import with_remote_outage_retry
 
 
 @dataclass
@@ -86,9 +87,15 @@ def list_automatic_ocr_files(params: AutomaticOcrScope) -> list[dict]:
 
 
 @activity.defn
+@with_remote_outage_retry
 @with_heartbeat
 def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict[str, str]:
-    """Download a bounded source page into one private activity directory."""
+    """Download a bounded source page into one private activity directory.
+
+    An engine that does not answer raises `RemoteOutage`, and the wrapper waits for it
+    within its outage budget. The workflow schedules the activity with unlimited Temporal
+    attempts behind `AUTOMATIC_OCR_OUTAGE_PATCH`.
+    """
     from tasks.P2_execute_plan.activities import write_blob_files
     from tasks.P3_parse_files.automatic_ocr import execute_file
     from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams

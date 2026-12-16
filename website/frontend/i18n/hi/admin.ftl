@@ -74,6 +74,7 @@ processing-updates-panel-runs = रन: { $step_runs }
 processing-updates-panel-a-run-again-would-select = दोबारा चलाने पर लगभग इतने { $step_unit } चुने जाएँगे।
 processing-updates-panel-on-a-run-again = दोबारा चलाने पर { $step_pending } { $unit }
 processing-updates-panel-never = कभी नहीं
+processing-updates-panel-waits-for-service = { $services } के पहले उत्तर की प्रतीक्षा में
 processing-updates-panel-update-collection = संग्रह अपडेट करें
 processing-updates-panel-update-processing = प्रोसेसिंग अपडेट करें
 processing-updates-panel-check-again = फिर जाँचें

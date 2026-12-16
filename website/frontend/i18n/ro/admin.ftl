@@ -74,6 +74,7 @@ processing-updates-panel-runs = Rulări: { $step_runs }
 processing-updates-panel-a-run-again-would-select = O nouă rulare ar selecta aproximativ atâtea { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } la o nouă rulare
 processing-updates-panel-never = Niciodată
+processing-updates-panel-waits-for-service = Așteaptă primul răspuns de la { $services }
 processing-updates-panel-update-collection = Actualizează colecția
 processing-updates-panel-update-processing = Actualizează procesarea
 processing-updates-panel-check-again = Verifică din nou

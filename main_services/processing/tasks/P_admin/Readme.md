@@ -409,7 +409,8 @@ So the version change selects no applied file.
 Files without an applied plan stay selected, which includes historical OCR output and an incomplete reconciliation.
 The capability digest uses the model lists of the engines, so an engine outage does not change the target.
 While a configured engine has no stored observation and does not answer, the step selects nothing.
-Its check detail names the engine in `waits_for`.
+Its check detail names the engine in `waits_for`, the coordinator does not record the step as applied, and the update panel shows the wait.
+`run_automatic_ocr_files` waits for an engine outage with `with_remote_outage_retry`, so an outage does not fail the step.
 A change of another stage version in the capability digest selects every applied file again.
 Execution then reconciles each file and requests OCR only for pages without a current compatible result.
 The raised `ocr_plan` version also retries files with an `ocr_plan` error once through the failed files step.

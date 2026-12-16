@@ -237,7 +237,13 @@ pub fn ProcessingUpdatesPanel(
                                             }
                                         }
                                         td { style: "{TD} color: {state_colour};",
-                                            "{state_label}"
+                                            if step.waits_for.is_empty() {
+                                                "{state_label}"
+                                            } else {
+                                                span { style: "color: var(--x-link);",
+                                                    {tr!("processing-updates-panel-waits-for-service", services: step.waits_for.join(", "))}
+                                                }
+                                            }
                                             if !step.last_error.is_empty() && matches!(step.state, UpdateStepState::Failed) {
                                                 div { style: "{HELP_TEXT} white-space: pre-wrap;", "{step.last_error}" }
                                             }

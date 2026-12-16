@@ -74,6 +74,7 @@ processing-updates-panel-runs = ריצות: { $step_runs }
 processing-updates-panel-a-run-again-would-select = ריצה חוזרת תבחר בערך כמות כזו של { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } בריצה חוזרת
 processing-updates-panel-never = אף פעם
+processing-updates-panel-waits-for-service = ממתין לתשובה הראשונה של { $services }
 processing-updates-panel-update-collection = עדכון האוסף
 processing-updates-panel-update-processing = עדכון עיבוד
 processing-updates-panel-check-again = בדיקה חוזרת

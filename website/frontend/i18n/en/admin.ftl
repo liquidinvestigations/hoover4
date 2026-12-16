@@ -72,6 +72,7 @@ processing-updates-panel-runs = Runs: { $step_runs }
 processing-updates-panel-a-run-again-would-select = A run again would select about this many { $step_unit }.
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } on a run again
 processing-updates-panel-never = Never
+processing-updates-panel-waits-for-service = Waits for the first answer of { $services }
 processing-updates-panel-update-collection = Update collection
 processing-updates-panel-update-processing = Update processing
 processing-updates-panel-check-again = Check again

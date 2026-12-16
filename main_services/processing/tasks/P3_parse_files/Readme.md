@@ -131,10 +131,12 @@ The capability identity holds the model list of each engine only.
 The list comes from the engine's `/health` answer.
 While the engine does not answer, the list comes from the newest stored observation of the same service.
 So an engine outage does not change the plan digest or the `ocr` step target.
-Availability, observation times and errors go into the plan field `diagnostics`, outside the digest.
+The plan field `diagnostics` stays outside the digest. It holds the engine availability, `origin`, `first_owner_op`, `selected_at`, and the newest earlier plan row with `previous_plan_digest`, `previous_state` and `selection_reason`.
+The claim stores the `diagnostics` of the new selection, also when a candidate of the same digest is stored.
 A configured engine without a stored observation that does not answer is `unknown`.
-Then no new plan is made, and the file fails with a retryable error.
-No recognition request goes to an engine that does not answer. The file fails with a retryable error.
+Then no new plan is made.
+No recognition request goes to an engine that does not answer.
+In both cases execution raises `RemoteOutage`, and the update activity waits for the engine within the outage budget of `with_remote_outage_retry`.
 
 Each healthy answer is stored in `server_settings` under `ocr_capabilities:<engine>:<service digest>`.
 The service digest is a digest of the configured URL, so the key and the value hold no URL.

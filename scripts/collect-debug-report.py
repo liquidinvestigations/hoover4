@@ -186,6 +186,8 @@ class Report:
         self.collection_dbs = None
         # The probe results that the ClickHouse queries need, set before they run.
         self.ocr_constants = {}
+        # The checked inputs of the OCR vote queries (`ocr_vote_inputs`).
+        self.vote_inputs = None
 
     def path(self, name):
         p = self.root / name
@@ -1551,6 +1553,7 @@ def collect_clickhouse_processing(r, h, deployed_at):
     load_schema(r)
     collect_capability_observations(r)
     collect_vector_counts(r, (dbs or "").split())
+    ocr_vote_inputs(r)
     for db in (dbs or "").split():
         d = "clickhouse/collections/%s/" % db
         ch(r, d + "errors-by-task.tsv",
@@ -1687,7 +1690,22 @@ def _sql_array(values):
 
 
 def ocr_vote_inputs(r):
-    """The OCR constants that the vote queries need, or a reason why they are absent."""
+    """The OCR constants that the vote queries need, or a reason why they are absent.
+
+    The constants are checked once for the report. A constant with an unexpected character
+    makes the vote files unavailable with the reason, and the other files are still collected.
+    """
+    found = getattr(r, "vote_inputs", None)
+    if found is None:
+        try:
+            found = _ocr_vote_inputs(r)
+        except ValueError as exc:
+            found = (None, "the worker gave an OCR constant that the report cannot use (%s)" % exc)
+        r.vote_inputs = found
+    return found
+
+
+def _ocr_vote_inputs(r):
     c = r.ocr_constants or {}
     absent = [k for k in ("tesseract_languages", "language_scripts", "detector_version")
               if not c.get(k)]

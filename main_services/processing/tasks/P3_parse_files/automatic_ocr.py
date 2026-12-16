@@ -42,26 +42,43 @@ def save_output(client, plan, identity, value):
         column_names=["collection_dataset", "hash", "plan_digest", "output_id", "payload", "revision"])
 
 
+def plan_origin(params) -> str:
+    """The `origin` of a new plan in its `diagnostics`.
+
+    A scope that names its selection (`origin`) gives it. The current paths give none, so
+    the origin is `automatic`.
+    """
+    return getattr(params, "origin", "") or "automatic"
+
+
+def _utc_now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
 def require_observed(view):
-    """Raise a retryable error while a configured engine has no observation (`unknown`).
+    """Raise `RemoteOutage` while a configured engine has no observation (`unknown`).
 
     The capability identity of a new plan needs the model list of every configured engine.
+    `with_remote_outage_retry` on the activity waits for the engine.
     """
+    from tasks.remote import RemoteOutage
     waiting = waiting_engines(view)
     if waiting:
-        raise RuntimeError(f"Automatic OCR waits for the first capability observation of {', '.join(waiting)}")
+        raise RemoteOutage(f"Automatic OCR waits for the first capability observation of {', '.join(waiting)}")
 
 
 def require_engines(jobs, outputs, kind, view):
-    """Raise a retryable error before any request to an engine that does not answer.
+    """Raise `RemoteOutage` before any request to an engine that does not answer.
 
     A job with stored output, and a PDF job without pages, sends no request.
     """
+    from tasks.remote import RemoteOutage
     for identity, engine, _languages, _part, pages in jobs:
         if identity in outputs or (kind != "image" and not pages):
             continue
         if view.get(engine, {}).get("state") in (UNAVAILABLE, UNKNOWN):
-            raise RuntimeError(f"Automatic OCR waits for the {engine} service")
+            raise RemoteOutage(f"Automatic OCR waits for the {engine} service")
 
 
 def detection_rows(client, cd, h, kind):
@@ -123,11 +140,17 @@ def pinned_plan(client, dataset, h, op_id):
 
 
 def claim_automatic_plan(client, command):
-    """Claim one executable candidate under the single-consumer metadata coordinator."""
+    """Claim one executable candidate under the single-consumer metadata coordinator.
+
+    A new claim stores the `diagnostics` of the manifest in the planned row. The candidate
+    row can hold an earlier selection, because a stored candidate of the same digest is not
+    written again.
+    """
     from database.clickhouse import insert_durable
     from temporalio.exceptions import ApplicationError
     values = json.loads(command.manifest)
     current = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op)
+    claimed = current is None
     if current is None:
         found = client.query("SELECT plan_json FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
             "AND hash = {h:String} AND plan_digest = {p:String}",
@@ -144,6 +167,8 @@ def claim_automatic_plan(client, command):
             "automatic_ocr", values["plan_digest"], command.owner_op, "planned", command.owner_op, epoch]],
             column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id", "receipt_version"])
     plan = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op)
+    if claimed and values.get("diagnostics") is not None:
+        plan["diagnostics"] = values["diagnostics"]
     if require_current_claim(client, plan) <= plan["claim_version"]:
         states = client.query("SELECT state FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
             "AND hash = {h:String} AND plan_digest = {p:String}",
@@ -210,7 +235,8 @@ def _execute_file(params, file, total):
             if [row["page_id"] for row in rows] != sorted(expected):
                 raise RuntimeError("Automatic OCR detection does not cover every eligible page")
             plan = make_plan(cd, h, revision, kind, rows, installed_models(view), PDF_SEGMENTATION_VERSION,
-                             diagnostics=dict(availability=availability(view)))
+                             diagnostics=dict(availability=availability(view), origin=plan_origin(params),
+                                              first_owner_op=params.op_id, selected_at=_utc_now()))
             from tasks.P3_parse_files.ocr_reconciliation import bounded_ranges, reconcile_plan
             # Earlier output is classified before any recognition request, so a capability
             # failure blocks only the pages without an accepted earlier result.
@@ -232,7 +258,8 @@ def _execute_file(params, file, total):
             if not stored[0][0]:
                 write_plan(client, plan, "candidate")
             send_command(GenerationCommand(params.collectionname, h, "claim_ocr_plan", owner_op=params.op_id,
-                manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"])).encode()))
+                manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"],
+                                         diagnostics=plan.get("diagnostics"))).encode()))
             plan = pinned_plan(client, cd, h, params.op_id)
             if plan is None:
                 raise RuntimeError("Automatic OCR executable plan claim is absent")

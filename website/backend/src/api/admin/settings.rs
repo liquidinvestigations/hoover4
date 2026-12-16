@@ -51,6 +51,13 @@ fn retired(key: &str) -> Option<&'static str> {
 /// `main.py activate-board-node-ids` sets it once the compatible services run. A lower value
 /// would give new nodes ids that the stored nodes can already have.
 const INTERNAL_SETTINGS: [&str; 1] = ["board_node_identity_version"];
+/// Key prefixes of settings that the worker writes. `ocr_capabilities:` rows are the OCR
+/// engine observations that fix the model lists of automatic OCR plans.
+const INTERNAL_SETTING_PREFIXES: [&str; 1] = ["ocr_capabilities:"];
+
+fn internal(key: &str) -> bool {
+    INTERNAL_SETTINGS.contains(&key) || INTERNAL_SETTING_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+}
 
 /// Deployment configuration the page shows but cannot change: the container path of each
 /// `[dataset_mount.<name>]` section of `hoover4.ini`, read from `HOOVER4_DATASET_MOUNTS`.
@@ -75,7 +82,7 @@ pub async fn admin_list_settings(user: &CurrentUser) -> anyhow::Result<Vec<Serve
     let rows = settings::list_settings().await?;
     let mut items: Vec<ServerSettingItem> = rows
         .into_iter()
-        .filter(|r| retired(&r.key).is_none() && !manual_ocr_setting(&r.key) && !INTERNAL_SETTINGS.contains(&r.key.as_str()))
+        .filter(|r| retired(&r.key).is_none() && !manual_ocr_setting(&r.key) && !internal(&r.key))
         .map(|r| ServerSettingItem {
             key: r.key,
             value: r.value,
@@ -109,7 +116,7 @@ pub async fn admin_set_setting(
                 anyhow::bail!("session_expiration_seconds must be > 0");
             }
         }
-        k if INTERNAL_SETTINGS.contains(&k) => {
+        k if internal(k) => {
             anyhow::bail!("{key} is set by the deployment, not on this page")
         }
         k if retired(k).is_some() => {
@@ -156,5 +163,16 @@ mod tests {
             assert!(error.is::<guard::RetiredOcrSetting>(), "{key}: {error}");
         }
         assert!(!manual_ocr_setting("chat_enabled"));
+    }
+
+    #[tokio::test]
+    async fn ocr_capability_observations_are_internal() {
+        assert!(internal("ocr_capabilities:easyocr:4e090809762a59a1"));
+        assert!(internal("board_node_identity_version"));
+        assert!(!internal("chat_enabled"));
+        let user = CurrentUser { username: "admin".into(), fullname: String::new(),
+            email: String::new(), is_admin: true, groups: vec![] };
+        let error = admin_set_setting(&user, "ocr_capabilities:tesseract:x".into(), "{}".into()).await.unwrap_err();
+        assert!(error.to_string().contains("set by the deployment"), "{error}");
     }
 }

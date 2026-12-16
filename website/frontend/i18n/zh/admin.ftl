@@ -74,6 +74,7 @@ processing-updates-panel-runs = 运行次数：{ $step_runs }
 processing-updates-panel-a-run-again-would-select = 再次运行时，大约会选中这么多{ $step_unit }。
 processing-updates-panel-on-a-run-again = 再次运行时 { $step_pending } { $unit }
 processing-updates-panel-never = 从未
+processing-updates-panel-waits-for-service = 等待 { $services } 的首次响应
 processing-updates-panel-update-collection = 更新文档集
 processing-updates-panel-update-processing = 更新处理
 processing-updates-panel-check-again = 重新检查

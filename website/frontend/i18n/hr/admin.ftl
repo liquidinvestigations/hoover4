@@ -74,6 +74,7 @@ processing-updates-panel-runs = Pokretanja: { $step_runs }
 processing-updates-panel-a-run-again-would-select = Ponovno pokretanje odabralo bi otprilike ovoliko ({ $step_unit }).
 processing-updates-panel-on-a-run-again = { $step_pending } { $unit } pri ponovnom pokretanju
 processing-updates-panel-never = Nikad
+processing-updates-panel-waits-for-service = Čeka prvi odgovor usluge { $services }
 processing-updates-panel-update-collection = Ažuriraj zbirku
 processing-updates-panel-update-processing = Ažuriraj obradu
 processing-updates-panel-check-again = Provjeri ponovno

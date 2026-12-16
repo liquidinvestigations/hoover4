@@ -146,6 +146,16 @@ def test_zero_automatic_work_records_the_fingerprint(monkeypatch):
     assert len(written) == 1
 
 
+def test_a_step_that_waits_for_a_service_is_not_recorded_as_applied(monkeypatch):
+    written = []
+    monkeypatch.setattr(state, "write_applied", lambda *args, **kwargs: written.append(args))
+    rows = {"ocr": {"desired_fingerprint": "W", "automatic_files": 0,
+                    "detail": '{"waits_for": ["easyocr"]}'}}
+    applied = {}
+    activities._record_zero_work(_ctx(), rows, applied)
+    assert written == [] and applied == {}
+
+
 # ---- the snapshot of a request --------------------------------------------------------------
 
 @pytest.fixture

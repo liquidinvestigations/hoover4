@@ -14,6 +14,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from tasks.automatic_ocr import ready_view
+
 from tasks import ocr_phases
 
 LINE = re.compile(r"^\[ocr-phase\] op=(\S+) activity=(\S+) attempt=(\d+) file=(\S+) engine=(\S+) "
@@ -76,6 +78,9 @@ def fake_file_run(monkeypatch, clock, store, cancel_engine):
     monkeypatch.setattr(pdf_parts, "live_hashes", lambda client, cd, hashes: set(hashes))
     monkeypatch.setattr(table_generations, "send_command", lambda command, **kwargs: 1)
     monkeypatch.setattr(automatic_ocr, "pinned_plan", lambda *args: dict(plan))
+    # Both engines answer, so the test reads no service.
+    monkeypatch.setattr(automatic_ocr, "capability_view",
+                        lambda: ready_view(dict(tesseract=["eng"], easyocr=["en"])))
     monkeypatch.setattr(automatic_ocr, "require_current_claim", lambda client, plan: 0)
     monkeypatch.setattr(automatic_ocr, "read_outputs", lambda client, plan: dict(store))
     monkeypatch.setattr(automatic_ocr, "save_output", lambda client, plan, identity, value: store.update({identity: value}))

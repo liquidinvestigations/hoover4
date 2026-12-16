@@ -100,6 +100,14 @@ def settings():
     return Settings()
 
 
+@pytest.fixture(autouse=True)
+def fresh_view():
+    """The tests fill the per-minute cache with fake views. Other tests must not read them."""
+    automatic_ocr._view.cache_clear()
+    yield
+    automatic_ocr._view.cache_clear()
+
+
 def test_answering_engines_keep_the_earlier_target(monkeypatch, settings):
     """An installation whose engines answer keeps its fingerprint, so no step version changes."""
     from tasks.P_admin.automatic_ocr import target
@@ -227,3 +235,53 @@ def test_a_stored_plan_keeps_its_digest():
     assert seal_plan(copy.deepcopy(stored))["plan_digest"] == plan["plan_digest"]
     assert capability_digest(stored["capabilities"]) == stored["capability_digest"]
     assert set(ENGINES) == {"tesseract", "easyocr"}
+
+
+def test_a_plan_with_every_diagnostics_field_keeps_its_digest(monkeypatch, settings):
+    view = Worker(monkeypatch, settings, {"tesseract": (TESSERACT, "t1"), "easyocr": (EASYOCR, "e1")}).view()
+    plain = make_plan("c_ds", "h", "s", "original", ROWS, installed_models(view), 1)
+    full = make_plan("c_ds", "h", "s", "original", ROWS, installed_models(view), 1, diagnostics=dict(
+        availability=availability(view), origin="automatic", first_owner_op="op", selected_at=T0.isoformat(),
+        selection_reason="capability_changed", previous_state="applied", previous_plan_digest="d"))
+    assert len(full["diagnostics"]) == 7
+    assert full["plan_digest"] == plain["plan_digest"] == seal_plan(copy.deepcopy(full))["plan_digest"]
+
+
+def _row(state, revision, policy=None, capability=None, source="s"):
+    return dict(plan_digest=f"{state}-{revision}", state=state, revision=revision, source_revision=source,
+                policy_version=automatic_ocr.POLICY_VERSION if policy is None else policy,
+                capability_digest=capability or "")
+
+
+def test_the_selection_reason_names_the_newest_earlier_plan():
+    from tasks.P3_parse_files.ocr_reconciliation import selection_diagnostics
+    plan = make_plan("c_ds", "h", "s", "original", ROWS, dict(tesseract=TESSERACT, easyocr=EASYOCR), 1)
+    current = plan["capability_digest"]
+    assert selection_diagnostics([], plan) == dict(previous_plan_digest="", previous_state="", selection_reason="no_plan")
+    found = selection_diagnostics([_row("applied", 1, capability=current), _row("superseded", 2, capability=current)], plan)
+    assert found == dict(previous_plan_digest="superseded-2", previous_state="superseded",
+                         selection_reason="newest_plan_superseded")
+    assert selection_diagnostics([_row("applied", 3, capability="other")], plan)["selection_reason"] == "capability_changed"
+    assert selection_diagnostics([_row("applied", 3, policy=1, capability=current)], plan)["selection_reason"] == "policy_changed"
+    assert selection_diagnostics([_row("applied", 3, capability=current, source="t")], plan)["selection_reason"] == "source_changed"
+    assert selection_diagnostics([_row("applied", 3, capability=current)], plan)["selection_reason"] == "no_accepted_plan"
+    # A candidate row has revision zero, so it is not the newest row.
+    assert selection_diagnostics([_row("candidate", 0), _row("applied", 3, capability=current)], plan)["previous_state"] == "applied"
+
+
+def test_an_engine_outage_is_a_remote_outage(monkeypatch, settings):
+    from tasks.remote import RemoteOutage
+    view = Worker(monkeypatch, settings, {"tesseract": (TESSERACT, "t1")}).view()
+    with pytest.raises(RemoteOutage):
+        require_observed(view)
+    plan = make_plan("c_ds", "h", "s", "original", ROWS, dict(tesseract=TESSERACT, easyocr=EASYOCR), 1)
+    view["easyocr"] = dict(state=UNAVAILABLE, models=EASYOCR)
+    with pytest.raises(RemoteOutage):
+        require_engines(expected_outputs(plan, [dict(part_index=1, first_page=1, last_page=2)]), {}, "original", view)
+
+
+def test_the_activity_waits_for_an_outage():
+    """`with_remote_outage_retry` wraps the activity, as the NER and embedding activities."""
+    from tasks.P_admin.automatic_ocr import run_automatic_ocr_files
+    assert run_automatic_ocr_files.__code__.co_filename.endswith("remote_busy_retry.py")
+    assert run_automatic_ocr_files.__wrapped__.__name__ == "run_automatic_ocr_files"

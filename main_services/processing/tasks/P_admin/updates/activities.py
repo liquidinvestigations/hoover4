@@ -158,11 +158,17 @@ def _calculate(ctx: selectors.ScopeContext, wanted: Dict[str, Desired],
 
 def _record_zero_work(ctx: selectors.ScopeContext, rows: Dict[str, dict],
                       applied: Dict[Tuple[str, str], dict]) -> None:
-    """Record a fingerprint as applied when its step has no automatic work."""
+    """Record a fingerprint as applied when its step has no automatic work.
+
+    A step whose target waits for a service (`waits_for`) has no count yet, so it is not
+    recorded as applied.
+    """
     from database.processing_updates import write_applied
 
     for step_id, row in rows.items():
         if not step_id or row["automatic_files"] > 0:
+            continue
+        if json.loads(row["detail"]).get("waits_for"):
             continue
         current = applied.get((ctx.scope_id, step_id))
         if current and current["applied_fingerprint"] == row["desired_fingerprint"]:

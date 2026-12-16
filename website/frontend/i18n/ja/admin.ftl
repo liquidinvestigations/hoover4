@@ -74,6 +74,7 @@ processing-updates-panel-runs = 実行回数: { $step_runs }
 processing-updates-panel-a-run-again-would-select = もう一度実行すると、約この数の{ $step_unit }が対象になります。
 processing-updates-panel-on-a-run-again = 再実行時 { $step_pending } { $unit }
 processing-updates-panel-never = なし
+processing-updates-panel-waits-for-service = { $services } の最初の応答を待っています
 processing-updates-panel-update-collection = コレクションを更新
 processing-updates-panel-update-processing = 処理を更新
 processing-updates-panel-check-again = 再確認
