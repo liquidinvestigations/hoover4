@@ -236,6 +236,14 @@ bound the pattern scanner's runtime and its admission control. The scanner takes
 before it reads or parses a scan request body. `regex_scanner_mem_limit` (default `4G`)
 sets its container memory limit.
 
+`regex_scanner_max_body_bytes` (default `10485760`, at least `65536`) is the largest scan
+request body and the largest text in UTF-8 bytes. The scanner refuses a larger request with
+`413`. The worker keeps each request below the limit. A file with a text above the limit gets
+no regex or signal output and a `P4_ScanRegexEntities` file error. After you raise the limit,
+retry the failed files. The memory of the scanner grows with the limit. At the default
+limit, 10 parallel requests of 10 MiB used about 3.3 GB of the `4G` default. Raise
+`regex_scanner_mem_limit` or lower `regex_scanner_threads` with a larger limit.
+
 `clamav_enabled` (default `true`) starts `hoover4-clamav` and turns on the antivirus scan
 of each file before parsing. When it is off, the worker tier `clamav` still runs and
 records each file as `skipped_disabled`. `clamav_concurrency` (default `4`) is the number
@@ -295,6 +303,7 @@ plus 4, so every admitted request has a thread. Their `/health` answers report
 ### Scanner and ClickHouse settings
 
 `regex_scanner_mem_limit` defaults to `4G`. Deployment refuses values below 4 GiB.
+Deployment refuses a `regex_scanner_max_body_bytes` below 65536.
 ClickHouse query, part, and async insert logs retain three days of events.
 The default user profile enables query logging and uses blocks of at most 8192 rows.
 It disables parallel input parsing and output formatting and uses one download thread.
@@ -735,7 +744,7 @@ literally. This index maps each key to the group above that explains it.
 - `ocr_pdf_concurrency`, `ocr_pdf_queue_depth`
 - `tesseract_cpu_concurrency`, `tesseract_threads_per_page`, `tesseract_cpu_cpus`, `tesseract_cpu_mem_limit`
 - `clamav_enabled`, `clamav_update_signatures`, `clamav_concurrency`, `clamav_mem_limit`
-- `regex_scanner_queue_depth`, `website_release_mode`, `search_max_parallelism`, `search_timeout_seconds`, `manticore_expansion_limit`
+- `regex_scanner_queue_depth`, `regex_scanner_max_body_bytes`, `website_release_mode`, `search_max_parallelism`, `search_timeout_seconds`, `manticore_expansion_limit`
 - `common_workers`, `common_concurrency`, `common_max_cached_workflows`, `worker_mem_limit`, `tika_concurrency`
 - `ocr_concurrency`, `nlp_concurrency`, `embed_concurrency`, `indexing_concurrency`, `indexing_workers`
 - `chat_model_concurrency`, `chat_low_latency_concurrency`, `agent_tool_concurrency`

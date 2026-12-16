@@ -209,6 +209,7 @@ def post_json(
     session: requests.Session | None = None,
     service: str = "",
     headers: dict | None = None,
+    body: bytes | None = None,
 ) -> RemoteResult:
     """POST ``payload`` to the first endpoint that answers.
 
@@ -231,7 +232,8 @@ def post_json(
     answered* -- under fallback those differ, and that difference is the evidence an
     outage happened. Empty means do not record: the callers that opt in are the ones
     ``/admin/ai_status`` has a panel for. ``headers`` go with each request, for example
-    ``gpu_headers()``.
+    ``gpu_headers()``. ``body`` is JSON that the caller encoded. It replaces ``payload``, so
+    the caller knows the exact size of the request.
     """
     live = [(name, url) for name, url in endpoints if url]
     if not live:
@@ -254,7 +256,7 @@ def post_json(
         try:
             response = post(
                 url,
-                json=payload,
+                **({"data": body} if body is not None else {"json": payload}),
                 headers={"Content-Type": "application/json", **(headers or {})},
                 timeout=(CONNECT_TIMEOUT, read_timeout),
             )

@@ -22,6 +22,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import pyarrow as pa
+import requests
 from temporalio import activity
 
 from database.clickhouse import get_collection_client, insert_arrow_durable
@@ -55,6 +56,13 @@ REGEX_TASK_QUEUE = "processing-common-queue"
 REGEX_BATCH_CHARS = 1_000_000
 REGEX_BATCH_TEXTS = 64
 
+#: The scanner default of `RES_MAX_BODY_BYTES`, used when `REGEX_SCANNER_MAX_BODY_BYTES` is unset.
+DEFAULT_MAX_BODY_BYTES = 10_485_760
+
+#: The error text of a file with a text above the scanner request limit.
+SIZE_FAILURE = ("A text of this file is larger than the regex scanner request limit "
+                "(regex_scanner_max_body_bytes). Raise the limit, then retry the failed files.")
+
 
 @activity.defn
 @with_remote_busy_retry
@@ -64,6 +72,8 @@ def scan_regex_entities_for_hashes(params: ScanRegexEntitiesParams) -> ScanRegex
 
     Verify scanner versions and spans before writing completion watermarks.
     Store signal hits durably before their completion watermark.
+    A file with a text above the scanner request limit gets no output and no watermark.
+    The result names these files in `failed_hashes`, and the other files complete.
     """
     collection_dataset: str = params.collection_dataset
     item_hashes: list[str] = params.hashes
@@ -124,8 +134,8 @@ def scan_regex_entities_for_hashes(params: ScanRegexEntitiesParams) -> ScanRegex
     signal_rows = []
     signal_watermarks = []
     scan_version = time.time_ns()
-    term_values: dict[str, set[str]] = {}
     watermark_rows: list[dict] = []
+    failed_files: set[str] = set()
     scanned_count = 0
     skipped_count = 0
     segment_batches = plan_text_batches([
@@ -139,18 +149,28 @@ def scan_regex_entities_for_hashes(params: ScanRegexEntitiesParams) -> ScanRegex
         selected = [i for i, row in enumerate(text_content)
                     if ner_reads_variant(row['extracted_by'], variants_present.get(row['file_hash'], ()))]
         skipped_count += len(text_content) - len(selected)
-        regex_indices = [i for i in selected if segment_key(text_content[i]) not in regex_done]
-        signal_indices = [i for i in selected
-                          if signal_done.get(segment_key(text_content[i])) != int(text_content[i]["text_version"])]
-        scanned = scan_batches([cleaned_texts[i] for i in regex_indices], "/scan_batch",
-                               "rule_set_version", rule_set_version)
-        signals = scan_batches([cleaned_texts[i] for i in signal_indices], "/signal_batch",
-                               "signal_set_version", signal_set_version, spans=True)
-        result_by_index = dict(zip(regex_indices, scanned))
-        signal_by_index = dict(zip(signal_indices, signals))
-        scanned_count += len(set(regex_indices) | set(signal_indices))
+        regex_indices = {i for i in selected if segment_key(text_content[i]) not in regex_done}
+        signal_indices = {i for i in selected
+                          if signal_done.get(segment_key(text_content[i])) != int(text_content[i]["text_version"])}
+        # Each request item and each result carries its segment key, so a refused text
+        # cannot move a result to another text.
+        scanned, regex_refused = scan_batches(
+            [(segment_key(text_content[i]), cleaned_texts[i]) for i in sorted(regex_indices)],
+            "/scan_batch", "rule_set_version", rule_set_version)
+        signals, signal_refused = scan_batches(
+            [(segment_key(text_content[i]), cleaned_texts[i]) for i in sorted(signal_indices)],
+            "/signal_batch", "signal_set_version", signal_set_version, spans=True)
+        failed_files.update(key[0] for key in regex_refused | signal_refused)
+        scanned_count += len(regex_indices | signal_indices)
         for i, text_row in enumerate(text_content):
-            for entity_type, values in (result_by_index.get(i) or {}).get("types", {}).items():
+            key = segment_key(text_row)
+            if text_row["file_hash"] in failed_files:
+                continue
+            if i in regex_indices and key not in scanned:
+                raise RuntimeError("The scanner reply has no result for a requested text.")
+            if i in signal_indices and key not in signals:
+                raise RuntimeError("The scanner reply has no signal result for a requested text.")
+            for entity_type, values in (scanned.get(key) or {}).get("types", {}).items():
                 row = {
                     "collection_dataset": text_row['collection_dataset'],
                     "file_hash": text_row['file_hash'],
@@ -166,30 +186,18 @@ def scan_regex_entities_for_hashes(params: ScanRegexEntitiesParams) -> ScanRegex
                 }
                 assert_parallel_value_arrays(row)
                 rows.append(row)
-                facet = FACET_BY_ENTITY_TYPE.get(entity_type)
-                if facet is None:
-                    continue
-                if entity_type == "money":
-                    keys = {
-                        bucket for bucket in (
-                            money_bucket_from_value_json(payload)
-                            for payload in row["entity_value_json"]
-                        ) if bucket
-                    }
-                else:
-                    keys = set(row["entity_values"])
-                term_values.setdefault(facet.term_field, set()).update(keys)
-            if segment_key(text_row) not in regex_done:
+            if key not in regex_done:
                 watermark_rows.append({**{name: text_row[name] for name in
                     ("collection_dataset", "file_hash", "extracted_by", "page_id")},
                     "text_bytes": len(cleaned_texts[i].encode("utf-8"))})
-            if signal_done.get(segment_key(text_row)) != int(text_row["text_version"]):
+            # A redundant variant is not scanned and gets its watermarks as a skip.
+            if signal_done.get(key) != int(text_row["text_version"]):
                 digest = text_digest(cleaned_texts[i])
                 common = {name: text_row[name] for name in ("collection_dataset", "file_hash", "extracted_by", "page_id")}
                 common.update(signal_set_version=signal_set_version, text_digest=digest, scan_version=scan_version)
                 by_category = defaultdict(list)
                 encoded = cleaned_texts[i].encode("utf-8")
-                for hit in signal_by_index.get(i, {}).get("hits", []):
+                for hit in signals.get(key, {}).get("hits", []):
                     validate_signal_hit(encoded, hit)
                     by_category[hit["category"]].append(hit)
                 for category, hits in by_category.items():
@@ -199,6 +207,14 @@ def scan_regex_entities_for_hashes(params: ScanRegexEntitiesParams) -> ScanRegex
                     signal_rows.append(row)
                 signal_watermarks.append(dict(common, text_version=int(text_row["text_version"])))
         heartbeat.beat(f"scanned {scanned_count}/{len(text_segments)} texts")
+
+    # A file with a refused text gets no output and no watermark, also from its segments
+    # in earlier batches. Its stage error makes the failed files step scan it again.
+    rows = [row for row in rows if row["file_hash"] not in failed_files]
+    watermark_rows = [row for row in watermark_rows if row["file_hash"] not in failed_files]
+    signal_rows = [row for row in signal_rows if row["file_hash"] not in failed_files]
+    signal_watermarks = [row for row in signal_watermarks if row["file_hash"] not in failed_files]
+    term_values = facet_term_values(rows)
 
     if skipped_count:
         log.info(
@@ -247,26 +263,23 @@ def scan_regex_entities_for_hashes(params: ScanRegexEntitiesParams) -> ScanRegex
         f"{len(text_segments)} text segments under rule set {rule_set_version}, "
         f"writing {len(rows)} entity groups"
     )
-    return ScanRegexEntitiesResult(len(text_segments), len(rows), rule_set_version)
+    return ScanRegexEntitiesResult(len(text_segments), len(rows), rule_set_version, sorted(failed_files))
 
 
-def batch_texts_by_chars(texts, max_texts=REGEX_BATCH_TEXTS, max_chars=REGEX_BATCH_CHARS):
-    """Split `texts` into request-sized batches, bounded by count AND by characters.
-
-    A text longer than `max_chars` travels alone rather than being dropped: the service
-    decides whether it is scannable, and silently skipping it here would lose that
-    document's entities with no error anywhere.
-    """
-    batch: list[str] = []
-    chars = 0
-    for text in texts:
-        if batch and (len(batch) >= max_texts or chars + len(text) > max_chars):
-            yield batch
-            batch, chars = [], 0
-        batch.append(text)
-        chars += len(text)
-    if batch:
-        yield batch
+def facet_term_values(rows) -> dict[str, set[str]]:
+    """The search facet terms of the stored entity rows, by term field."""
+    term_values: dict[str, set[str]] = {}
+    for row in rows:
+        facet = FACET_BY_ENTITY_TYPE.get(row["entity_type"])
+        if facet is None:
+            continue
+        if row["entity_type"] == "money":
+            keys = {bucket for bucket in (money_bucket_from_value_json(payload)
+                                          for payload in row["entity_value_json"]) if bucket}
+        else:
+            keys = set(row["entity_values"])
+        term_values.setdefault(facet.term_field, set()).update(keys)
+    return term_values
 
 
 def scanner_url(path: str) -> str:
@@ -290,14 +303,86 @@ def segment_key(row):
     return row["file_hash"], row["extracted_by"], row["page_id"]
 
 
-def scan_batches(texts, route, version_field, version, *, spans=False):
-    results = []
-    for batch in batch_texts_by_chars(texts):
+def max_body_bytes() -> int:
+    """The scanner request limit, `regex_scanner_max_body_bytes` in hoover4.ini."""
+    return int(os.getenv("REGEX_SCANNER_MAX_BODY_BYTES") or DEFAULT_MAX_BODY_BYTES)
+
+
+def encoded_text(text: str) -> bytes:
+    """One text as a JSON string in UTF-8. Only quotes, backslashes and control characters
+    get an escape, so the request size is close to the stored text size."""
+    return json.dumps(text, ensure_ascii=False).encode("utf-8")
+
+
+def request_body(parts: list[bytes], spans: bool) -> bytes:
+    return b'{"texts":[' + b",".join(parts) + (b'],"spans":true}' if spans else b"]}")
+
+
+def request_batches(items, limit, spans, max_texts=REGEX_BATCH_TEXTS, max_chars=REGEX_BATCH_CHARS):
+    """Split `(key, text, encoded)` items into requests, bounded by count, characters and body size.
+
+    Yields `(items, body)`. An item whose request alone is larger than `limit` is yielded
+    alone with the body `None`, and is not sent.
+    """
+    envelope = len(request_body([], spans))
+    batch, size, chars = [], envelope, 0
+    for item in items:
+        _key, text, encoded = item
+        if envelope + len(encoded) > limit:
+            yield [item], None
+            continue
+        if batch and (len(batch) >= max_texts or chars + len(text) > max_chars
+                      or size + 1 + len(encoded) > limit):
+            yield batch, request_body([part for _k, _t, part in batch], spans)
+            batch, size, chars = [], envelope, 0
+        size += len(encoded) + (1 if batch else 0)
+        batch.append(item)
+        chars += len(text)
+    if batch:
+        yield batch, request_body([part for _k, _t, part in batch], spans)
+
+
+def log_size_refusal(route, status, body_bytes, batch, reason):
+    """Log a refused request with its sizes and the scanner reason, without any text."""
+    log.warning("[regex-size] route=%s status=%s request_bytes=%d text_bytes=%s keys=%s reason=%s",
+                route, status, body_bytes, [len(text.encode("utf-8")) for _k, text, _e in batch],
+                [list(key) for key, _t, _e in batch], reason)
+
+
+def scan_batches(items, route, version_field, version, *, spans=False):
+    """Scan `(segment key, text)` items. Returns the results by key and the refused keys.
+
+    The client keeps each request body below the scanner limit. A text whose request alone
+    is above the limit is refused without a request. A 413 reply to a request of several
+    texts sends each text alone, and a 413 reply to one text refuses that text.
+    """
+    limit = max_body_bytes()
+    results: dict = {}
+    refused: set = set()
+    pending = [(key, text, encoded_text(text)) for key, text in items]
+    for batch, body in request_batches(pending, limit, spans):
         stop_if_worker_is_stopping()
-        request = {"texts": batch}
-        if spans:
-            request["spans"] = True
-        reply = post_json([("regex-scanner", scanner_url(route))], request, service="regex_scan").data
+        if body is None:
+            log_size_refusal(route, "not sent", len(request_body([batch[0][2]], spans)), batch,
+                             f"above regex_scanner_max_body_bytes={limit}")
+            refused.add(batch[0][0])
+            continue
+        try:
+            reply = post_json([("regex-scanner", scanner_url(route))], {}, service="regex_scan",
+                              body=body).data
+        except requests.HTTPError as exc:
+            response = exc.response
+            if response is None or response.status_code != 413:
+                raise
+            log_size_refusal(route, 413, len(body), batch, response.text[:300])
+            if len(batch) == 1:
+                refused.add(batch[0][0])
+                continue
+            for item in batch:
+                done, failed = scan_batches([item[:2]], route, version_field, version, spans=spans)
+                results.update(done)
+                refused |= failed
+            continue
         if reply.get(version_field) != version:
             raise RuntimeError("The scanner version changed during the activity.")
         if spans and reply.get("spans_served") is not True:
@@ -307,8 +392,9 @@ def scan_batches(texts, route, version_field, version, *, spans=False):
             raise RuntimeError("The scanner did not complete every requested text.")
         if spans and any(not isinstance(row.get("hits"), list) for row in rows):
             raise RuntimeError("The scanner reply has no signal hit list.")
-        results.extend(rows)
-    return results
+        # The scanner returns one result for each text, in request order.
+        results.update((key, row) for (key, _text, _encoded), row in zip(batch, rows))
+    return results, refused
 
 
 def validate_signal_hit(encoded: bytes, hit):

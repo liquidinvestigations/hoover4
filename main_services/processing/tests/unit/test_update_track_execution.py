@@ -126,6 +126,7 @@ def test_separated_plan_text_steps_scan_signals_and_index_only(monkeypatch):
         names.append(fn.__qualname__.split(".")[0])
 
     monkeypatch.setattr(ocr_workflows.workflow, "execute_child_workflow", child)
+    monkeypatch.setattr(ocr_workflows.workflow, "patched", lambda _name: True)
     plan = OcrRunPlanParams("c", "c_ds", "op", "plan", separated=True)
     asyncio.run(ocr_workflows.OcrRunPlan()._text_steps(plan, ["a"]))
     assert names == ["ScanRegexEntitiesForPlan", "IndexDatasetPlan"]

@@ -122,6 +122,21 @@ Everything else about it is different from NER, and the differences are the desi
   `REGEX_BATCH_TEXTS = 64`), an order of magnitude above NER's, because the scanner holds
   188 MB at full load with no per-request growth and runs at about 0.85 MB/s per thread.
   A megabyte is roughly a second of one thread's work rather than a queue-blocking unit.
+- **Each request body stays below the scanner limit.** The worker encodes the JSON body
+  once, in UTF-8 with escapes only for quotes, backslashes and control characters, and
+  sends those bytes. The limit is `REGEX_SCANNER_MAX_BODY_BYTES`, from
+  `regex_scanner_max_body_bytes` in `hoover4.ini`. A text whose request alone is above the
+  limit is not sent. A `413` reply to a request of several texts sends each text alone.
+  The log line `[regex-size]` gives the route, the status, the request size, the text
+  sizes, the segment keys and the scanner reason, without text.
+- **A refused text fails only its own file.** Each request item and each result carries
+  its segment key `(file_hash, extracted_by, page_id)`. The file with a refused text gets
+  no regex rows, no signal rows and no watermarks, also for its other segments. The
+  activity returns the file in `failed_hashes`, and the workflow writes a
+  `P4_ScanRegexEntities` file error for it. The failed files step scans it again. The
+  other files of the batch complete. A redundant variant is not scanned and still gets its
+  watermarks. The separated OCR publication does not index or verify a file with a refused
+  text. The file keeps its published OCR text, and the error is not an OCR failure.
 
 **An entity on the boundary of two PDF rows is lost.** Unpaged segments overlap by about
 256 bytes, so a value on their cut appears whole in one segment, and a repeated value can
@@ -191,6 +206,7 @@ Signal and regex versions remain independent.
 A signal-only rescan preserves current regex rows and watermarks.
 The activity verifies response versions, result counts, and the spans_served value.
 A failed response writes no signal watermark.
+A text above the scanner request limit fails its file, as for the regex scan.
 It writes signal_hit with waited inserts before it writes signal_scanned.
 Both tables retain source byte offsets and the cleaned text digest.
 A completed empty scan supersedes earlier hits.

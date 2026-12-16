@@ -39,6 +39,10 @@ class ScanRegexEntitiesForPlanParams:
     #: The files to read. Empty reads every file of the plan, through `fetch_plan_hashes`.
     item_hashes: List[str] = field(default_factory=list)
     fail_on_errors: bool = False
+    #: True: a file with a text above the scanner request limit does not fail the run under
+    #: `fail_on_errors`, and the run returns `{"size_failed_hashes": [...]}`. False: the
+    #: run returns a message, and such a file fails the run under `fail_on_errors`.
+    report_size_failures: bool = False
 
 
 @dataclass
@@ -57,3 +61,6 @@ class ScanRegexEntitiesResult:
     #: The rule set the values were produced under, which is what a rescan compares
     #: against to decide whether anything is stale.
     rule_set_version: int
+    #: The files with a text above the scanner request limit. They have no output and no
+    #: watermark. Results of earlier code have no such field.
+    failed_hashes: List[str] = field(default_factory=list)

@@ -557,6 +557,8 @@ services:
       # The regex entity scanner (compose/regex-entity-scanner.yaml). Always present, so
       # the scan stage has no absent-endpoint branch to carry.
       - "REGEX_SCANNER_URL=${REGEX_SCANNER_URL:-http://hoover4-regex-entity-scanner:19705}"
+      # The scanner request limit. The scan stage keeps each request body below it.
+      - "REGEX_SCANNER_MAX_BODY_BYTES=${REGEX_SCANNER_MAX_BODY_BYTES:-10485760}"
       # Worker fleet sizing. Unset for the pipeline tiers: each default is a measurement.
       # The four agent keys are set from the ini: a slot is one model call or one tool
       # call in flight.

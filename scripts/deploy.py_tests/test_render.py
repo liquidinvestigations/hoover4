@@ -1545,6 +1545,17 @@ def test_scanner_memory_below_four_gib_is_refused(size):
         deploy.render_main_env(cfg)
 
 
+def test_scanner_request_limit_reaches_the_scanner_and_the_worker():
+    cfg = _config("settings-defaults.ini")
+    assert deploy.render_main_env(cfg)["REGEX_SCANNER_MAX_BODY_BYTES"] == "10485760"
+    cfg.values["main_services"]["regex_scanner_max_body_bytes"] = "33554432"
+    assert deploy.render_main_env(cfg)["REGEX_SCANNER_MAX_BODY_BYTES"] == "33554432"
+    for value in ("0", "65535", "10M"):
+        cfg.values["main_services"]["regex_scanner_max_body_bytes"] = value
+        with pytest.raises(deploy.DeployError, match="regex_scanner_max_body_bytes"):
+            deploy.render_main_env(cfg)
+
+
 @pytest.mark.parametrize("internet,tor,selected", [(True, True, True), (True, False, False), (False, True, False)])
 def test_private_tor_requires_both_switches(internet, tor, selected):
     cfg = _config("settings-defaults.ini")

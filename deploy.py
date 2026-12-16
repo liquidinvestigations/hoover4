@@ -187,6 +187,8 @@ DEFAULTS = {
         "regex_scanner_threads": "10",
         "regex_scanner_queue_depth": "32",
         "regex_scanner_mem_limit": "4G",
+        # The largest scan request body in bytes, and the largest text in UTF-8 bytes.
+        "regex_scanner_max_body_bytes": "10485760",
         # How the website is served. false = `dx serve` (the development loop). true =
         # build once with `dx build --release` and serve the binary, which is what a
         # visitor should get: no dev overlay, no rebuild-on-boot 500s. See
@@ -1816,6 +1818,8 @@ def render_main_env(cfg, reachable_host=None):
     env["REGEX_ENTITY_SCANNER_PORT"] = cfg.get(m, "regex_entity_scanner_port")
     env["REGEX_SCANNER_THREADS"] = cfg.get(m, "regex_scanner_threads")
     env["REGEX_SCANNER_QUEUE_DEPTH"] = cfg.get(m, "regex_scanner_queue_depth")
+    # The scanner refuses a larger body with 413. The worker splits its requests below it.
+    env["REGEX_SCANNER_MAX_BODY_BYTES"] = str(whole_number(cfg, "regex_scanner_max_body_bytes", minimum=65536))
 
     # The searchable-PDF assembler. It has no engine of its own -- it renders pages and
     # calls the two endpoints above -- so it is enabled independently of them, and empty

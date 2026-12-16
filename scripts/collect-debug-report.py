@@ -1976,9 +1976,11 @@ def collect_ocr_vote(r, db, d):
 def collect_text_size(r, db, d):
     """The largest stored texts of one collection, for the regex scanner request limit.
 
-    The worker sends the text as JSON with every character outside ASCII escaped: 6 bytes
-    for a character of the basic plane and 12 for any other. `escaped_bytes` is the size
-    of the text in such a request. The counts are `count()` without FINAL, so they can
+    The worker sends the text as JSON in UTF-8, and escapes only quotes, backslashes and
+    control characters. `request_bytes` is the size of the text in such a request.
+    `escaped_bytes` is its size when every character outside ASCII is escaped as well: 6
+    bytes for a character of the basic plane and 12 for any other. Workers of earlier
+    revisions send that encoding. The counts are `count()` without FINAL, so they can
     include versions of a row that a merge has not yet replaced.
     """
     need = [(db, "text_content", ["collection_dataset", "file_hash", "extracted_by", "page_id",
@@ -1993,7 +1995,8 @@ def collect_text_size(r, db, d):
     chq(r, d + "text-largest-rows.tsv",
         "SELECT collection_dataset, file_hash, extracted_by, page_id, text_bytes, chars, "
         "bmp_escapes, astral_escapes, (chars - bmp_escapes - astral_escapes) + short_escapes "
-        "+ 5 * control_escapes + 6 * bmp_escapes + 12 * astral_escapes AS escaped_bytes "
+        "+ 5 * control_escapes + 6 * bmp_escapes + 12 * astral_escapes AS escaped_bytes, "
+        "text_bytes + short_escapes + 5 * control_escapes AS request_bytes "
         "FROM (SELECT collection_dataset, file_hash, extracted_by, page_id, text_bytes, "
         "lengthUTF8(text) chars, countMatches(text, '[\\\\x{80}-\\\\x{FFFF}]') bmp_escapes, "
         "countMatches(text, '[\\\\x{10000}-\\\\x{10FFFF}]') astral_escapes, "
@@ -2004,7 +2007,7 @@ def collect_text_size(r, db, d):
         "ORDER BY text_bytes DESC LIMIT 10) ORDER BY text_bytes DESC LIMIT 10)".replace(
             "{db}", db),
         ["collection_dataset", "file_hash", "extracted_by", "page_id", "text_bytes", "chars",
-         "bmp_escapes", "astral_escapes", "escaped_bytes"], need)
+         "bmp_escapes", "astral_escapes", "escaped_bytes", "request_bytes"], need)
 
 
 def collect_cp1252_parts(r, db, d):
@@ -3881,12 +3884,14 @@ def verdict_shared_and_ocr(r, add):
     rows, missing = _collection_rows(r, complete, "text-size.tsv")
     largest, _m = _collection_rows(r, complete, "text-largest-rows.tsv")
     add("largest stored texts", _status_with_evidence("INFO", missing),
-        "largest text_bytes %d, rows over 4/8/10 MiB: %d/%d/%d, largest escaped size %d%s" % (
+        "largest text_bytes %d, rows over 4/8/10 MiB: %d/%d/%d, largest escaped size %d, "
+        "largest request size %d%s" % (
             max([_int(x.get("max_text_bytes")) for x in rows] or [0]),
             sum(_int(x.get("over_4_mib")) for x in rows),
             sum(_int(x.get("over_8_mib")) for x in rows),
             sum(_int(x.get("over_10_mib")) for x in rows),
             max([_int(x.get("escaped_bytes")) for x in largest] or [0]),
+            max([_int(x.get("request_bytes")) for x in largest] or [0]),
             _missing_detail(missing)),
         "clickhouse/collections/*/text-size.tsv, text-largest-rows.tsv")
 

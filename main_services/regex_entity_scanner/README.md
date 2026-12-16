@@ -133,7 +133,7 @@ gave up on it.
 | `RES_BIND` | `0.0.0.0:19705` | Listen address. |
 | `RES_VENDORED_DIR` | - | Root of the vendored tables. |
 | `RES_LEXICON_DIR` | `lexicon` | Root of the investigative lexicon. |
-| `RES_MAX_BODY_BYTES` | `10485760` | Applied to both the request body and each `text`; an oversized request is a `413`. |
+| `RES_MAX_BODY_BYTES` | `10485760` | Applied to both the request body and each `text`; an oversized request is a `413`. Set from `regex_scanner_max_body_bytes` in `hoover4.ini`. At this value, 10 parallel scan requests of 10 MiB used about 3.3 GB. |
 | `RES_WORKER_THREADS` | `4` | Async workers. They parse JSON and move bytes; the work is elsewhere. |
 | `RES_SCAN_THREADS` | `10` | Concurrent scans. Each scans about 20 to 50 MB/s once warm, depending on the text, and may hold up to 64 MB of prefilter cache. |
 | `RES_QUEUE_DEPTH` | `32` | Waiters allowed in front of them before 503. |
