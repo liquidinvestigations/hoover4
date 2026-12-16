@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tasks.automatic_ocr import ready_view
+
 from database import clickhouse
 from tasks.P3_parse_files import automatic_ocr as automatic, ocr_detection
 from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams
@@ -41,7 +43,7 @@ class Services:
         self.run_ocr, self.pdf_ocr, self.image_pdf = [], [], []
         self.fail_detection = False
         self.storage = None
-        monkeypatch.setattr(automatic, "capabilities", lambda: INSTALLED)
+        monkeypatch.setattr(automatic, "capability_view", lambda: ready_view(INSTALLED))
         monkeypatch.setattr(ocr_detection, "engine_configured", lambda engine: True)
         monkeypatch.setattr(ocr_detection, "image_dimensions", lambda data: (500, 500))
         monkeypatch.setattr(ocr_detection, "read_image", lambda *args: b"image-1")
@@ -420,7 +422,7 @@ def test_older_claim_cannot_overwrite_a_later_publication(collection, tmp_path, 
     with pytest.raises(RuntimeError, match="injected OCR outage"):
         automatic.execute_file(older, file)
     monkeypatch.setattr(ocr_client, "run_ocr", recognize)
-    monkeypatch.setattr(automatic, "capabilities", lambda: dict(INSTALLED, tesseract=INSTALLED["tesseract"] + ["ita"]))
+    monkeypatch.setattr(automatic, "capability_view", lambda: ready_view(dict(INSTALLED, tesseract=INSTALLED["tesseract"] + ["ita"])))
     newer, _ = image_scope(collection, tmp_path, "newer")
     automatic.execute_file(newer, file)
     with pytest.raises(Exception, match="later automatic OCR plan is already published"):
@@ -434,7 +436,7 @@ def test_second_update_selects_nothing_and_a_stage_change_rejects_stale_adoption
     from tasks import stage_versions
     from tasks.P_admin import automatic_ocr as admin
     services = Services(monkeypatch, {1: "de"})
-    monkeypatch.setattr(admin, "capabilities", lambda: INSTALLED)
+    monkeypatch.setattr(admin, "capability_view", lambda: ready_view(INSTALLED))
     with clickhouse.get_collection_client(collection) as client:
         seed_image(client, [("tesseract", "eng+deu", GERMAN, [])])
     scope, file = image_scope(collection, tmp_path)

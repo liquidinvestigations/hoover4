@@ -127,6 +127,20 @@ Manual dataset and collection language settings do not control new work.
 
 [Automatic execution](automatic_ocr.py) stores complete page decisions in `automatic_ocr_plans`.
 The plan identity includes source, detector, policy, stage, and capability identities.
+The capability identity holds the model list of each engine only.
+The list comes from the engine's `/health` answer.
+While the engine does not answer, the list comes from the newest stored observation of the same service.
+So an engine outage does not change the plan digest or the `ocr` step target.
+Availability, observation times and errors go into the plan field `diagnostics`, outside the digest.
+A configured engine without a stored observation that does not answer is `unknown`.
+Then no new plan is made, and the file fails with a retryable error.
+No recognition request goes to an engine that does not answer. The file fails with a retryable error.
+
+Each healthy answer is stored in `server_settings` under `ocr_capabilities:<engine>:<service digest>`.
+The service digest is a digest of the configured URL, so the key and the value hold no URL.
+The value holds the models, their digest, the observation time and the service `config_fingerprint`.
+An observation with an older time does not replace a newer one.
+An unchanged observation is stored again after one hour.
 The executor stores each request result in `automatic_ocr_output` before publication.
 Retries reuse these results and the operation's first executable plan.
 The metadata coordinator serializes plan claims, text and PDF publication, metadata cleanup, failure markers, and applied-state writes.

@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tasks.automatic_ocr import ready_view
+
 from database import clickhouse
 from tasks.P3_parse_files import automatic_ocr as automatic, ocr_detection
 from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams
@@ -32,7 +34,7 @@ def image_scope(collection, tmp_path):
 
 def services(monkeypatch):
     from tasks import ocr_client, ocr_pdf_client
-    monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": ["eng", "Latin"], "easyocr": ["en"]})
+    monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": ["eng", "Latin"], "easyocr": ["en"]}))
     monkeypatch.setattr(ocr_detection, "engine_configured", lambda engine: True)
     monkeypatch.setattr(ocr_detection, "image_dimensions", lambda data: (500, 500))
     monkeypatch.setattr(ocr_detection, "read_image", lambda *args: b"image")
@@ -65,7 +67,7 @@ def test_publication_replaces_old_variants_and_retry_reuses_staged_output(collec
     with clickhouse.get_collection_client(collection) as client:
         assert client.query("SELECT extracted_by FROM text_content").result_rows == [("ocr_easyocr_en",)]
         assert client.query("SELECT state FROM automatic_ocr_plans FINAL").result_rows == [("failed",)]
-    monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": ["ron"], "easyocr": []})
+    monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": ["ron"], "easyocr": []}))
     automatic.execute_file(scope, file)
     automatic.execute_file(scope, file)
     assert calls == [("tesseract", "Latin")]
@@ -172,7 +174,7 @@ def test_actual_producer_identity_reaches_verifier_and_retry(search_collection, 
     from tasks.P_admin import automatic_ocr as admin_automatic
     services(monkeypatch)
     monkeypatch.setattr(ocr_detection, "detect_text", lambda data: {"has_text": False})
-    monkeypatch.setattr(admin_automatic, "capabilities", automatic.capabilities)
+    monkeypatch.setattr(admin_automatic, "capability_view", automatic.capability_view)
     name = search_collection
     with clickhouse.get_collection_client(name) as client:
         seed(client)
@@ -239,7 +241,7 @@ def test_mixed_script_pdf_after_page_one_hundred_uses_bounded_requests(collectio
                       page_count=131, ocr_pages=list(range(1, 132)), rule_version=OCR_PAGE_RULE_VERSION))
             write_row(client, "pdf_parts", dict(collection_dataset="dataset", hash="pdf", source_kind="original",
                       segmentation=1, part_index=1, first_page=1, last_page=131, s3_path="", size_bytes=source.stat().st_size))
-        monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": ["Latin"], "easyocr": ["ar"]})
+        monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": ["Latin"], "easyocr": ["ar"]}))
         monkeypatch.setattr(ocr_detection, "engine_configured", lambda engine: True)
         monkeypatch.setattr(ocr_detection, "render_page", lambda path, page: str(page).encode())
         def detect(data):
@@ -363,7 +365,7 @@ def test_distinct_operation_can_replace_a_pinned_plan_and_fences_old_retry(colle
         seed(client)
     first = automatic.execute_file(scope, file)
     scope.op_id = "next-operation"
-    monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": [], "easyocr": ["en"]})
+    monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": [], "easyocr": ["en"]}))
     # A stage version change rejects the published output, so the next plan needs new OCR.
     from tasks import stage_versions
     monkeypatch.setitem(stage_versions.STAGE_VERSIONS, "ocr_image", stage_versions.STAGE_VERSIONS["ocr_image"] + 1)
@@ -385,7 +387,7 @@ def test_same_plan_retry_cannot_lower_the_published_epoch(collection, tmp_path, 
         seed(client)
     first = automatic.execute_file(scope, file)
     scope.op_id = "second-operation"
-    monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": [], "easyocr": ["en"]})
+    monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": [], "easyocr": ["en"]}))
     from tasks import stage_versions
     version = stage_versions.STAGE_VERSIONS["ocr_image"]
     # A stage version change rejects the published output, so the second plan needs new OCR.
@@ -394,7 +396,7 @@ def test_same_plan_retry_cannot_lower_the_published_epoch(collection, tmp_path, 
     assert first != second
     scope.op_id = "third-operation"
     monkeypatch.setitem(stage_versions.STAGE_VERSIONS, "ocr_image", version)
-    monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": ["eng", "Latin"], "easyocr": ["en"]})
+    monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": ["eng", "Latin"], "easyocr": ["en"]}))
     assert automatic.execute_file(scope, file) == first
     scope.op_id = "operation"
     assert automatic.execute_file(scope, file) == first
@@ -457,7 +459,7 @@ def test_paused_old_publication_cannot_overwrite_a_newer_plan(collection, tmp_pa
             async with common(client), planner(client, executor):
                 old = asyncio.create_task(asyncio.to_thread(automatic.execute_file, scope, file))
                 assert await asyncio.to_thread(entered.wait, 15), "The old writer did not reach its mutation boundary"
-                monkeypatch.setattr(automatic, "capabilities", lambda: {"tesseract": [], "easyocr": ["en"]})
+                monkeypatch.setattr(automatic, "capability_view", lambda: ready_view({"tesseract": [], "easyocr": ["en"]}))
                 # A stage version change rejects the staged output of the paused plan.
                 from tasks import stage_versions
                 monkeypatch.setitem(stage_versions.STAGE_VERSIONS, "ocr_image", stage_versions.STAGE_VERSIONS["ocr_image"] + 1)

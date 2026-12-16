@@ -96,7 +96,9 @@ python main.py assess-ocr-recovery <collectionname> [--dataset <collection_datas
   `--contract current` accepts an applied plan whose policy and capability identity are
   current.
 - Without `--capabilities`, the command reads the installed models from the health answers
-  of the OCR services. It sends no OCR or detection request.
+  of the OCR services. For an engine that does not answer, it reads the newest stored
+  observation, as the planner does. `capability_states` in the report gives the state of
+  each engine. It sends no OCR or detection request.
 - `--check-objects` reads the metadata of at most N artifacts that the decisions use.
   `--read-raster` reads the page texts of at most N saved raster PDFs in a temporary folder.
   An unread raster PDF is unresolved evidence, not new OCR.
@@ -405,6 +407,9 @@ The accepted digests are the current digest and the digests of the earlier `ocr_
 `ocr_plan` version 2 adds the reconciliation record, and version 1 plans hold the same output.
 So the version change selects no applied file.
 Files without an applied plan stay selected, which includes historical OCR output and an incomplete reconciliation.
+The capability digest uses the model lists of the engines, so an engine outage does not change the target.
+While a configured engine has no stored observation and does not answer, the step selects nothing.
+Its check detail names the engine in `waits_for`.
 A change of another stage version in the capability digest selects every applied file again.
 Execution then reconciles each file and requests OCR only for pages without a current compatible result.
 The raised `ocr_plan` version also retries files with an `ocr_plan` error once through the failed files step.

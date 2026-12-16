@@ -446,6 +446,7 @@ The detector also stores its script model beside language and script evidence.
 The existing metadata coordinator claims the first executable plan of each operation and document.
 It allocates a monotonic claim epoch in `processing_output_receipts`.
 Retries keep that plan when installed capabilities change.
+The plan field `diagnostics` holds the engine availability and stays outside the plan digest.
 A later operation can publish another plan and supersede the prior normal output.
 Dataset purge removes owned automatic output and source prefixes before it deletes their records.
 It preserves borrowed source objects and other datasets.

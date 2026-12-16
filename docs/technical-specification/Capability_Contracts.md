@@ -57,6 +57,11 @@ Detect every eligible image and PDF page in bounded batches of 32.
 Store detector version, model, script, language, and successful text-presence decisions.
 Keep renderer and detector failures retryable.
 Choose installed Tesseract coverage first and supported EasyOCR groups when required.
+Build the capability identity of plans and of the OCR update from the engine model lists only.
+Read a list from the engine health answer, or from the newest stored observation while the engine does not answer.
+Store each healthy observation without the service URL. Do not replace a newer observation with an older one.
+Wait while a configured engine has no observation and does not answer: make no plan and select no file.
+Send no recognition request to an engine that does not answer.
 Read the EasyOCR groups from the fixed list that the EasyOCR image installs and reports. No setting selects OCR languages.
 Use script coverage for unknown language and retain its reason.
 Keep unknown script incomplete and missing coverage unsupported.

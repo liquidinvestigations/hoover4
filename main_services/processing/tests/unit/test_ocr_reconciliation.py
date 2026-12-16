@@ -2,6 +2,8 @@
 
 import pytest
 
+from tasks.automatic_ocr import ready_view
+
 from tasks import automatic_ocr
 from tasks import ocr_recovery as recovery
 from tasks.P3_parse_files import ocr_reconciliation as reconciliation
@@ -34,7 +36,7 @@ def test_version_one_plans_stay_selected_as_current():
 
 def test_selector_accepts_compatible_digests(monkeypatch):
     from tasks.P_admin import automatic_ocr as admin
-    monkeypatch.setattr(admin, "capabilities", lambda: INSTALLED)
+    monkeypatch.setattr(admin, "capability_view", lambda: ready_view(INSTALLED))
     target = admin.target()
     assert target["caps"] == [target["cap"], _old_capability_digest(INSTALLED)]
     assert "IN {caps:Array(String)}" in admin.hash_sql()

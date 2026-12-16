@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 
 from temporalio import activity
 
-from tasks.automatic_ocr import POLICY_VERSION, accepted_capability_digests, capabilities, capability_digest
+from tasks.automatic_ocr import (POLICY_VERSION, accepted_capability_digests, capability_digest, capability_view,
+                                 installed_models, waiting_engines)
 from tasks.heartbeat import with_heartbeat
 
 
@@ -42,8 +43,19 @@ def hash_sql():
 
 
 def target():
+    """The policy, detector and capability identity of the `ocr` step.
+
+    The capability identity holds the engine model lists only, so an engine outage with a
+    stored observation keeps the target. While a configured engine has no stored
+    observation and does not answer (`unknown`), the target names it in `waits_for` and has
+    no capability identity, and the step selects nothing.
+    """
     from tasks.P3_parse_files.ocr_detection import OCR_DETECTION_VERSION
-    installed = capabilities()
+    view = capability_view()
+    waiting = waiting_engines(view)
+    if waiting:
+        return dict(policy=POLICY_VERSION, detector=OCR_DETECTION_VERSION, waits_for=waiting)
+    installed = installed_models(view)
     return dict(policy=POLICY_VERSION, cap=capability_digest(installed), caps=accepted_capability_digests(installed),
                 detector=OCR_DETECTION_VERSION)
 
@@ -53,12 +65,15 @@ def target():
 def list_automatic_ocr_files(params: AutomaticOcrScope) -> list[dict]:
     """Read at most 32 source descriptors after the supplied content hash."""
     from database.clickhouse import get_collection_client
+    wanted = target()
+    if "waits_for" in wanted:
+        return []
     with get_collection_client(params.collectionname) as client:
         rows = client.query(
             "SELECT blob_hash, any(blob_size_bytes), any(s3_path) FROM blobs "
             "WHERE collection_dataset = {cd:String} AND blob_hash > {after:String} "
             f"AND blob_hash IN ({hash_sql()}) GROUP BY blob_hash ORDER BY blob_hash LIMIT 32",
-            parameters={"cd": params.collection_dataset, "after": params.after, **target()}).result_rows
+            parameters={"cd": params.collection_dataset, "after": params.after, **wanted}).result_rows
         result = []
         for h, size, path in rows:
             image = client.query("SELECT count() FROM image WHERE collection_dataset = {cd:String} AND image_hash = {h:String}",

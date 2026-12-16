@@ -7,7 +7,8 @@ import time
 
 from temporalio import activity
 
-from tasks.automatic_ocr import capabilities, digest, make_plan
+from tasks.automatic_ocr import (UNAVAILABLE, UNKNOWN, availability, capability_view, digest, installed_models,
+                                 make_plan, waiting_engines)
 from tasks.heartbeat import HeartbeatClock, with_heartbeat
 from tasks.P3_parse_files.batch_runner import BatchResult, StageBatchParams, run_batch
 
@@ -39,6 +40,28 @@ def save_output(client, plan, identity, value):
     insert_durable(client, "automatic_ocr_output", [[plan["dataset"], plan["file_hash"], plan["plan_digest"],
         identity, json.dumps(value, sort_keys=True), time.time_ns() // 1000]],
         column_names=["collection_dataset", "hash", "plan_digest", "output_id", "payload", "revision"])
+
+
+def require_observed(view):
+    """Raise a retryable error while a configured engine has no observation (`unknown`).
+
+    The capability identity of a new plan needs the model list of every configured engine.
+    """
+    waiting = waiting_engines(view)
+    if waiting:
+        raise RuntimeError(f"Automatic OCR waits for the first capability observation of {', '.join(waiting)}")
+
+
+def require_engines(jobs, outputs, kind, view):
+    """Raise a retryable error before any request to an engine that does not answer.
+
+    A job with stored output, and a PDF job without pages, sends no request.
+    """
+    for identity, engine, _languages, _part, pages in jobs:
+        if identity in outputs or (kind != "image" and not pages):
+            continue
+        if view.get(engine, {}).get("state") in (UNAVAILABLE, UNKNOWN):
+            raise RuntimeError(f"Automatic OCR waits for the {engine} service")
 
 
 def detection_rows(client, cd, h, kind):
@@ -167,7 +190,9 @@ def _execute_file(params, file, total):
             raise RuntimeError("Automatic OCR source is no longer live")
         plan = pinned_plan(client, cd, h, params.op_id)
         was_pinned = plan is not None
+        view = capability_view()
         if plan is None:
+            require_observed(view)
             with ocr_phases.phase(params.op_id, h, "detection", parent=total):
                 ocr_detection._detect_file(params, file)
             rows = detection_rows(client, cd, h, kind)
@@ -184,7 +209,8 @@ def _execute_file(params, file, total):
         if plan is None:
             if [row["page_id"] for row in rows] != sorted(expected):
                 raise RuntimeError("Automatic OCR detection does not cover every eligible page")
-            plan = make_plan(cd, h, revision, kind, rows, capabilities(), PDF_SEGMENTATION_VERSION)
+            plan = make_plan(cd, h, revision, kind, rows, installed_models(view), PDF_SEGMENTATION_VERSION,
+                             diagnostics=dict(availability=availability(view)))
             from tasks.P3_parse_files.ocr_reconciliation import bounded_ranges, reconcile_plan
             # Earlier output is classified before any recognition request, so a capability
             # failure blocks only the pages without an accepted earlier result.
@@ -222,6 +248,7 @@ def _execute_file(params, file, total):
         jobs = expected_outputs(plan, parts)
         from tasks.P3_parse_files.ocr_reconciliation import adoption_jobs
         adoptions = adoption_jobs(plan, parts, jobs)
+        require_engines(jobs, outputs, kind, view)
         clock = HeartbeatClock()
         for identity, engine, languages, part, pages in jobs:
             clock.beat(f"Automatic OCR {h[:8]} {part['part_index']}")

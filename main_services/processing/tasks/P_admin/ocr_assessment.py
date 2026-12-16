@@ -584,25 +584,31 @@ def assess(collectionname: str, datasets: list[str] | None = None, *, after: str
            max_files: int | None = None, contract: str = "upgrade", capabilities: dict | None = None,
            check_objects: int = 0, read_raster: int = 0, samples: int = 5, client=None, objects=None) -> dict:
     """Classify the live OCR sources of a collection and return the aggregate report."""
-    from tasks.automatic_ocr import POLICY_VERSION, capability_digest, read_installed
+    from tasks.automatic_ocr import ENGINES, UNKNOWN, POLICY_VERSION, capability_digest, observe_engine
     from tasks.ocr_pdf_client import service_configured
     if contract not in ("upgrade", "current"):
         raise ValueError("contract is upgrade or current")
+    engine_states = {}
     if capabilities is None:
+        # The models come from the health answer, or from the stored observation while the
+        # engine does not answer, as for the planner. The command stores no observation.
         capabilities = {}
-        for engine in ("tesseract", "easyocr"):
-            try:
-                capabilities[engine] = read_installed(engine)
-            except Exception:  # noqa: BLE001 -- the report names the unavailable engine
-                capabilities[engine], capabilities[engine + "_unavailable"] = [], True
+        for engine in ENGINES:
+            found = observe_engine(engine, store=False)
+            engine_states[engine] = found["state"]
+            capabilities[engine] = found["models"]
+            if found["state"] == UNKNOWN:
+                capabilities[engine + "_unavailable"] = True
     requested = recovery.Contract(capabilities, capability_digest(capabilities) if contract == "current" else "",
                                   POLICY_VERSION, service_configured())
     if client is None:
         from database.clickhouse import get_collection_client
         with get_collection_client(collectionname) as pooled:
-            return assess(collectionname, datasets, after=after, page_size=page_size, max_files=max_files,
-                          contract=contract, capabilities=capabilities, check_objects=check_objects,
-                          read_raster=read_raster, samples=samples, client=pooled, objects=objects)
+            report = assess(collectionname, datasets, after=after, page_size=page_size, max_files=max_files,
+                            contract=contract, capabilities=capabilities, check_objects=check_objects,
+                            read_raster=read_raster, samples=samples, client=pooled, objects=objects)
+        report["capability_states"] = engine_states
+        return report
     if objects is None and (check_objects or read_raster):
         from database.s3 import get_s3_client
         objects = get_s3_client()
@@ -654,6 +660,7 @@ def assess(collectionname: str, datasets: list[str] | None = None, *, after: str
                 break
     report = dict(tool="assess-ocr-recovery", recovery_policy_version=recovery.RECOVERY_POLICY_VERSION,
                   contract=contract, ocr_policy_version=POLICY_VERSION, capabilities=capabilities,
+                  capability_states=engine_states,
                   capability_digest=capability_digest(capabilities), searchable_pdf=requested.searchable_pdf,
                   collection=collectionname, schema=schema.report(), scopes=scopes, complete=complete,
                   files_examined=examined, object_checks=dict(limit=check_objects, unchecked=unchecked),

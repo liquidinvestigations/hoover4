@@ -2,15 +2,18 @@
 
 import hashlib
 import json
+import logging
 from collections import Counter
+from datetime import datetime, timezone
 from functools import lru_cache
 import time
+
+log = logging.getLogger(__name__)
 
 POLICY_VERSION = 2
 AUTOMATIC_OCR_PATCH = "automatic-ocr-v1"
 PAGE_BATCH = 32
 ARTIFACT_SEGMENTATION_VERSION = 1
-_KNOWN_CAPABILITIES = {}
 
 
 def digest(value) -> str:
@@ -46,17 +49,19 @@ EASY_SCRIPT_GROUPS = {
 }
 
 
-def read_installed(engine: str) -> list[str]:
-    """Read the installed models of one engine from its health answer. Store nothing.
+def _service_url(engine: str) -> str:
+    """The first configured endpoint of an engine, or an empty string."""
+    from tasks.ocr_client import _endpoints_for
+    return next((url for _, url in _endpoints_for(engine) if url), "")
 
-    An engine without an endpoint has no models. An unavailable service raises.
+
+def read_health(engine: str, url: str) -> tuple[list[str], str]:
+    """Read the installed models and the `config_fingerprint` of one engine from its health answer.
+
+    An unavailable service, an unhealthy answer and an empty model list raise.
     """
     import requests
-    from tasks.ocr_client import _endpoints_for
-    endpoints = [url for _, url in _endpoints_for(engine) if url]
-    if not endpoints:
-        return []
-    response = requests.get(endpoints[0].removesuffix("/ocr") + "/health", timeout=(10, 30))
+    response = requests.get(url.removesuffix("/ocr") + "/health", timeout=(10, 30))
     response.raise_for_status()
     health = response.json()
     if health.get("status") != "healthy":
@@ -65,28 +70,146 @@ def read_installed(engine: str) -> list[str]:
     supported = sorted(set(health.get(field) or []))
     if not supported:
         raise RuntimeError(f"OCR capability service returned no supported models: {engine}")
-    return supported
+    return supported, str(health.get("config_fingerprint") or "")
+
+
+# ---- capability observations ---------------------------------------------------------------
+#
+# The plan identity and the `ocr` step target hold the engine model lists only. A list comes
+# from the health answer of the engine, or, while the engine does not answer, from the newest
+# stored observation of the same service. So an outage does not change either identity.
+
+ENGINES = ("tesseract", "easyocr")
+#: The engine has no configured endpoint.
+DISABLED = "disabled"
+#: The engine answered `/health` as healthy in this observation.
+READY = "ready"
+#: The engine does not answer, and a stored observation gives its models.
+UNAVAILABLE = "unavailable"
+#: The engine does not answer, and no observation of its service is stored. Each decision
+#: that depends on the engine waits.
+UNKNOWN = "unknown"
+#: The `server_settings` key prefix of the observations. The debug report collector reads
+#: the keys that contain `capabilit`.
+OBSERVATION_KEY = "ocr_capabilities"
+#: An unchanged observation is stored again with a new time after this many seconds.
+OBSERVATION_REFRESH_SECONDS = 3600
+
+
+def observation_key(engine: str, url: str) -> str:
+    """One key for each engine and configured service. The key holds a digest of the URL, not the URL."""
+    return f"{OBSERVATION_KEY}:{engine}:{digest(url)[:16]}"
+
+
+def _load_setting(key: str) -> str | None:
+    from database.clickhouse import get_server_setting
+    return get_server_setting(key)
+
+
+def _save_setting(key: str, value: str, updated_at) -> None:
+    from database.clickhouse import get_global_client, insert_durable
+    with get_global_client() as client:
+        insert_durable(client, "server_settings", [[key, value, updated_at]],
+                       column_names=["key", "value", "updated_at"])
+
+
+def stored_observation(engine: str, url: str) -> dict | None:
+    """The newest stored observation of the service, or None."""
+    value = _load_setting(observation_key(engine, url))
+    if not value:
+        return None
+    try:
+        found = json.loads(value)
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("models"), list) else None
+
+
+def store_observation(engine: str, url: str, models: list[str], config_fingerprint: str,
+                      observed_at: datetime) -> dict:
+    """Store a healthy observation and return the newest observation of the service.
+
+    An observation with an older time than the stored one does not replace it. An unchanged
+    observation is stored again only after `OBSERVATION_REFRESH_SECONDS`. The value holds
+    no URL and no credential.
+    """
+    stored = stored_observation(engine, url)
+    value = dict(engine=engine, service=digest(url)[:16], models=list(models), models_digest=digest(list(models)),
+                 config_fingerprint=config_fingerprint, observed_at=observed_at.isoformat())
+    if stored:
+        try:
+            age = (observed_at - datetime.fromisoformat(stored["observed_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            age = float("inf")
+        if age <= 0:
+            return stored
+        unchanged = all(stored.get(name) == value[name] for name in ("models_digest", "config_fingerprint"))
+        if unchanged and age < OBSERVATION_REFRESH_SECONDS:
+            return stored
+    # `updated_at` is the version of the ReplacingMergeTree, so a concurrent older write
+    # cannot replace this one either.
+    _save_setting(observation_key(engine, url), json.dumps(value, sort_keys=True),
+                  observed_at.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0))
+    return value
+
+
+def observe_engine(engine: str, store: bool = True) -> dict:
+    """The models and the availability of one engine. See `DISABLED`, `READY`, `UNAVAILABLE` and `UNKNOWN`."""
+    import requests
+    url = _service_url(engine)
+    if not url:
+        return dict(state=DISABLED, models=[])
+    try:
+        models, fingerprint = read_health(engine, url)
+    except (requests.RequestException, ValueError, RuntimeError) as exc:
+        stored = stored_observation(engine, url)
+        if stored is None:
+            return dict(state=UNKNOWN, models=[], error=type(exc).__name__)
+        return dict(state=UNAVAILABLE, models=sorted(stored["models"]), error=type(exc).__name__,
+                    observed_at=stored.get("observed_at", ""), config_fingerprint=stored.get("config_fingerprint", ""))
+    observed_at = datetime.now(timezone.utc)
+    if store:
+        try:
+            store_observation(engine, url, models, fingerprint, observed_at)
+        except Exception:  # noqa: BLE001 -- the live answer still gives the identity
+            log.warning("could not store the %s capability observation", engine, exc_info=True)
+    return dict(state=READY, models=models, observed_at=observed_at.isoformat(), config_fingerprint=fingerprint)
 
 
 @lru_cache(maxsize=1)
-def _capabilities(_window: int) -> dict:
-    """Read installed models and retain optional engine availability failures."""
-    import requests
-    result = {}
-    for engine in ("tesseract", "easyocr"):
-        try:
-            result[engine] = read_installed(engine)
-            if result[engine]:
-                _KNOWN_CAPABILITIES[engine] = result[engine]
-        except (requests.RequestException, ValueError, RuntimeError):
-            result[engine] = _KNOWN_CAPABILITIES.get(engine, [])
-            result[engine + "_unavailable"] = True
-    return result
+def _view(_window: int) -> dict:
+    return {engine: observe_engine(engine) for engine in ENGINES}
+
+
+def capability_view() -> dict:
+    """The observation of each engine, read again once per minute."""
+    return _view(int(time.monotonic() // 60))
+
+
+def ready_view(installed: dict) -> dict:
+    """The view of engines that answer with the given model lists. An absent or empty list is a disabled engine."""
+    return {engine: dict(state=READY if installed.get(engine) else DISABLED, models=list(installed.get(engine) or []))
+            for engine in ENGINES}
+
+
+def installed_models(view: dict) -> dict:
+    """The capability identity of a view: the model list of each engine, without availability."""
+    return {engine: list(view[engine]["models"]) for engine in ENGINES}
+
+
+def availability(view: dict) -> dict:
+    """The availability of each engine, for the `diagnostics` of a plan. Outside every identity."""
+    return {engine: {key: value for key, value in item.items() if key != "models"} for engine, item in view.items()}
+
+
+def waiting_engines(view: dict) -> list[str]:
+    """The engines in the `unknown` state."""
+    return [engine for engine in ENGINES if view[engine]["state"] == UNKNOWN]
 
 
 def capabilities() -> dict:
-    """Refresh supported model identities once per minute."""
-    return _capabilities(int(time.monotonic() // 60))
+    """The installed model lists of the engines, read again once per minute."""
+    return installed_models(capability_view())
 
 
 #: Earlier `ocr_plan` versions whose applied plans satisfy the current output contract.
@@ -199,8 +322,12 @@ def choose_pass(found: dict, installed: dict, fallback: dict | None = None) -> d
 
 
 def make_plan(dataset: str, file_hash: str, source_revision: str, kind: str,
-              rows: list[dict], installed: dict, segmentation: int) -> dict:
-    """Build deterministic page decisions and a document publication identity."""
+              rows: list[dict], installed: dict, segmentation: int, diagnostics: dict | None = None) -> dict:
+    """Build deterministic page decisions and a document publication identity.
+
+    `installed` holds the model list of each engine. `diagnostics` (for example the
+    `availability` of the engines) goes into the plan outside its digest.
+    """
     pages = []
     fallback = document_script(rows)
     for found in sorted(rows, key=lambda row: row["page_id"]):
@@ -216,18 +343,25 @@ def make_plan(dataset: str, file_hash: str, source_revision: str, kind: str,
                 capability_digest=capability_digest(installed), capabilities=installed, pages=pages, expected_pages=len(pages),
                 page_digest=digest([page["page_digest"] for page in pages]))
     plan["plan_digest"] = digest(plan)
+    if diagnostics is not None:
+        plan["diagnostics"] = diagnostics
     return plan
+
+
+#: The plan fields outside the plan digest.
+DIGEST_EXCLUDED = ("plan_digest", "source_parts", "reconciliation_diagnostics", "diagnostics")
 
 
 def seal_plan(plan: dict) -> dict:
     """Recompute the page digests and the plan digest after a change to the page decisions.
 
     `source_parts` stays outside the digest, as in `make_plan`. The reconciliation
-    diagnostics stay outside too, because they do not change the output.
+    diagnostics and the selection `diagnostics` stay outside too, because they do not
+    change the output. A stored plan without them keeps its digest.
     """
     for page in plan["pages"]:
         page.pop("page_digest", None)
         page["page_digest"] = digest(page)
     plan["page_digest"] = digest([page["page_digest"] for page in plan["pages"]])
-    plan["plan_digest"] = digest({key: value for key, value in plan.items() if key not in ("plan_digest", "source_parts", "reconciliation_diagnostics")})
+    plan["plan_digest"] = digest({key: value for key, value in plan.items() if key not in DIGEST_EXCLUDED})
     return plan

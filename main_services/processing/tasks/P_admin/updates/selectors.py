@@ -1,7 +1,7 @@
 """Target keys and live selectors of the update steps.
 
 `target_key` returns the versioned target of a step.
-Automatic OCR includes installed capabilities and policy identities.
+Automatic OCR includes the installed model lists and policy identities, without availability.
 Searchable PDF targets include current published engine and language pairs.
 `select` counts work through bounded collection queries and returns its hash subquery.
 
@@ -15,6 +15,9 @@ Selector contracts, one for each step:
   reconciled.
 * `ocr` selects live image and PDF sources without a matching applied automatic plan.
   Policy, detector, capability, stage, and input changes make prior output selectable.
+  An engine that does not answer keeps the target with its stored observation. While a
+  configured engine has no stored observation and does not answer, the step selects
+  nothing and its detail names the engine in `waits_for`.
   An applied plan of a compatible earlier `ocr_plan` version stays current.
   Settlement verifies exact publication identities and durable dependent output.
 * `entities` selects earlier provider completion, changed source identities, or missing verified search publication.
@@ -85,7 +88,7 @@ class Selection:
 
 
 def ocr_target(collection_dataset: str, collectionname: str) -> dict:
-    """Return the automatic policy, detector, and installed-capability identity."""
+    """Return the automatic policy, detector, and installed-model identity (`P_admin/automatic_ocr.target`)."""
     from tasks.P_admin.automatic_ocr import target
     return target()
 
@@ -289,6 +292,10 @@ def select_ocr(client, ctx: ScopeContext, target: Optional[dict] = None) -> Sele
     selected = target or automatic_target()
     if "languages" in selected:
         return legacy_select_ocr(client, ctx, selected)
+    if "waits_for" in selected:
+        log.info("[updates] the ocr step of %s waits for the first observation of %s",
+                 ctx.scope_id, ", ".join(selected["waits_for"]))
+        return Selection(detail=selected)
     parameters = {"cd": ctx.scope_id, **selected}
     sql = hash_sql()
     files, size = _count(client, sql, parameters, ctx.scope_id)
