@@ -39,7 +39,7 @@ class TableGenerationCommand:
 
 
 #: The automatic OCR commands. Each logs an `[ocr-phase]` line with its queue and run times.
-OCR_ACTIONS = ("claim_ocr_plan", "publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan")
+OCR_ACTIONS = ("claim_ocr_plan", "publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan", "reuse_ocr_plan")
 
 
 async def command_times(handle) -> tuple[int, int]:
@@ -188,7 +188,10 @@ def complete_column_coverage(client, dataset: str, file_hash: str, generation: i
 @activity.defn
 @with_heartbeat
 def apply_table_generation_command(command: GenerationCommand) -> int:
-    """Allocate, publish, or retire a generation under serialized storage access."""
+    """Allocate, publish, or retire a generation under serialized storage access.
+
+    The automatic OCR commands claim, publish, fail, apply, or reuse a plan (`OCR_ACTIONS`).
+    """
     import pyarrow as pa
     from database.clickhouse import get_collection_client, insert_arrow_durable
 
@@ -196,6 +199,9 @@ def apply_table_generation_command(command: GenerationCommand) -> int:
         if command.action == "claim_ocr_plan":
             from tasks.P3_parse_files.automatic_ocr import claim_automatic_plan
             return claim_automatic_plan(client, command)
+        if command.action == "reuse_ocr_plan":
+            from tasks.P3_parse_files.automatic_ocr import reuse_automatic_plan
+            return reuse_automatic_plan(client, command)
         if command.action in ("publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan"):
             from tasks.P3_parse_files.automatic_ocr import apply_automatic_state_command
             return apply_automatic_state_command(client, command)

@@ -535,8 +535,10 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
     attempts behind `AUTOMATIC_OCR_OUTAGE_PATCH`.
 
     It returns `{hash: plan digest}`. With `contract = 2` it returns
-    `{hash: {source_kind: {outcome, digest, epoch}}}`, one entry for each source.
-    With a `selection`, the hashes name rows of the selection generation.
+    `{hash: {source_kind: {outcome, digest, epoch}}}`, one entry for each source, and a
+    source whose applied publication matches the current inputs gets the outcome `reused`.
+    With a `selection`, the hashes name rows of the selection generation, and a `reused`
+    source sets its row `reused`.
     """
     from tasks.P2_execute_plan.activities import write_blob_files
     from tasks.P3_parse_files.automatic_ocr import execute_file
@@ -597,8 +599,12 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
             selection = dict(params.selection, reasons=item.get("reasons") or []) if params.selection else None
             result = execute_file(scope, file, selection, params.contract)
             if params.contract == 2:
-                completed.setdefault(file.item_hash, {})[item.get("kind") or
-                    ("image" if file.routes else file.source_kind)] = result
+                kind = item.get("kind") or ("image" if file.routes else file.source_kind)
+                completed.setdefault(file.item_hash, {})[kind] = result
+                if params.selection and result["outcome"] == "reused":
+                    from database.clickhouse import get_collection_client
+                    with get_collection_client(params.collectionname) as client:
+                        mark_selection(client, params, file.item_hash, kind, "reused")
             else:
                 completed[file.item_hash] = result
     return completed

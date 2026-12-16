@@ -159,6 +159,26 @@ A scoped run (`selection`) binds its claim to `claim_identity`: the operation, t
 That identity is the `fingerprint` of its `planned`, `published` and `prepared` receipts, so a base run and an advanced run of one operation each claim their own plan.
 A run without a selection reads the first claim of the operation, as before.
 With `contract = 2`, `execute_file` returns `{outcome, digest, epoch}` and writes no `prepared` receipt for the outcome `reused`.
+
+### Reuse of the applied publication
+
+A scoped run (`contract = 2`) and the ingestion batch (`automatic_ocr_batch`) first compare the applied publication of a source with its current inputs (`reuse_publication`).
+A run without a selection that calls `run_automatic_ocr_files` with the earlier contract does not compare.
+A source with a claim of the run continues its claimed plan and does not compare.
+The publication is reused only when all of these match:
+
+- The newest plan row of the source is `applied`, with an accepted policy and capability digest, and the current source kind and source revision.
+- The mode and the advanced coverage. A base, repair or retry run requires no advanced coverage, and the plan must have none. An advanced run reuses nothing, because no code computes the advanced coverage yet (`wanted_advanced`).
+- The repair state. No repair mark of the file is open, and no `OcrRecoveryUnresolved` error is newer than the applied plan.
+- The decision. The current detection rows cover the eligible pages, and a plan with `document_decision` has the current `decision_identity`. A change of the box counts alone changes the identity.
+- The passes and page sets. The pairs of the recognition passes and adopted entries of the plan equal the required passes of the current decision, and each pair has exactly the pages with text. A plan without `document_decision`, whose pages hold only adopted entries, gives its engines through these entries. Retained text is allowed only on pages without text.
+- The publication. The newest `published` receipt names the plan, its staged outputs cover the plan, the live OCR labels are labels of the plan with the stored text, the live part and result rows are the rows of the plan, and no other pair has a live result or part. The object of each live part exists with its size. An absent object refuses the reuse, and another store error raises.
+
+The `reuse_ocr_plan` command of the metadata coordinator then compares the plan, the open marks, the live publication and the publication epoch again, and writes nothing.
+A publication between the comparison and the command changes the epoch, so the command refuses the reuse and the source is planned as before.
+A verified reuse returns the outcome `reused` with the publication epoch. It writes no plan, no claim, no staged output and no `prepared` receipt.
+The ingestion verification therefore does not apply the plan again, and a scoped run sends no `apply_ocr_plan` for it.
+In a scoped run the selection row becomes `reused`.
 The `origin` of a scoped plan is the selection mode.
 The metadata coordinator serializes plan claims, text and PDF publication, metadata cleanup, failure markers, and applied-state writes.
 Artifact verification and language inference run before publication enters the coordinator.
@@ -264,7 +284,8 @@ A field without a value is `-`. A command time that the worker cannot read is `u
 | `recognize` | file | One request identity of one engine and one part | `part`, `engine_requests`, `reused` |
 | `adopt` | file | The staging of adopted earlier results | `adopted`, `reused` |
 | `stage_publication` | file | Artifact checks and the publication metadata | `artifact_checks` |
-| `claim_ocr_plan`, `publish_ocr_plan`, `fail_ocr_plan`, `apply_ocr_plan` | file | The wait for one metadata command | `queue_ms`, `run_ms` |
+| `reuse` | file | The comparison with the applied publication and the `reuse_ocr_plan` command | `reason` when the result is `refused` |
+| `claim_ocr_plan`, `publish_ocr_plan`, `fail_ocr_plan`, `apply_ocr_plan`, `reuse_ocr_plan` | file | The wait for one metadata command | `queue_ms`, `run_ms` |
 | `file` | file | The whole file in the OCR activity | `engine_requests`, `reused`, `adopted` |
 | `publication`, `publication_fallback` | file or group | Regex scan and indexing of the OCR text, and `verify` in an OCR-track run | `files` |
 | `verify` | file or group | The check before the plan becomes applied | `files` |
@@ -273,7 +294,8 @@ A field without a value is `-`. A command time that the worker cannot read is `u
 `engine_requests` counts the pages that an engine recognizes, so one PDF service call can make 32.
 `reused` counts staged outputs that an earlier attempt stored. Such a request has `result=reused` and `requests=0`.
 `adopted` counts staged outputs that the file made from earlier OCR results, without an OCR request.
-A `file` line has `result=reused` when the file made no request and used staged or adopted output.
+A `file` line has `result=reused` when the file made no request and used staged or adopted output, or reused the applied publication.
+A `reuse` line has `result=reused` or `result=refused`. Its `reason` names the first condition that differs, for example `decision_changed` or `object_missing`.
 The `file` line holds the sum of the request counts of its phases.
 
 The `adopt` time contains the `history` and `evidence` lines of its second evidence read.

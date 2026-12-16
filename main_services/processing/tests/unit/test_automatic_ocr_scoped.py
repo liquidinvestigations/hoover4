@@ -183,14 +183,14 @@ def test_pinned_plan_filters_by_the_scoped_claim():
     (2, "published", None, {"outcome": "published", "digest": "digest", "epoch": 3}, "op"),
     (2, "published", SELECTION, {"outcome": "published", "digest": "digest", "epoch": 3}, "op/failed_files/retry/original/g-retry"),
     (2, "reused", SELECTION, {"outcome": "reused", "digest": "digest", "epoch": 3}, None),
-    (0, "reused", None, "digest", "op"),
+    (0, "reused", None, "digest", None),
 ])
 def test_execute_file_result_shape_and_prepared_receipt(monkeypatch, contract, outcome, selection, result, receipt):
     from database import clickhouse
     from tasks import ocr_phases
     from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams
     inserted, seen = [], []
-    monkeypatch.setattr(automatic_ocr, "_execute_file", lambda params, file, total, sel=None: (
+    monkeypatch.setattr(automatic_ocr, "_execute_file", lambda params, file, total, sel=None, reuse=False: (
         seen.append(sel), automatic_ocr.completion(dict(plan_digest="digest", claim_version=3), outcome))[1])
     monkeypatch.setattr(clickhouse, "get_collection_client", lambda _name: _Client())
     monkeypatch.setattr(clickhouse, "insert_durable", lambda client, table, rows, **_kwargs: inserted.append((table, rows)))

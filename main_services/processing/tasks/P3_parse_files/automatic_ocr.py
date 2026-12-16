@@ -7,8 +7,9 @@ import time
 
 from temporalio import activity
 
-from tasks.automatic_ocr import (UNAVAILABLE, UNKNOWN, availability, capability_view, digest, installed_models,
-                                 make_plan, waiting_engines)
+from tasks.automatic_ocr import (ACCEPTED_POLICY_VERSIONS, UNAVAILABLE, UNKNOWN, accepted_capability_digests,
+                                 availability, capability_view, digest, file_decision, installed_models, make_plan,
+                                 waiting_engines)
 from tasks.heartbeat import HeartbeatClock, with_heartbeat
 from tasks.P3_parse_files.batch_runner import BatchResult, StageBatchParams, run_batch
 
@@ -239,11 +240,34 @@ def record_published_claim(client, plan):
         column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id", "receipt_version"])
 
 
-def _execute_file(params, file, total, selection=None):
+def source_state(client, cd, h, kind, file):
+    """`(eligible pages, source parts, source revision)` of one OCR source.
+
+    An image has page 1, one part and its hash as the revision. A PDF without prepared
+    source parts raises.
+    """
+    from tasks.P3_parse_files import ocr_detection
+    from tasks.P3_parse_files.pdf_parts import source_parts, source_digest
+    if kind == "image":
+        return [1], [dict(part_index=1, first_page=1, last_page=1, s3_path="", size_bytes=file.file_size_bytes)], h
+    expected = ocr_detection.stored_pdf_pages(client, cd, h, kind)
+    parts = source_parts(client, cd, h, kind)
+    if not parts:
+        raise RuntimeError("Automatic OCR requires prepared PDF source parts")
+    return expected, parts, source_digest(parts, parts[-1]["last_page"], expected)
+
+
+def _execute_file(params, file, total, selection=None, reuse=False):
+    """Plan, recognize and publish one OCR source. Return its `completion` entry.
+
+    With `reuse`, a source without a claim of the run first compares its applied
+    publication with the current inputs (`reuse_publication`). A verified reuse returns the
+    outcome `reused` and writes no plan, no claim and no staged output.
+    """
     from database.clickhouse import get_collection_client
     from tasks import ocr_phases
     from tasks.P3_parse_files import ocr_detection
-    from tasks.P3_parse_files.pdf_parts import source_parts, source_digest, live_hashes
+    from tasks.P3_parse_files.pdf_parts import live_hashes
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
     from tasks.text_sources import PDF_SEGMENTATION_VERSION
     cd, h = params.collection_dataset, file.item_hash
@@ -256,6 +280,11 @@ def _execute_file(params, file, total, selection=None):
         was_pinned = plan is not None
         view = capability_view()
         render_failed = []
+        expected, parts, revision = source_state(client, cd, h, kind, file)
+        if plan is None and reuse and not waiting_engines(view):
+            current = reuse_publication(client, params, h, kind, expected, revision, view, selection, total)
+            if current is not None:
+                return completion(current, "reused")
         if plan is None:
             require_observed(view)
             with ocr_phases.phase(params.op_id, h, "detection", parent=total):
@@ -266,16 +295,6 @@ def _execute_file(params, file, total, selection=None):
                         raise
                     # A page that does not render keeps its earlier text, or fails the file.
                     render_failed = sorted(error.pages)
-        if kind == "image":
-            expected = [1]
-            parts = [dict(part_index=1, first_page=1, last_page=1, s3_path="", size_bytes=file.file_size_bytes)]
-            revision = h
-        else:
-            expected = ocr_detection.stored_pdf_pages(client, cd, h, kind)
-            parts = source_parts(client, cd, h, kind)
-            if not parts:
-                raise RuntimeError("Automatic OCR requires prepared PDF source parts")
-            revision = source_digest(parts, parts[-1]["last_page"], expected)
         if plan is None:
             rows = detection_rows(client, cd, h, kind, expected)
             if sorted([row["page_id"] for row in rows] + render_failed) != sorted(expected):
@@ -417,6 +436,266 @@ def completion(plan, outcome="published"):
     return dict(outcome=outcome, digest=plan["plan_digest"], epoch=int(plan["claim_version"]))
 
 
+# ---- reuse of the applied publication ------------------------------------------------------
+#
+# A source that is processed again (an upload of a dataset, the `unfinished` update, a
+# selection row) keeps its applied publication when nothing that decides the output changed.
+# `reuse_publication` compares, and the `reuse_ocr_plan` command of the metadata coordinator
+# completes the reuse only while the publication epoch is unchanged.
+
+#: The mode of an advanced selection. Its coverage comes from the advanced settings.
+ADVANCED_MODE = "advanced"
+
+
+class ReuseRefused(Exception):
+    """The applied publication of a source cannot be reused. The message is the reason."""
+
+
+def wanted_advanced(selection: dict | None) -> list | None:
+    """The advanced coverage that a run requires, or None when the run cannot reuse.
+
+    A base, repair or retry run requires no advanced coverage. No code computes the coverage
+    of the advanced settings yet, so an advanced run reuses nothing.
+    """
+    if (selection or {}).get("mode") == ADVANCED_MODE:
+        return None
+    return []
+
+
+def plan_advanced(plan: dict) -> list:
+    """The advanced coverage of a stored plan. A plan without the field has none."""
+    return sorted(plan.get("advanced_coverage") or [])
+
+
+def plan_page_pairs(plan: dict) -> tuple[dict, set]:
+    """`({(engine, languages): pages}, retained pages)` of the output of a plan.
+
+    The pairs come from the recognition passes and the adopted entries, so a plan of policy
+    2 without `document_decision`, whose pages hold only adopted entries, gives the engines
+    of its effective output too. Retained text is listed apart.
+    """
+    pairs, retained = {}, set()
+    for page in plan["pages"]:
+        for item in page.get("passes", []) + page.get("adopted", []):
+            pairs.setdefault((item["engine"], item["languages"]), set()).add(int(page["page_id"]))
+        if page.get("retained"):
+            retained.add(int(page["page_id"]))
+    return pairs, retained
+
+
+def compare_decision(plan: dict, rows: list[dict], expected: list[int], installed: dict) -> None:
+    """Raise `ReuseRefused` when the current decision of the source differs from the plan.
+
+    `rows` are the current detection rows. They must cover the eligible pages `expected`.
+    A plan with `document_decision` must have the current `decision_identity`, so a change of
+    the box counts alone refuses the reuse. Every plan must give the required passes of the
+    decision to exactly the pages with text. Retained text is allowed on pages without text.
+    """
+    if sorted(row["page_id"] for row in rows) != sorted(expected):
+        raise ReuseRefused("detection_incomplete")
+    if sorted(int(page["page_id"]) for page in plan["pages"]) != sorted(expected):
+        raise ReuseRefused("pages_changed")
+    decision = file_decision(plan["source_kind"], rows, installed)
+    if decision["status"] not in ("ready", "no_text"):
+        raise ReuseRefused("decision_not_ready")
+    stored = plan.get("document_decision")
+    if stored is not None and stored.get("decision_identity") != decision["decision_identity"]:
+        raise ReuseRefused("decision_changed")
+    text = {int(row["page_id"]) for row in rows if row["has_text"]}
+    required = {(item["engine"], item["languages"]) for item in decision["passes"]} if text else set()
+    pairs, retained = plan_page_pairs(plan)
+    if set(pairs) != required:
+        raise ReuseRefused("passes_changed")
+    if any(pages != text for pages in pairs.values()):
+        raise ReuseRefused("page_set_changed")
+    if retained & text:
+        raise ReuseRefused("retained_text_page")
+
+
+def open_repair(client, cd: str, h: str, applied_revision: int) -> str:
+    """The reason of an outstanding repair of the source, or an empty string.
+
+    An open repair mark, or an `OcrRecoveryUnresolved` error after the applied plan, is
+    outstanding.
+    """
+    from tasks.ocr_repair_marks import open_marks
+    if open_marks(client, cd, [h]):
+        return "repair_mark_open"
+    failed = client.query(
+        "SELECT count() FROM processing_errors FINAL WHERE collection_dataset = {cd:String} AND hash = {h:String} "
+        "AND task_name = 'run_automatic_ocr_files' AND position(error_logs, 'OcrRecoveryUnresolved') > 0 "
+        "AND toUInt64(toUnixTimestamp(timestamp)) * 1000000 > {r:UInt64}",
+        parameters={"cd": cd, "h": h, "r": int(applied_revision)}).result_rows
+    return "repair_pending" if failed and failed[0][0] else ""
+
+
+def current_applied_plan(client, cd: str, h: str):
+    """`(plan, revision)` of the newest plan row of the source when its state is `applied`, else None."""
+    rows = client.query("SELECT plan_json, state, revision FROM automatic_ocr_plans FINAL "
+        "WHERE collection_dataset = {cd:String} AND hash = {h:String} ORDER BY revision DESC LIMIT 1",
+        parameters={"cd": cd, "h": h}).result_rows
+    if not rows or rows[0][1] != "applied":
+        return None
+    return json.loads(rows[0][0]), int(rows[0][2])
+
+
+def verify_current_publication(client, params, h: str, plan: dict) -> int:
+    """Return the publication epoch of the applied `plan` when the live output is its output.
+
+    The newest `published` receipt must name the plan. The staged outputs must cover the
+    plan (`verify_coverage`). The live OCR labels must be the labels of the plan, with the
+    stored text. The live part and result rows must be the rows of the plan
+    (`verify_live_publication`), and no other pair may have a live result or part. Any
+    difference raises `ReuseRefused`.
+    """
+    cd, kind = params.collection_dataset, plan["source_kind"]
+    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
+        "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
+        "AND output_kind = 'automatic_ocr' AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
+        parameters={"cd": cd, "h": h}).result_rows
+    if not rows or rows[0][0] != plan["plan_digest"]:
+        raise ReuseRefused("publication_changed")
+    epoch = int(rows[0][1])
+    outputs = read_outputs(client, plan)
+    if set(outputs) != expected_identities(plan, plan.get("source_parts") or []):
+        raise ReuseRefused("staged_output_incomplete")
+    try:
+        verify_coverage(plan, outputs)
+    except RuntimeError as exc:
+        raise ReuseRefused("coverage_changed") from exc
+    sources = publication_sources(plan, outputs)
+    labels = {row[0] for row in client.query(
+        "SELECT DISTINCT extracted_by FROM text_content WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
+        "AND (startsWith(extracted_by, 'ocr_') OR startsWith(extracted_by, 'pdfocr_'))",
+        parameters={"cd": cd, "h": h}).result_rows}
+    if not labels <= set(sources):
+        raise ReuseRefused("labels_changed")
+    groups = {}
+    for output in outputs.values():
+        groups.setdefault((output["engine"], output["languages"]), []).append(output)
+    try:
+        verify_text_publication(client, params, h, publication_rows(client, cd, h, kind, sources))
+        verify_live_publication(client, params, h, kind, groups)
+    except RuntimeError as exc:
+        raise ReuseRefused("publication_differs") from exc
+    layout = set(part_layout(kind, groups))
+    results = {tuple(row) for row in client.query(
+        "SELECT DISTINCT engine, languages FROM pdf_ocr_results FINAL WHERE collection_dataset = {cd:String} "
+        "AND pdf_hash = {h:String} AND is_deleted = 0", parameters={"cd": cd, "h": h}).result_rows}
+    parts = {tuple(row) for row in client.query(
+        "SELECT DISTINCT engine, languages FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND is_deleted = 0", parameters={"cd": cd, "h": h}).result_rows}
+    if results != layout or not parts <= layout:
+        raise ReuseRefused("results_changed")
+    return epoch
+
+
+def verify_live_objects(collectionname: str, plan: dict, outputs: dict) -> None:
+    """Raise `ReuseRefused` when an object of a live part is absent or has another size.
+
+    A store error other than an absent object raises, because it proves nothing about the object.
+    """
+    from database.s3 import collection_bucket, get_s3_client
+    groups = {}
+    for output in outputs.values():
+        groups.setdefault((output["engine"], output["languages"]), []).append(output)
+    bucket, objects = collection_bucket(collectionname), get_s3_client()
+    for values in groups.values():
+        for value, _, _ in artifact_rows(plan["source_kind"], values):
+            if not value.get("blob_key"):
+                continue
+            try:
+                stored = objects.stat_object(bucket, value["blob_key"])
+            except Exception as exc:  # noqa: BLE001 -- only an absent object refuses the reuse
+                if getattr(exc, "code", "") in ("NoSuchKey", "NoSuchBucket"):
+                    raise ReuseRefused("object_missing") from exc
+                raise
+            if stored.size != value["size_bytes"] or stored.size <= 0:
+                raise ReuseRefused("object_changed")
+
+
+def compare_publication(client, params, h, kind, expected, revision, view, selection) -> tuple[dict, int]:
+    """Return `(plan, epoch)` of the applied publication that the run can reuse. Raise `ReuseRefused` otherwise.
+
+    Every one of these must match: the applied plan of the source with an accepted policy
+    and capability digest, the source kind and revision, the mode and the advanced coverage
+    (`wanted_advanced`), the repair state (`open_repair`), the decision and its page sets
+    (`compare_decision`), and the live publication (`verify_current_publication`,
+    `verify_live_objects`).
+    """
+    cd = params.collection_dataset
+    found = current_applied_plan(client, cd, h)
+    if found is None:
+        raise ReuseRefused("no_applied_plan")
+    plan, applied_revision = found
+    installed = installed_models(view)
+    if int(plan.get("policy_version", 0)) not in ACCEPTED_POLICY_VERSIONS:
+        raise ReuseRefused("policy_changed")
+    if plan.get("capability_digest") not in accepted_capability_digests(installed):
+        raise ReuseRefused("capability_changed")
+    if plan.get("source_kind") != kind or plan.get("source_revision") != revision:
+        raise ReuseRefused("source_changed")
+    wanted = wanted_advanced(selection)
+    if wanted is None or plan_advanced(plan) != sorted(wanted):
+        raise ReuseRefused("advanced_coverage_changed")
+    repair = open_repair(client, cd, h, applied_revision)
+    if repair:
+        raise ReuseRefused(repair)
+    compare_decision(plan, detection_rows(client, cd, h, kind, expected), expected, installed)
+    epoch = verify_current_publication(client, params, h, plan)
+    verify_live_objects(params.collectionname, plan, read_outputs(client, plan))
+    return plan, epoch
+
+
+def reuse_publication(client, params, h, kind, expected, revision, view, selection, total):
+    """Reuse the applied publication of a source, or return None.
+
+    It compares (`compare_publication`), then completes the reuse through the `reuse_ocr_plan`
+    command of the metadata coordinator. The command compares the publication epoch and the
+    live output again, so a publication between the comparison and the command refuses the
+    reuse. The `reuse` phase line holds the result `reused` or `refused` and the `reason`.
+    """
+    from tasks import ocr_phases
+    from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
+    with ocr_phases.phase(params.op_id, h, "reuse", parent=total) as record:
+        try:
+            plan, epoch = compare_publication(client, params, h, kind, expected, revision, view, selection)
+        except ReuseRefused as exc:
+            record.result, record.extra["reason"] = "refused", str(exc)
+            return None
+        done = send_command(GenerationCommand(params.collectionname, h, "reuse_ocr_plan", owner_op=params.op_id,
+            manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"],
+                                     publication_epoch=epoch)).encode()))
+        if not done:
+            record.result, record.extra["reason"] = "refused", "publication_changed"
+            return None
+        record.result, record.reused = "reused", 1
+        return dict(plan, claim_version=epoch)
+
+
+def reuse_automatic_plan(client, command) -> int:
+    """Complete a reuse under the single-consumer metadata coordinator: 1 when it holds, else 0.
+
+    The newest plan row of the source must still be the applied plan of the manifest, no
+    repair mark may be open, and `verify_current_publication` must give the epoch of the
+    manifest. The command writes nothing.
+    """
+    from tasks.P3_parse_files.batch_runner import StageBatchParams
+    from tasks.ocr_repair_marks import open_marks
+    values = json.loads(command.manifest)
+    found = current_applied_plan(client, values["dataset"], command.file_hash)
+    if found is None or found[0]["plan_digest"] != values["plan_digest"]:
+        return 0
+    if open_marks(client, values["dataset"], [command.file_hash]):
+        return 0
+    params = StageBatchParams(command.collectionname, values["dataset"], "", op_id=command.owner_op)
+    try:
+        epoch = verify_current_publication(client, params, command.file_hash, found[0])
+    except ReuseRefused:
+        return 0
+    return int(epoch == int(values["publication_epoch"]))
+
+
 def stage_adoptions(client, params, file, plan, pending, outputs, clock):
     """Stage adopted earlier results after recognition output. No OCR request runs."""
     import tempfile
@@ -430,24 +709,26 @@ def stage_adoptions(client, params, file, plan, pending, outputs, clock):
             outputs[job["identity"]] = output
 
 
-def execute_file(params, file, selection: dict | None = None, contract: int = 0):
+def execute_file(params, file, selection: dict | None = None, contract: int = 0, reuse: bool | None = None):
     """Retain failure provenance while transport failures remain retryable.
 
     The `file` phase line holds the time of the whole file and the sum of its request
     counts. Its result is `reused` when the file made no OCR request and used staged or
-    adopted output.
+    adopted output, or reused the applied publication.
 
-    It returns the plan digest. With `contract = 2` it returns the `completion` entry, and
-    writes no `prepared` receipt for the outcome `reused`. A `selection` binds the claim to
-    the run (`claim_identity`).
+    It returns the plan digest. With `contract = 2` it returns the `completion` entry. A
+    `selection` binds the claim to the run (`claim_identity`). `reuse` allows the reuse of
+    the applied publication (`reuse_publication`). It defaults to `contract == 2`. The
+    outcome `reused` writes no `prepared` receipt, so the ingestion verification does not
+    apply the plan again.
     """
     from tasks import ocr_phases
     claim = (claim_identity(params.op_id, selection, "image" if "image" in file.routes else file.source_kind)
              if selection else None)
     try:
         with ocr_phases.phase(params.op_id, file.item_hash, "file") as total:
-            entry = _execute_file(params, file, total, selection)
-            if not (contract == 2 and entry["outcome"] == "reused"):
+            entry = _execute_file(params, file, total, selection, contract == 2 if reuse is None else reuse)
+            if entry["outcome"] != "reused":
                 from database.clickhouse import get_collection_client, insert_durable
                 with get_collection_client(params.collectionname) as client:
                     insert_durable(client, "processing_output_receipts", [[params.collection_dataset, file.item_hash,
@@ -983,7 +1264,10 @@ def retire_superseded(client, params, h, keep_sources, keep_parts):
 @activity.defn
 @with_heartbeat
 def automatic_ocr_batch(params: StageBatchParams) -> BatchResult:
-    """Run bounded files with durable page decisions and resumable output requests."""
+    """Run bounded files with durable page decisions and resumable output requests.
+
+    A file whose applied publication matches the current inputs is reused (`reuse_publication`).
+    """
     return run_batch("automatic_ocr_batch", params.files, key=lambda file: file.item_hash,
-                     size=lambda file: file.file_size_bytes, step=lambda file: execute_file(params, file),
+                     size=lambda file: file.file_size_bytes, step=lambda file: execute_file(params, file, reuse=True),
                      task_name="automatic_ocr")

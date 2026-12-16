@@ -67,6 +67,7 @@ Record the availability, the origin, the first owner operation, the selection ti
 Run a scoped automatic OCR run only on the sources of one complete selection generation, after a `(hash, source kind)` cursor. Do not run unfinished plans or remove PDF members in it.
 Bind each claim of a scoped run to its step, mode, source kind and generation, so that two runs of one operation do not share a claim.
 Return one outcome for each source of a scoped run: published, reused or terminal. Keep the source pending until a verified outcome.
+Reuse the applied publication of a source in a scoped run and in ingestion when the plan identity, the source revision, the mode and advanced coverage, the repair state, the document decision, the passes with their page sets and the live publication with its objects match the current inputs. Refuse the reuse while a repair is open or the plan is not applied. Complete the reuse through the metadata coordinator only while the publication epoch is unchanged. Write no plan, claim, staged output or prepared receipt for a reused source.
 Read the EasyOCR groups from the fixed list that the EasyOCR image installs and reports. No setting selects OCR languages.
 Give every page with text of one PDF the same OCR pass from a vote of its eligible pages, weighted by detection box counts.
 Give the first language of the winning script when its share is at least 0.6 and Tesseract has its model. Give the script model otherwise. Never build a pass of two languages.

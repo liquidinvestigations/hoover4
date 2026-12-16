@@ -463,6 +463,7 @@ The listing, execution and verification activities receive the selection, and ea
 Without `contract = 2` it returns `{hash: plan digest}`.
 Only `published` sources go to publication and verification.
 `verify_automatic_ocr_files` sets the selection row to `applied` after the apply command, so a row stays `pending` until a verified outcome.
+A source whose applied publication matches its current inputs gets the outcome `reused`, and `run_automatic_ocr_files` sets its row to `reused`. The conditions are in the Readme of [P3_parse_files](../P3_parse_files/Readme.md).
 A run without a selection calls no patch for it and keeps its earlier commands.
 A change of another stage version in the capability digest selects every applied file again.
 Execution then reconciles each file and requests OCR only for pages without a current compatible result.

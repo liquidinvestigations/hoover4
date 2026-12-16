@@ -156,3 +156,70 @@ def test_a_scoped_publication_reaches_verification_and_its_row(search_collection
         assert selection_states(client, "g-base") == [("image", "image", "applied")]
         assert client.query("SELECT fingerprint FROM processing_output_receipts FINAL WHERE stage = 'published'").result_rows == [
             ("operation/ocr/base/image/g-base",)]
+
+
+def test_an_applied_publication_is_reused_without_a_plan_or_a_claim(search_collection, tmp_path, monkeypatch):
+    from tasks.P_admin.automatic_ocr import run_automatic_ocr_files
+    from tasks.P3_parse_files import table_generations
+    calls = services(monkeypatch)
+    monkeypatch.setattr(admin_automatic, "capability_view", automatic.capability_view)
+    name = search_collection
+    base = {"generation_id": "g-base", "mode": "base", "origin_mode": ""}
+    with clickhouse.get_collection_client(name) as client:
+        seed(client)
+        client.insert("image", [["dataset", "image"]], column_names=["collection_dataset", "image_hash"])
+        client.insert("blobs", [["dataset", "image", 5, 1]],
+                      column_names=["collection_dataset", "blob_hash", "blob_size_bytes", "stored_in_clickhouse"])
+        client.insert("blob_values", [["dataset", "image", "image"]], column_names=["collection_dataset", "blob_hash", "blob_value"])
+        generation(client, base, [("image", "image", "pending")])
+    scope = AutomaticOcrScope(name, "dataset", "operation", hashes=["image"], selection=base, contract=2)
+    entry = run_automatic_ocr_files(scope)["image"]["image"]
+    assert entry["outcome"] == "published" and calls == [("tesseract", "Latin")]
+    # The dependent verification ends with this command.
+    table_generations.send_command(table_generations.GenerationCommand(name, "image", "apply_ocr_plan",
+        owner_op="operation", manifest=json.dumps(dict(dataset="dataset", plan_digest=entry["digest"],
+        publication_epoch=1, claim="operation/ocr/base/image/g-base")).encode()))
+
+    def counts(client):
+        return (client.query("SELECT count() FROM automatic_ocr_plans").result_rows[0][0],
+                client.query("SELECT count() FROM automatic_ocr_output").result_rows[0][0],
+                client.query("SELECT stage, count() FROM processing_output_receipts GROUP BY stage ORDER BY stage").result_rows)
+
+    with clickhouse.get_collection_client(name) as client:
+        before = counts(client)
+        second = {"generation_id": "g-second", "mode": "base", "origin_mode": ""}
+        generation(client, second, [("image", "image", "pending")])
+    # A second scoped run: the publication is reused, the row is `reused`, and nothing is written.
+    result = run_automatic_ocr_files(AutomaticOcrScope(name, "dataset", "operation-2", hashes=["image"],
+                                                       selection=second, contract=2))
+    assert result == {"image": {"image": dict(outcome="reused", digest=entry["digest"], epoch=1)}}
+    assert calls == [("tesseract", "Latin")]
+    with clickhouse.get_collection_client(name) as client:
+        assert counts(client) == before
+        assert selection_states(client, "g-second") == [("image", "image", "reused")]
+        assert client.query("SELECT state FROM automatic_ocr_plans FINAL").result_rows == [("applied",)]
+    # The ingestion path reuses too, and writes no prepared receipt.
+    scope3, file = image_scope(name, tmp_path)
+    assert automatic.execute_file(scope3, file, reuse=True) == entry["digest"]
+    with clickhouse.get_collection_client(name) as client:
+        assert counts(client) == before
+    # A publication between the comparison and the command refuses the reuse.
+    original = table_generations.send_command
+
+    def competing(command):
+        if command.action == "reuse_ocr_plan":
+            with clickhouse.get_collection_client(name) as client:
+                client.insert("processing_output_receipts", [["dataset", "image", "automatic_ocr", "other", "rival",
+                    "published", "rival", 2]], column_names=["collection_dataset", "file_hash", "output_kind",
+                    "output_identity", "fingerprint", "stage", "op_id", "receipt_version"],
+                    settings={"async_insert": 1, "wait_for_async_insert": 1})
+        return original(command)
+
+    monkeypatch.setattr(table_generations, "send_command", competing)
+    with clickhouse.get_collection_client(name) as client:
+        plan, _revision = automatic.current_applied_plan(client, "dataset", "image")
+        from tasks.P3_parse_files.batch_runner import StageBatchParams
+        params = StageBatchParams(name, "dataset", "", op_id="operation-3")
+        from tasks import ocr_phases
+        assert automatic.reuse_publication(client, params, "image", "image", [1], "image", automatic.capability_view(),
+                                           None, ocr_phases.PhaseRecord()) is None
