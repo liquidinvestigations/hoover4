@@ -38,9 +38,63 @@ class TableGenerationCommand:
             retry_policy=RetryPolicy(maximum_attempts=3))
 
 
+#: The automatic OCR commands. Each logs an `[ocr-phase]` line with its queue and run times.
+OCR_ACTIONS = ("claim_ocr_plan", "publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan")
+
+
+async def command_times(handle) -> tuple[int, int]:
+    """Return `(queue_ms, run_ms)` of a command workflow.
+
+    The queue time runs from the start of the workflow to the start of its activity. The run
+    time runs from the start of the activity to its end, or to now while it runs. An activity
+    that did not start has the run time 0.
+    """
+    from datetime import datetime, timezone
+    from temporalio.api.enums.v1 import PendingActivityState
+    history = await handle.fetch_history()
+    opened = started = closed = None
+    for event in history.events:
+        when = event.event_time.ToDatetime()
+        opened = opened or when
+        if event.HasField("activity_task_started_event_attributes"):
+            started = when
+        elif any(event.HasField(f"activity_task_{end}_event_attributes")
+                 for end in ("completed", "failed", "timed_out", "canceled")):
+            closed = when
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if started is None:
+        closed = None
+        description = await handle.describe()
+        for pending in description.raw_description.pending_activities:
+            if pending.state == PendingActivityState.PENDING_ACTIVITY_STATE_STARTED:
+                started = pending.last_started_time.ToDatetime()
+    if opened is None:
+        return 0, 0
+    if started is None:
+        return _ms(now - opened), 0
+    return _ms(started - opened), _ms((closed or now) - started)
+
+
+def _ms(delta) -> int:
+    return max(0, int(delta.total_seconds() * 1000))
+
+
 def send_command(command: GenerationCommand, *, deadline_seconds: float = 120) -> int:
-    """Wait for a short command without retaining cell data in workflow history."""
-    from tasks import temporal_client
+    """Wait for a short command without retaining cell data in workflow history.
+
+    An automatic OCR command logs one `[ocr-phase]` line: the whole wait in `ms`, and the
+    `queue_ms` and `run_ms` of the command workflow. A passed deadline logs `error=TimeoutError`
+    with both times, so the line shows whether the command waited in the queue or ran.
+    """
+    from tasks import ocr_phases, temporal_client
+    timing = {}
+    observed = command.action in OCR_ACTIONS
+
+    async def times(handle):
+        try:
+            timing["queue_ms"], timing["run_ms"] = await asyncio.wait_for(command_times(handle), 10)
+        except Exception:  # noqa: BLE001 - the times are diagnostics, the command result stays unchanged
+            pass
 
     async def send():
         import time
@@ -49,9 +103,11 @@ def send_command(command: GenerationCommand, *, deadline_seconds: float = 120) -
         client = await asyncio.wait_for(temporal_client.connect(TEMPORAL_ADDRESS), CONNECT_TIMEOUT_SECONDS)
         workflow_id = f"table-generation-{command.collectionname}-{command.file_hash}"
         deadline = time.monotonic() + deadline_seconds
-        owned = None
+        owned = current = None
 
         async def wait_result(handle):
+            nonlocal current
+            current = handle
             task = asyncio.create_task(handle.result())
             try:
                 while not task.done():
@@ -72,7 +128,10 @@ def send_command(command: GenerationCommand, *, deadline_seconds: float = 120) -
                         TableGenerationCommand.run, command, id=workflow_id,
                         task_queue="processing-common-queue", rpc_timeout=START_RPC_TIMEOUT,
                         id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE)
-                    return await wait_result(owned)
+                    result = await wait_result(owned)
+                    if observed:
+                        await times(owned)
+                    return result
                 except WorkflowAlreadyStartedError:
                     try:
                         await wait_result(client.get_workflow_handle(workflow_id))
@@ -81,7 +140,9 @@ def send_command(command: GenerationCommand, *, deadline_seconds: float = 120) -
                     except Exception:
                         stop_if_worker_is_stopping()
             raise TimeoutError("The metadata command exceeded its deadline")
-        except BaseException:
+        except BaseException as exc:
+            if observed and isinstance(exc, TimeoutError) and current is not None:
+                await times(current)
             if owned is not None:
                 try:
                     await asyncio.wait_for(owned.cancel(rpc_timeout=START_RPC_TIMEOUT), 30)
@@ -89,7 +150,21 @@ def send_command(command: GenerationCommand, *, deadline_seconds: float = 120) -
                     pass
             raise
 
-    return asyncio.run(send())
+    if not observed:
+        return asyncio.run(send())
+    started = ocr_phases.clock()
+    result, error = "failed", None
+    try:
+        value = asyncio.run(send())
+        result = "ok"
+        return value
+    except BaseException as exc:
+        error = type(exc).__name__
+        raise
+    finally:
+        ocr_phases.emit(command.owner_op, command.file_hash, command.action, (ocr_phases.clock() - started) * 1000,
+                        result=result, queue_ms=timing.get("queue_ms", "unavailable"),
+                        run_ms=timing.get("run_ms", "unavailable"), error=error)
 
 
 def _record(client, command, generation, state):

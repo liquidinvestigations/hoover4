@@ -13,6 +13,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, CancelledErro
 
 with workflow.unsafe.imports_passed_through():
     from tasks.heartbeat import ACTIVITY_MAX_ATTEMPTS, HEARTBEAT_TIMEOUT
+    from tasks.ocr_phases import format_line as ocr_phase_line, group_scope
     from tasks.host_queue import claim_plan_host, execute_pinned, plan_host_claimed
     from tasks.P_admin.activities import (
         CollectionDatabaseParams,
@@ -209,6 +210,18 @@ OCR_RUN_PLAN_WINDOW = 16
 AUTOMATIC_OCR_FILE_WINDOW = 4
 
 
+def _log_ocr_phase(op_id: str, hashes: list, phase: str, started, result: str, error: str | None = None) -> None:
+    """Log one `[ocr-phase]` line for the publication of a group of files.
+
+    The time runs from `started` to the current workflow time. A replay logs nothing, and
+    the line adds no workflow command.
+    """
+    ms = (workflow.now() - started).total_seconds() * 1000
+    workflow.logger.info("%s", ocr_phase_line(op_id, "-", 0, hashes[0] if len(hashes) == 1 else "", "",
+                                              group_scope(len(hashes)), phase, ms, 0, result,
+                                              dict(files=len(hashes), error=error)))
+
+
 @workflow.defn
 class RerunOcr:
     """Bring every OCR target of a dataset to done: the work of the OCR update step.
@@ -294,7 +307,9 @@ class RerunOcr:
         scope.plans = await workflow.execute_activity("run_automatic_ocr_files", scope,
                                         task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
         plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, hashes[0])
+        published = workflow.now()
         await OcrRunPlan()._text_steps(plan, hashes, suffix="-automatic", strict=True)
+        _log_ocr_phase(params.op_id, hashes, "publication", published, "ok")
         await workflow.execute_activity("verify_automatic_ocr_files", scope, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
         workflow.continue_as_new(dataclasses.replace(params, after=hashes[-1], plans=params.plans + 1,
                                                        automatic_files=params.automatic_files + len(hashes)))
@@ -394,16 +409,22 @@ class RerunOcr:
         succeeded = [h for h in hashes if h not in failed_hashes]
         fallback = False
         if succeeded:
+            published = workflow.now()
             try:
                 await self._publish_automatic(params, scope, succeeded, plans, f"-automatic-page-{succeeded[0]}")
+                _log_ocr_phase(params.op_id, succeeded, "publication", published, "ok")
             except Exception as exc:  # noqa: BLE001 - a page failure falls back to single files
+                _log_ocr_phase(params.op_id, succeeded, "publication", published, "failed", type(exc).__name__)
                 if is_cancellation(exc):
                     raise
                 fallback = True
                 workflow.logger.warning("OCR publication of a page failed, files are published alone: %s", exc)
+                published = workflow.now()
                 singles = await run_with_window(
                     [lambda h=h: self._publish_automatic(params, scope, [h], plans, f"-automatic-file-{h}")
                      for h in succeeded], params.ocr_window or AUTOMATIC_OCR_FILE_WINDOW)
+                _log_ocr_phase(params.op_id, succeeded, "publication_fallback", published,
+                               "failed" if any(isinstance(item, BaseException) for item in singles) else "ok")
                 for file_hash, result in zip(succeeded, singles):
                     if isinstance(result, BaseException):
                         if is_cancellation(result):

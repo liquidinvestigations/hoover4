@@ -194,12 +194,16 @@ class Batch:
             "/* errors */ SELECT DISTINCT hash FROM processing_errors FINAL WHERE collection_dataset = {cd:String} "
             "AND hash IN {h:Array(String)} AND task_name = {t:String}", {**p, "t": DETECTION_ERROR_TASK})} \
             if has("processing_errors") else set()
+        #: The size of the earlier OCR output that this batch loaded: raw results, stored
+        #: part texts and staged automatic outputs.
+        self.payload_count, self.payload_bytes = 0, 0
         self.raw = defaultdict(list)
         if has("raw_ocr_results"):
             for h, engine, languages, payload in _rows(client,
                     "/* raw */ SELECT image_hash, engine, languages, raw_json FROM raw_ocr_results FINAL "
                     "WHERE collection_dataset = {cd:String} AND image_hash IN {h:Array(String)}", p):
                 self.raw[h].append((engine, languages, payload))
+                self._count_payload(payload)
         self.results = defaultdict(list)
         if has("pdf_ocr_results"):
             c = schema.column
@@ -224,6 +228,7 @@ class Batch:
                     f"part_index, first_page, last_page, blob_key, size_bytes, page_numbers, page_texts, borrows_source, "
                     f"{layer}, is_deleted, updated_at FROM pdf_ocr_parts WHERE collection_dataset = {{cd:String}} "
                     "AND hash IN {h:Array(String)}) GROUP BY hash, source_kind, engine, languages, segmentation, part_index", p):
+                self._count_payload(*latest[5])
                 self.ocr_parts[h].append(dict(source_kind=k, engine=engine, languages=languages,
                     segmentation=int(segmentation), part_index=int(index), **dict(zip(
                         ("first_page", "last_page", "blob_key", "size_bytes", "page_numbers", "page_texts",
@@ -243,6 +248,7 @@ class Batch:
                     "/* outputs */ SELECT hash, plan_digest, output_id, payload FROM automatic_ocr_output FINAL "
                     "WHERE collection_dataset = {cd:String} AND hash IN {h:Array(String)} "
                     "AND output_id != 'publication-metadata'", p):
+                self._count_payload(payload)
                 self.outputs[(h, plan_digest)].append((output_id, json.loads(payload)))
         self.published = defaultdict(set)
         if has("text_content"):
@@ -251,6 +257,10 @@ class Batch:
                     "WHERE collection_dataset = {cd:String} AND file_hash IN {h:Array(String)} "
                     "AND (startsWith(extracted_by, 'ocr_') OR startsWith(extracted_by, 'pdfocr_')) GROUP BY file_hash", p):
                 self.published[h] = set(sources)
+
+    def _count_payload(self, *texts) -> None:
+        self.payload_count += 1
+        self.payload_bytes += sum(len((text or "").encode()) for text in texts)
 
     # ---- evidence -------------------------------------------------------------------------
 

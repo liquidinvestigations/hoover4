@@ -2,6 +2,7 @@
 dependency revision of NER and vectors."""
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -59,7 +60,7 @@ def ocr_run(monkeypatch):
     monkeypatch.setattr(ocr_workflows.workflow, "execute_child_workflow", child)
     monkeypatch.setattr(ocr_workflows.workflow, "patched", lambda _name: True)
     monkeypatch.setattr(ocr_workflows.workflow, "continue_as_new", continued)
-    monkeypatch.setattr(ocr_workflows.workflow, "now", lambda: None)
+    monkeypatch.setattr(ocr_workflows.workflow, "now", lambda: datetime(2026, 1, 1))
     monkeypatch.setattr(ocr_workflows.workflow, "info", lambda: SimpleNamespace(run_id="fixture-run"))
     monkeypatch.setattr(ocr_workflows.workflow, "logger", __import__("logging").getLogger("test"))
     from tasks.P3_parse_files import parse_common

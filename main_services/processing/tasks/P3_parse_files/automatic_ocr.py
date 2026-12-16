@@ -153,8 +153,9 @@ def record_published_claim(client, plan):
         column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id", "receipt_version"])
 
 
-def _execute_file(params, file):
+def _execute_file(params, file, total):
     from database.clickhouse import get_collection_client
+    from tasks import ocr_phases
     from tasks.P3_parse_files import ocr_detection
     from tasks.P3_parse_files.pdf_parts import source_parts, source_digest, live_hashes
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
@@ -167,7 +168,8 @@ def _execute_file(params, file):
         plan = pinned_plan(client, cd, h, params.op_id)
         was_pinned = plan is not None
         if plan is None:
-            ocr_detection._detect_file(params, file)
+            with ocr_phases.phase(params.op_id, h, "detection", parent=total):
+                ocr_detection._detect_file(params, file)
             rows = detection_rows(client, cd, h, kind)
         if kind == "image":
             expected = [1]
@@ -195,7 +197,9 @@ def _execute_file(params, file):
                 from temporalio.exceptions import ApplicationError
                 raise ApplicationError("Automatic OCR has incomplete script coverage", type="OcrCoverageUnavailable", non_retryable=True)
             if kind != "image":
-                parts = bounded_source_parts(client, params, file, parts, revision)
+                with ocr_phases.phase(params.op_id, h, "split", parent=total) as record:
+                    parts = bounded_source_parts(client, params, file, parts, revision)
+                    record.extra["parts"] = len(parts)
             plan["source_parts"] = parts
             stored = client.query("SELECT count() FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
                 "AND hash = {h:String} AND plan_digest = {p:String}", parameters={"cd": cd, "h": h, "p": plan["plan_digest"]}).result_rows
@@ -221,20 +225,32 @@ def _execute_file(params, file):
         clock = HeartbeatClock()
         for identity, engine, languages, part, pages in jobs:
             clock.beat(f"Automatic OCR {h[:8]} {part['part_index']}")
-            if identity in outputs:
-                continue
-            if kind == "image":
-                output = image_output(params, file, engine, languages, plan)
-            elif pages:
-                output = pdf_output(params, file, engine, languages, part, pages, plan)
-            else:
-                output = dict(engine=engine, languages=languages, part=part, pages=[], borrowed=False,
-                              blob_key=part["s3_path"].split("/", 3)[-1], size_bytes=part["size_bytes"])
-            save_output(client, plan, identity, output)
-            outputs[identity] = output
+            with ocr_phases.phase(params.op_id, h, "recognize", engine=engine, parent=total,
+                                  part=part["part_index"]) as record:
+                if identity in outputs:
+                    record.result, record.reused = "reused", 1
+                    continue
+                # The counts are set before the request, so a failed request is counted.
+                if kind == "image":
+                    record.requests, record.engine_requests = 1, 1
+                    output = image_output(params, file, engine, languages, plan)
+                    record.requests += int(bool(output.get("blob_key")))
+                elif pages:
+                    record.requests, record.engine_requests = 1, len(pages)
+                    output = pdf_output(params, file, engine, languages, part, pages, plan)
+                else:
+                    output = dict(engine=engine, languages=languages, part=part, pages=[], borrowed=False,
+                                  blob_key=part["s3_path"].split("/", 3)[-1], size_bytes=part["size_bytes"])
+                save_output(client, plan, identity, output)
+                outputs[identity] = output
         pending = [job for job in adoptions if job["identity"] not in outputs]
-        if pending:
-            stage_adoptions(client, params, file, plan, pending, outputs, clock)
+        if adoptions:
+            with ocr_phases.phase(params.op_id, h, "adopt", parent=total) as record:
+                record.reused, record.adopted = len(adoptions) - len(pending), len(pending)
+                if pending:
+                    stage_adoptions(client, params, file, plan, pending, outputs, clock)
+                else:
+                    record.result = "reused"
         if set(outputs) != {job[0] for job in jobs} | {job["identity"] for job in adoptions}:
             raise RuntimeError("Automatic OCR staged output does not cover the pinned plan")
         publish(client, params, file, plan, outputs)
@@ -255,14 +271,23 @@ def stage_adoptions(client, params, file, plan, pending, outputs, clock):
 
 
 def execute_file(params, file):
-    """Retain failure provenance while transport failures remain retryable."""
+    """Retain failure provenance while transport failures remain retryable.
+
+    The `file` phase line holds the time of the whole file and the sum of its request
+    counts. Its result is `reused` when the file made no OCR request and used staged or
+    adopted output.
+    """
+    from tasks import ocr_phases
     try:
-        identity = _execute_file(params, file)
-        from database.clickhouse import get_collection_client, insert_durable
-        with get_collection_client(params.collectionname) as client:
-            insert_durable(client, "processing_output_receipts", [[params.collection_dataset, file.item_hash,
-                "automatic_ocr", identity, params.op_id, "prepared", params.op_id]],
-                column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id"])
+        with ocr_phases.phase(params.op_id, file.item_hash, "file") as total:
+            identity = _execute_file(params, file, total)
+            from database.clickhouse import get_collection_client, insert_durable
+            with get_collection_client(params.collectionname) as client:
+                insert_durable(client, "processing_output_receipts", [[params.collection_dataset, file.item_hash,
+                    "automatic_ocr", identity, params.op_id, "prepared", params.op_id]],
+                    column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id"])
+            if not total.requests and (total.reused or total.adopted):
+                total.result = "reused"
         return identity
     except Exception as exc:
         from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
@@ -374,10 +399,13 @@ def publish(client, params, file, plan, outputs):
     """Verify artifacts and stage language results before the serialized storage command."""
     from tasks.document_language import source_language
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
-    verify_artifacts(params.collectionname, outputs.values())
-    languages = {source: source_language(pages) for source, pages in publication_sources(plan, outputs).items()}
-    output_digest = digest(dict(outputs=outputs, languages=languages))
-    save_output(client, plan, "publication-metadata", dict(languages=languages, output_digest=output_digest))
+    from tasks import ocr_phases
+    with ocr_phases.phase(params.op_id, file.item_hash, "stage_publication") as record:
+        verify_artifacts(params.collectionname, outputs.values())
+        record.extra["artifact_checks"] = sum(1 for item in outputs.values() if item.get("blob_key"))
+        languages = {source: source_language(pages) for source, pages in publication_sources(plan, outputs).items()}
+        output_digest = digest(dict(outputs=outputs, languages=languages))
+        save_output(client, plan, "publication-metadata", dict(languages=languages, output_digest=output_digest))
     send_command(GenerationCommand(params.collectionname, file.item_hash, "publish_ocr_plan", owner_op=params.op_id,
         manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"], output_digest=output_digest)).encode()))
 

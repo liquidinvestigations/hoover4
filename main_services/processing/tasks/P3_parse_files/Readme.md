@@ -175,6 +175,50 @@ Run OCR completes unfinished plans and removes earlier PDF member paths before a
 Selection and indexing require a current live path.
 Multipart readers use `pdf_ocr_parts` and assemble downloads without storing a joined object.
 
+## Automatic OCR logs the time of each phase
+
+Each phase of an automatic OCR file writes one line to the worker log ([ocr_phases.py](../ocr_phases.py)):
+
+```
+[ocr-phase] op=<id> activity=<id> attempt=<n> file=<hash12> engine=<engine> scope=<file|group> phase=<name> ms=<n> requests=<n> result=<ok|reused|failed>
+```
+
+The fixed fields come first, in this order. Optional `key=value` fields follow them.
+A failed phase, also a cancelled one, logs its time up to the failure and `error=<exception type>`.
+A line from the workflow has `activity=-` and `attempt=0`. The Temporal workflow logger adds the workflow details in brackets after the fields.
+A field without a value is `-`. A command time that the worker cannot read is `unavailable`.
+
+| Phase | Scope | Contents | Extra fields |
+|---|---|---|---|
+| `download` | file or group | The source download of the activity | `files`, `bytes` |
+| `prepare` | file | PDF preparation or the image preview | |
+| `detection` | file | OCR detection of the eligible pages | |
+| `history` | file | The load of stored earlier OCR output | `bytes`, `payloads` |
+| `evidence` | file | Raster reads, candidate checks and artifact checks | `candidates`, `artifact_checks` |
+| `classify` | file | The reconciliation decision | |
+| `split` | file | The automatic source ranges of 32 pages | `parts` |
+| `recognize` | file | One request identity of one engine and one part | `part`, `engine_requests`, `reused` |
+| `adopt` | file | The staging of adopted earlier results | `adopted`, `reused` |
+| `stage_publication` | file | Artifact checks and the publication metadata | `artifact_checks` |
+| `claim_ocr_plan`, `publish_ocr_plan`, `fail_ocr_plan`, `apply_ocr_plan` | file | The wait for one metadata command | `queue_ms`, `run_ms` |
+| `file` | file | The whole file in the OCR activity | `engine_requests`, `reused`, `adopted` |
+| `publication`, `publication_fallback` | file or group | Regex scan and indexing of the OCR text, and `verify` in an OCR-track run | `files` |
+| `verify` | file or group | The check before the plan becomes applied | `files` |
+
+`requests` counts the calls to the OCR service and the PDF service.
+`engine_requests` counts the pages that an engine recognizes, so one PDF service call can make 32.
+`reused` counts staged outputs that an earlier attempt stored. Such a request has `result=reused` and `requests=0`.
+`adopted` counts staged outputs that the file made from earlier OCR results, without an OCR request.
+A `file` line has `result=reused` when the file made no request and used staged or adopted output.
+The `file` line holds the sum of the request counts of its phases.
+
+The `adopt` time contains the `history` and `evidence` lines of its second evidence read.
+The `verify` time contains its `apply_ocr_plan` lines.
+A command line has three times. `queue_ms` runs from the start of the command workflow to the start of its activity.
+`run_ms` is the execution of the activity. `ms` is the full wait of the sender, with its 120-second deadline.
+A passed deadline logs `error=TimeoutError` with `queue_ms` and `run_ms`.
+Group work logs one line with `scope=group`, `file=-` and the file count in `files`.
+
 ## Image previews are a derived object too
 
 The worker builds ImageMagick 7.1.2-34 from a source archive with a pinned checksum.

@@ -92,29 +92,38 @@ def _stale_reason(candidate, plans: dict, revision: str, current_contract: str, 
 
 
 def read_evidence(client, collectionname: str, cd: str, h: str, kind: str, revision: str,
-                  eligible: list[int], ranges: list[tuple[int, int]], folder: str) -> tuple:
-    """Return `(evidence, described, payloads)` for execution. See the module docstring."""
+                  eligible: list[int], ranges: list[tuple[int, int]], folder: str, op_id: str = "") -> tuple:
+    """Return `(evidence, described, payloads)` for execution. See the module docstring.
+
+    The `history` phase line times the load of the stored earlier output, with its bytes and
+    payload count. The `evidence` phase line times the raster reads and the artifact checks.
+    """
     from database.s3 import get_s3_client
+    from tasks import ocr_phases
     from tasks.automatic_ocr import output_contract
     from tasks.P_admin.ocr_assessment import Batch, Schema, raster_reader_for, stat_states, with_states
     objects = get_s3_client()
-    batch = Batch(client, Schema(client), collectionname, cd, [(h, kind, 0)])
-    payloads = {}
-    evidence, described = batch.evidence(h, kind, raster_reader_for(objects, folder, RASTER_READS), payloads,
-                                         read_retired=False)
-    plans = {plan["plan_digest"]: plan for plan in batch.plans.get(h, [])}
-    contract, legacy = output_contract(), _legacy_stale()
-    preview = _preview_pages(client, cd, h) if kind == "preview" else 0
-    candidates = []
-    for candidate in evidence.candidates:
-        reason = "" if candidate.retired else _stale_reason(candidate, plans, revision, contract, legacy, preview)
-        candidates.append(replace(candidate, retired=reason) if reason else candidate)
-        if reason:
-            described[candidate.candidate_id]["retired"] = reason
-    evidence = replace(evidence, applied=None, source_revision=revision, eligible=tuple(eligible),
-                       source_ranges=tuple(ranges), candidates=tuple(candidates))
-    artifacts = [artifact for candidate in candidates if not candidate.retired for artifact in candidate.artifacts]
-    states, _ = stat_states(objects, artifacts, len(artifacts))
+    with ocr_phases.phase(op_id, h, "history") as record:
+        batch = Batch(client, Schema(client), collectionname, cd, [(h, kind, 0)])
+        record.extra.update(bytes=batch.payload_bytes, payloads=batch.payload_count)
+    with ocr_phases.phase(op_id, h, "evidence") as record:
+        payloads = {}
+        evidence, described = batch.evidence(h, kind, raster_reader_for(objects, folder, RASTER_READS), payloads,
+                                             read_retired=False)
+        plans = {plan["plan_digest"]: plan for plan in batch.plans.get(h, [])}
+        contract, legacy = output_contract(), _legacy_stale()
+        preview = _preview_pages(client, cd, h) if kind == "preview" else 0
+        candidates = []
+        for candidate in evidence.candidates:
+            reason = "" if candidate.retired else _stale_reason(candidate, plans, revision, contract, legacy, preview)
+            candidates.append(replace(candidate, retired=reason) if reason else candidate)
+            if reason:
+                described[candidate.candidate_id]["retired"] = reason
+        evidence = replace(evidence, applied=None, source_revision=revision, eligible=tuple(eligible),
+                           source_ranges=tuple(ranges), candidates=tuple(candidates))
+        artifacts = [artifact for candidate in candidates if not candidate.retired for artifact in candidate.artifacts]
+        states, _ = stat_states(objects, artifacts, len(artifacts))
+        record.extra.update(candidates=len(candidates), artifact_checks=len(artifacts))
     return with_states(evidence, states), described, payloads
 
 
@@ -129,9 +138,12 @@ def reconcile_plan(client, params, file, kind: str, plan: dict, ranges: list[tup
     eligible = [page["page_id"] for page in plan["pages"]]
     with tempfile.TemporaryDirectory(prefix="hoover4-ocr-reconcile-") as folder:
         evidence, described, _ = read_evidence(client, params.collectionname, params.collection_dataset,
-                                               file.item_hash, kind, plan["source_revision"], eligible, ranges, folder)
-    decision = recovery.classify_file(evidence, execution_contract(plan))
-    return apply_decision(plan, decision, evidence)
+                                               file.item_hash, kind, plan["source_revision"], eligible, ranges, folder,
+                                               op_id=params.op_id)
+    from tasks import ocr_phases
+    with ocr_phases.phase(params.op_id, file.item_hash, "classify"):
+        decision = recovery.classify_file(evidence, execution_contract(plan))
+        return apply_decision(plan, decision, evidence)
 
 
 def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recovery.FileEvidence) -> dict:
@@ -211,7 +223,8 @@ def load_payloads(client, params, file, plan: dict, folder: str) -> tuple[dict, 
     eligible = [page["page_id"] for page in plan["pages"]]
     ranges = [(part["first_page"], part["last_page"]) for part in plan["source_parts"]]
     evidence, _, payloads = read_evidence(client, params.collectionname, params.collection_dataset, file.item_hash,
-                                          plan["source_kind"], plan["source_revision"], eligible, ranges, folder)
+                                          plan["source_kind"], plan["source_revision"], eligible, ranges, folder,
+                                          op_id=params.op_id)
     return payloads, {candidate.candidate_id: candidate for candidate in evidence.candidates}
 
 

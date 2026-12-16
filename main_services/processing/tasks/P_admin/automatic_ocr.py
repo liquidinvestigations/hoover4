@@ -92,22 +92,28 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict[str, str]:
                 preview = client.query("SELECT count() FROM pdf_previews WHERE collection_dataset = {cd:String} AND hash = {h:String}",
                     parameters={"cd": params.collection_dataset, "h": h}).result_rows[0][0]
                 files.append(dict(item_hash=h, file_size_bytes=int(row[0]), s3_url=row[1], routes=["image"] if image else [], source_kind="preview" if preview else "original"))
+    from tasks import ocr_phases
     completed = {}
     with tempfile.TemporaryDirectory(prefix="hoover4-automatic-ocr-") as folder:
         for item in files:
             item["path"] = os.path.join(folder, item["item_hash"])
-        write_blob_files(params.collectionname, params.collection_dataset, files, context=params.op_id)
+        # One download for the files of the activity: one line, with scope=group for more than one file.
+        with ocr_phases.phase(params.op_id, files[0]["item_hash"] if len(files) == 1 else "", "download",
+                              scope=ocr_phases.group_scope(len(files)), files=len(files),
+                              bytes=sum(item["file_size_bytes"] for item in files)):
+            write_blob_files(params.collectionname, params.collection_dataset, files, context=params.op_id)
         for item in files:
             file = BatchFile(item_hash=item["item_hash"], file_path=item["path"], file_size_bytes=item["file_size_bytes"],
                              routes=item["routes"], source_kind=item["source_kind"])
             scope = StageBatchParams(params.collectionname, params.collection_dataset, "", [file], params.op_id)
-            if file.routes:
-                from tasks.P3_parse_files.image_preview import make_image_preview, ImagePreviewParams
-                from tasks.P3_parse_files.batch_runner import try_budget_seconds
-                make_image_preview(ImagePreviewParams(params.collectionname, params.collection_dataset, file.item_hash,
-                    file.file_path, [], ["image"], try_budget_seconds("make_image_preview_batch", file.file_size_bytes)))
-            else:
-                prepare_pdf(scope, file, compact=True, automatic=True)
+            with ocr_phases.phase(params.op_id, file.item_hash, "prepare"):
+                if file.routes:
+                    from tasks.P3_parse_files.image_preview import make_image_preview, ImagePreviewParams
+                    from tasks.P3_parse_files.batch_runner import try_budget_seconds
+                    make_image_preview(ImagePreviewParams(params.collectionname, params.collection_dataset, file.item_hash,
+                        file.file_path, [], ["image"], try_budget_seconds("make_image_preview_batch", file.file_size_bytes)))
+                else:
+                    prepare_pdf(scope, file, compact=True, automatic=True)
             completed[file.item_hash] = execute_file(scope, file)
     return completed
 
@@ -123,8 +129,13 @@ def verify_automatic_ocr_files(params: AutomaticOcrScope) -> None:
     from tasks.ocr_targets import _index_states
     from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by
     from tasks.P_admin.updates.table_receipts import verify_vector_index
-    with get_collection_client(params.collectionname) as client:
-        for h in params.hashes or []:
+    from tasks import ocr_phases
+    hashes = params.hashes or []
+    # One line for the files that the activity verifies, with scope=group for more than one file.
+    with ocr_phases.phase(params.op_id, hashes[0] if len(hashes) == 1 else "", "verify",
+                          scope=ocr_phases.group_scope(len(hashes)), files=len(hashes)), \
+            get_collection_client(params.collectionname) as client:
+        for h in hashes:
             rows = client.query("SELECT plan_json, state, has_ocr_output FROM automatic_ocr_plans FINAL "
                 "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest = {p:String} "
                 "ORDER BY revision DESC LIMIT 1",
