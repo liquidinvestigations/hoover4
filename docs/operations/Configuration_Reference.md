@@ -597,7 +597,8 @@ The last rule runs after the services start. The others run before any compose c
 
 One key for each operation kind, named `<kind>_cap`, with the default `2`. A cap is the most
 operations of that kind that run at once across the deployment. No key covers a group of
-kinds. [deploy.py](../../deploy.py) refuses a value below 1 and an unknown key in the
+kinds. The setting write `set_automatic_updates` has no key: it takes no lock, has no cap,
+and starts at once. [deploy.py](../../deploy.py) refuses a value below 1 and an unknown key in the
 section. It renders the 23 values into one variable, `HOOVER4_OPERATION_CAPS`, in
 `hoover4-ops` and the worker, as `kind=value` pairs joined by commas. `ingest_upload_cap` limits the
 `ingest_upload` operations that the upload queues start, one queue for each upload dataset.
@@ -623,7 +624,9 @@ operations without a person. It starts them after a changed stage version, a set
 change and new input, within the caps of the update tracks. `false` starts no automatic
 operation. The admin pages still show the waiting steps, and Update processing still
 starts them. [deploy.py](../../deploy.py) renders the value into `HOOVER4_PROCESSING_UPDATES_AUTOMATIC` in the
-worker, and a change takes effect when the worker is created again.
+worker, and a change takes effect when the worker is created again. Each collection and
+each dataset also has its own switch, which the admin pages and `main.py automatic-updates`
+set. See [Deploying.md](Deploying.md#roll-out-an-update-to-some-collections-first).
 
 ## `[uploads]`
 

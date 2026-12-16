@@ -35,8 +35,9 @@ log = logging.getLogger(__name__)
 PROCESSING = "processing"
 DONE = "done"
 
-#: Live kinds that do not change the collection.
-READ_ONLY_KINDS = frozenset({"export_collection"})
+#: Live kinds that do not change the collection. The setting writes
+#: (`operations.SETTING_KINDS`) change only a settings row.
+READ_ONLY_KINDS = frozenset({"export_collection", "set_automatic_updates"})
 
 #: The version of the count definitions. Raise it when a count changes its meaning, and
 #: the collector counts every collection again. Mirrored as

@@ -43,6 +43,10 @@ class CheckUpdatesResult:
     capacity: Dict[str, int] = field(default_factory=dict)
     #: The live automatic update operations, `op_id` to state. A tracks pass fills it.
     live: Dict[str, str] = field(default_factory=dict)
+    #: The scopes whose automatic updates are off, `scope_id` to the switch that holds
+    #: them: `installation`, `collection` or `dataset`. Their counts are calculated, and
+    #: they have no candidate.
+    off_scopes: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

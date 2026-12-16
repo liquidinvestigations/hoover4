@@ -9,7 +9,7 @@ use crate::api::admin_api::{
     admin_update_collection, admin_get_collection_vectors, admin_set_collection_vectors,
 };
 use crate::components::admin_components::{
-    AdminGuard, AdminShell, DatasetCreatePanel, ErrorBar, ProcessingUpdatesPanel, SuccessBar, UploadsBadge, BTN, BTN_DANGER,
+    AdminGuard, AdminShell, AutomaticUpdatesToggle, DatasetCreatePanel, ErrorBar, ProcessingUpdatesPanel, SuccessBar, UploadsBadge, BTN, BTN_DANGER,
     BTN_SMALL_DANGER, HELP_TEXT, INPUT, LABEL, LINK, MODULE, MODULE_BODY, MODULE_CAPTION, SELECT,
     TABLE, TD, TH,
 };
@@ -407,6 +407,9 @@ fn CollectionVectorsControl(collectionname: String) -> Element {
                             {tr!("admin-collection-detail-this-collection-follows-the-installation")}
                         }
                     }
+                }
+                div { style: "margin-top: 11px;",
+                    AutomaticUpdatesToggle { collectionname: collectionname.clone(), collection_dataset: String::new() }
                 }
             }
         }

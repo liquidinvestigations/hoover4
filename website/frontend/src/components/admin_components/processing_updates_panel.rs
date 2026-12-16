@@ -163,8 +163,17 @@ pub fn ProcessingUpdatesPanel(
                         {tr!("processing-updates-panel-the-waiting-steps-change-each", view_unique_files: view.unique_files, unique_unit: unique_unit, format_size_view_unique_bytes: format_size(view.unique_bytes), view_executions: view.executions.to_string(), runs_word: runs_word)}
                     }
                 }
-                if !view.automatic {
-                    p { style: "{HELP_TEXT} margin: 0;", {tr!("processing-updates-panel-automatic-updates-are-off-on")} }
+                match view.automatic_off_by.as_str() {
+                    "installation" => rsx! {
+                        p { class: "x-updates-automatic-off", style: "{HELP_TEXT} margin: 0;", {tr!("processing-updates-panel-automatic-updates-are-off-on")} }
+                    },
+                    "collection" => rsx! {
+                        p { class: "x-updates-automatic-off", style: "{HELP_TEXT} margin: 0;", {tr!("processing-updates-panel-automatic-updates-are-off-collection")} }
+                    },
+                    "dataset" => rsx! {
+                        p { class: "x-updates-automatic-off", style: "{HELP_TEXT} margin: 0;", {tr!("processing-updates-panel-automatic-updates-are-off-dataset")} }
+                    },
+                    _ => rsx! {},
                 }
                 if !view.prerequisites_waiting.is_empty() {
                     p { style: "margin: 0; color: var(--x-warning);",

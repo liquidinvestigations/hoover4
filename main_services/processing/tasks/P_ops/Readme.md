@@ -40,6 +40,12 @@ update, a collection operation or a deletion of the same target. An `update_coll
 row therefore waits for every live operation of its collection, and a dataset update
 never waits for a collection update while it holds its own row.
 
+A setting write (`SETTING_KINDS` in [database/operations.py](../../database/operations.py),
+now only `set_automatic_updates`) is outside these rules. It changes only a settings row,
+so it takes no lock, admission starts it at once without a cap or a conflict check, and no
+other row waits for it or counts it as a running writer of its target. Its end refreshes
+no collection statistics, and its live row does not mark a dataset as processing.
+
 The lock check and the row insert are not atomic, and cannot be against ClickHouse. The
 workflow id is the second guard: two dispatches that both pass the check still mint
 different ids with a microsecond timestamp and random suffix. Both runs can proceed.
@@ -54,7 +60,8 @@ An apply command with no orphan rows starts no purge operation.
 The dispatcher writes the row as `pending`, with `started_at` set to the dispatch time.
 The **workflow** first asks `admit_operation` for a slot of its kind. The cap of each kind is
 a key of the `[operations]` section, rendered into `HOOVER4_OPERATION_CAPS`, with a default
-of 2. The retired `change_ocr_languages` kind has no key and keeps the default. When the running operations of the kind and the older `pending` or `queued` rows of the
+of 2. The retired `change_ocr_languages` kind has no key and keeps the default. A setting
+write has no cap and no key, and admission writes `running` at once. When the running operations of the kind and the older `pending` or `queued` rows of the
 kind fill the cap, the row becomes `queued` and the workflow asks again every 30 s, with no
 time limit. An older row that waits for a running operation of its own target does not count,
 because it cannot take a slot now (`admission_counts`). Among the rows that can run, the oldest
@@ -102,7 +109,10 @@ chain of them; `ingest_upload` drives `IngestUploadBatches` over the batch ids o
 ([P_upload/](../P_upload/Readme.md)); `export_collection` writes a backup (below);
 `update_dataset` and `update_collection` drive `RunProcessingUpdate` over the step ids and
 fingerprints of their detail ([P_admin/](../P_admin/Readme.md#processing-updates)). An update row with no step
-fails with an accurate error and starts no child. `delete_dataset` is a purge with the registry row tombstoned first, so an
+fails with an accurate error and starts no child. `set_automatic_updates` runs the activity
+`write_automatic_updates_switch`, which writes the switch of its scope from `value` in its
+detail ([P_admin/](../P_admin/Readme.md#automatic-updates-switch)). A re-run of it is refused,
+because a new request reads and records the stored value. `delete_dataset` is a purge with the registry row tombstoned first, so an
 interrupted deletion leaves rows nothing routes to rather than a live dataset missing half
 its data, and the log distinguishes a dataset that was retired from one whose data was
 cleaned out from under it. Every child

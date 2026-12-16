@@ -15,8 +15,8 @@ row. A running attempt whose operation row is terminal reads as the end of that
 operation, so a worker stop or a cancellation cannot leave a step running for ever.
 
 The **input revision** of a dataset is the newest terminal operation that can change its
-input: every kind except the processing updates themselves, on the dataset or on its
-collection. New ingestion, an interrupted operation or a retry therefore change it, and
+input: every kind except the processing updates themselves and the setting writes
+(`operations.SETTING_KINDS`), on the dataset or on its collection. New ingestion, an interrupted operation or a retry therefore change it, and
 the steps that select unfinished work calculate again without a code change.
 
 The **dependency revision** of a dataset is the newest terminal `update_dataset`
@@ -30,10 +30,12 @@ import json
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from .operations import TERMINAL_STATES, UPDATE_KINDS, VERSION_BITS, VERSION_MASK
+from .operations import SETTING_KINDS, TERMINAL_STATES, UPDATE_KINDS, VERSION_BITS, VERSION_MASK
 
 ATTEMPT_TERMINAL = ("succeeded", "failed", "cancelled", "skipped")
 _UPDATE_KINDS_SQL = ", ".join(f"'{kind}'" for kind in UPDATE_KINDS)
+#: The kinds whose end changes no input revision: the updates and the setting writes.
+_NO_REVISION_KINDS_SQL = ", ".join(f"'{kind}'" for kind in (*UPDATE_KINDS, *SETTING_KINDS))
 _TERMINAL_SQL = ", ".join(f"'{state}'" for state in TERMINAL_STATES)
 #: How long an automatic operation that failed before a step began holds that step. The
 #: limit retries a passing database fault daily, and it ends the hold on its own.
@@ -75,7 +77,7 @@ def input_revisions() -> Dict[str, Dict[str, str]]:
         rows = client.query(
             "SELECT target_kind, collectionname, collection_dataset, "
             "argMax(op_id, (finished_at, op_id)) FROM operations FINAL "
-            f"WHERE state IN ({_TERMINAL_SQL}) AND kind NOT IN ({_UPDATE_KINDS_SQL}) "
+            f"WHERE state IN ({_TERMINAL_SQL}) AND kind NOT IN ({_NO_REVISION_KINDS_SQL}) "
             "GROUP BY target_kind, collectionname, collection_dataset"
         ).result_rows
         from tasks.P_admin.updates.registry import TEXT_WRITER_STEPS

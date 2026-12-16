@@ -5,7 +5,8 @@ settings and the stored state with a few global queries. A scope whose fingerpri
 not change costs no collection query. A scope with a changed fingerprint, or one that a
 person asked to calculate, runs every selector of the scope and writes new check rows. A
 step with no automatic work records its fingerprint as applied, so it starts no
-operation. The pass returns the scopes with automatic work, collections first. A tracks
+operation. The pass returns the scopes with automatic work, collections first. A scope
+whose automatic updates switch is off keeps its counts and returns no candidate. A tracks
 pass returns one candidate for each track of a dataset, the free slots of each cap class,
 and the live automatic operations. It returns no NER or vector candidate while the
 service of that track is not ready (`tasks/service_readiness.py`).
@@ -246,11 +247,16 @@ def _ready_tracks(candidates: List[UpdateCandidateParams]) -> set:
 @activity.defn
 @with_heartbeat
 def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
-    """One coordinator pass: compare, calculate what changed, and return candidates."""
-    from database.operations import live_operations
+    """One coordinator pass: compare, calculate what changed, and return candidates.
+
+    A scope whose automatic updates are off (`dataset_config.automatic_updates_off_by`)
+    keeps its calculation and gets no candidate. The result names it in `off_scopes`.
+    """
+    from database.operations import SETTING_KINDS, live_operations
     from database.processing_updates import (
         attempts_at, input_revisions, stored_applied, stored_checks,
     )
+    from tasks.dataset_config import automatic_update_switches, automatic_updates_off_by
 
     started = time.monotonic()
     heartbeat = HeartbeatClock()
@@ -260,7 +266,11 @@ def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
     checks = stored_checks()
     applied = stored_applied()
     attempts = attempts_at()
-    live = live_operations()
+    # A setting write holds no target.
+    live = [row for row in live_operations() if row["kind"] not in SETTING_KINDS]
+    installation = automatic_enabled()
+    switches = automatic_update_switches()
+    off_scopes: Dict[str, str] = {}
     held_datasets = {row["collection_dataset"] for row in live if row["target_kind"] == "dataset"}
     held_collections = {row["collectionname"] for row in live if row["target_kind"] == "collection"}
 
@@ -303,6 +313,12 @@ def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
             # A writer waits for its collection prerequisite, which runs as its own
             # operation first.
             steps = [s for s in steps if not STEPS_BY_ID[s].prerequisites]
+        off_by = automatic_updates_off_by(
+            installation, switches, collectionname,
+            scope_id if scope_kind == SCOPE_DATASET else "")
+        if off_by:
+            off_scopes[scope_id] = off_by
+            continue
         if steps and not held:
             candidates.append(UpdateCandidateParams(
                 scope_kind, scope_id, collectionname,
@@ -310,7 +326,7 @@ def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
                 steps, {s: wanted[s].fingerprint for s in steps}))
     if not params.tracks:
         return CheckUpdatesResult(candidates, calculated, int((time.monotonic() - started) * 1000),
-                                  automatic_enabled())
+                                  installation, off_scopes=off_scopes)
     candidates = [track for candidate in candidates for track in _track_candidates(candidate)]
     ready = _ready_tracks(candidates)
     candidates = [c for c in candidates if c.scope_kind != SCOPE_DATASET or c.track in ready]
@@ -318,7 +334,7 @@ def check_processing_updates(params: CheckUpdatesParams) -> CheckUpdatesResult:
                       if row["kind"] in ("update_dataset", "update_collection")
                       and row.get("user_id") == AUTOMATIC_USER}
     return CheckUpdatesResult(candidates, calculated, int((time.monotonic() - started) * 1000),
-                              automatic_enabled(), update_capacity(live), automatic_live)
+                              installation, update_capacity(live), automatic_live, off_scopes)
 
 
 def candidate_detail(candidate: UpdateCandidateParams) -> dict:

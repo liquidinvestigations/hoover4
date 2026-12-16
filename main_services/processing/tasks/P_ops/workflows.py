@@ -27,7 +27,7 @@ with workflow.unsafe.imports_passed_through():
         record_operation_state,
         list_rebuild_plan_page, prepare_reindex_collection,
         reindex_collection_activity, sample_dataset_progress,
-        tombstone_dataset_row,
+        tombstone_dataset_row, write_automatic_updates_switch,
     )
     from tasks.failure_chain import is_cancellation as _is_cancellation, failure_message as _failure_message
     from tasks.operation_failure_capture import capture_failure_best_effort
@@ -331,6 +331,14 @@ class Operation:
             return await self._ingest_upload(params)
         if params.kind in ("update_dataset", "update_collection"):
             return await self._processing_update(params)
+        if params.kind == "set_automatic_updates":
+            return await workflow.execute_activity(
+                write_automatic_updates_switch, params,
+                task_queue="operations-queue",
+                start_to_close_timeout=timedelta(minutes=2),
+                heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                retry_policy=ROW_RETRY,
+            )
         if params.kind == "refresh_document_locations":
             result = await workflow.execute_child_workflow(
                 "RefreshDocumentLocations",

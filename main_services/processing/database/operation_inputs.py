@@ -2,6 +2,8 @@
 
 import json
 
+from .operations import SETTING_KINDS
+
 INPUT_KEYS: dict[str, tuple[str, ...]] = {
     "add_dataset": ("dataset_path",),
     "rescan_dataset": ("dataset_path",),
@@ -21,6 +23,10 @@ REGISTRY_KEYS = ("add_dataset", "rescan_dataset")
 
 #: The input of `ingest_upload` that only its upload queue can supply.
 UPLOAD_CLAIM_INPUT = "a batch claim of its upload queue"
+
+#: The input of a setting write (`operations.SETTING_KINDS`). A new request reads the
+#: stored value and records it, so a re-run of an old row cannot supply it.
+SETTING_REQUEST_INPUT = "a new request that reads the stored value"
 
 
 class MissingOperationInput(ValueError):
@@ -89,6 +95,8 @@ def project_inputs(kind: str, collectionname: str, collection_dataset: str,
         steps = projected.get("steps")
         if not isinstance(steps, list) or not steps:
             raise MissingOperationInput(kind, "steps")
+    elif kind in SETTING_KINDS:
+        raise MissingOperationInput(kind, SETTING_REQUEST_INPUT)
     elif kind == "ingest_upload":
         # The upload queue claims the batches of each run. A rescan ingests the files of
         # an ended upload again.

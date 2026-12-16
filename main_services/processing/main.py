@@ -253,6 +253,91 @@ def add_disk_dataset(collectionname: str, dataset_name: str, path: str,
     end_process(0)
 
 
+@cli.group(name="automatic-updates")
+def automatic_updates():
+    """Show and set the automatic updates switch of each collection and dataset.
+
+    The coordinator of the processing updates starts no automatic update operation for
+    a scope whose switch is off. The counts stay current, and a manual start from the
+    admin page still works. The effective value of a collection is the installation
+    switch (`[processing_updates] automatic`) and the collection switch. A dataset also
+    needs its own switch. A scope without a stored value is on.
+
+    Each change runs as a `set_automatic_updates` operation, and the command waits for
+    its end. An unknown collection or dataset ends the command with exit status 2.
+    """
+
+
+def _print_switch(line) -> None:
+    scope = line.collection_dataset or line.collectionname
+    effective = "on" if line.effective else f"off ({line.off_by} switch)"
+    click.echo(f"{scope}  {effective}")
+
+
+def _set_switch(collectionname: str, collection_dataset: str, on: bool) -> bool:
+    """Start the operation of one switch and wait for its end. Returns False on a failure."""
+    from tasks.P_admin.automatic_updates import effective_value, request_switch
+    from tasks.P_ops.cli import tail_operation
+
+    op_id = request_switch(collectionname, collection_dataset, on)
+    if op_id:
+        click.echo(f"operation {op_id}")
+        state = tail_operation(op_id)
+        if state != "finished":
+            click.echo(f"Error: {op_id} ended {state}.", err=True)
+            return False
+    _print_switch(effective_value(collectionname, collection_dataset))
+    return True
+
+
+@automatic_updates.command(name="list")
+def automatic_updates_list():
+    """Print each collection and dataset with the stored and the effective value."""
+    from tasks.P_admin.automatic_updates import list_switches
+
+    for line in list_switches():
+        scope = line.collection_dataset or line.collectionname
+        indent = "  " if line.collection_dataset else ""
+        stored = line.stored or "-"
+        effective = "on" if line.effective else f"off ({line.off_by} switch)"
+        click.echo(f"{indent}{scope}  stored {stored}  effective {effective}")
+
+
+def _switch_command(value: bool):
+    @click.argument("collectionname", type=str, required=False, default="")
+    @click.option("--dataset", "dataset", type=str, default="",
+                  help="The dataset name in the collection. Without it, the collection switch.")
+    @click.option("--all", "every", is_flag=True,
+                  help="Set the switch of every collection. Dataset switches do not change.")
+    def command(collectionname: str, dataset: str, every: bool):
+        from tasks.P_admin.automatic_updates import UnknownScope, list_switches, resolve_scope
+        from tasks.P_ops.cli import end_process
+
+        if every == bool(collectionname) or (every and dataset):
+            click.echo("Error: give a collection, or --all without --dataset.", err=True)
+            end_process(2)
+        if every:
+            names = [line.collectionname for line in list_switches() if not line.collection_dataset]
+            failed = [name for name in names if not _set_switch(name, "", value)]
+            end_process(1 if failed else 0)
+        try:
+            collection_dataset = resolve_scope(collectionname, dataset)
+        except UnknownScope as e:
+            click.echo(f"Error: {e}", err=True)
+            end_process(2)
+        end_process(0 if _set_switch(collectionname, collection_dataset, value) else 1)
+
+    return command
+
+
+automatic_updates.command(
+    name="on", help="Turn on the automatic updates of a collection, a dataset, or every collection.",
+)(_switch_command(True))
+automatic_updates.command(
+    name="off", help="Turn off the automatic updates of a collection, a dataset, or every collection.",
+)(_switch_command(False))
+
+
 @cli.group()
 def operations():
     """Inspect and control long-running operations.

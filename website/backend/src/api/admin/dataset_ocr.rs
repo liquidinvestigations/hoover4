@@ -56,7 +56,8 @@ struct OperationSummaryRow {
     progress_total: u64,
 }
 
-/// The newest operation touching a dataset, whatever its kind or state.
+/// The newest operation touching a dataset, whatever its state. A setting write
+/// (`operations::SETTING_KINDS`) changes no data, so it is not shown here.
 ///
 /// One progress mechanism, not two: this is the same `operations` row the admin
 /// operations log renders, read here so the dataset page shows the run a person started
@@ -76,7 +77,7 @@ pub async fn latest_operation(
                     toInt64(toUnixTimestamp(finished_at)) AS finished_at, \
                     toInt64(toUnixTimestamp(updated_at)) AS last_update, progress_done, progress_total \
              FROM operations FINAL \
-             WHERE collection_dataset = ? \
+             WHERE collection_dataset = ? AND kind != 'set_automatic_updates' \
              ORDER BY started_at DESC, op_id DESC LIMIT 1",
         )
         .bind(collection_dataset)
@@ -132,7 +133,7 @@ async fn latest_setting(collection_dataset: &str, key: &str) -> anyhow::Result<O
     Ok(rows.into_iter().next())
 }
 
-async fn read_setting(collection_dataset: &str, key: &str) -> anyhow::Result<Option<String>> {
+pub(crate) async fn read_setting(collection_dataset: &str, key: &str) -> anyhow::Result<Option<String>> {
     Ok(latest_setting(collection_dataset, key)
         .await?
         .filter(|row| row.is_deleted == 0)

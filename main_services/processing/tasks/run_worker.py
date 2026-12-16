@@ -1267,6 +1267,7 @@ async def run_operations_worker():
       admit_operation, cancel_target_operation, count_dataset_rows_activity, record_operation_state,
       list_rebuild_plan_page, prepare_reindex_collection, reindex_collection_activity,
       sample_dataset_progress, supervise_operations, tombstone_dataset_row,
+      write_automatic_updates_switch,
   )
   from .P_ops.backup import (
       begin_export, export_clickhouse, export_manticore, export_object_store,
@@ -1299,7 +1300,7 @@ async def run_operations_worker():
       activities=[cancel_target_operation, record_operation_state, sample_dataset_progress,
                   supervise_operations, reindex_collection_activity,
                   prepare_reindex_collection, list_rebuild_plan_page,
-                  count_dataset_rows_activity,
+                  count_dataset_rows_activity, write_automatic_updates_switch,
                   tombstone_dataset_row, begin_export, finish_export,
                   begin_import, finish_import, hide_import_collection,
                   publish_imported_collection,

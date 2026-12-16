@@ -1,6 +1,7 @@
 //! Admin API module.
 
 pub mod ai_status;
+pub mod automatic_updates;
 pub mod collections;
 pub mod dataset_ocr;
 pub mod datasets;

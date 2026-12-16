@@ -156,7 +156,13 @@ pub async fn read_view(scope_kind: &str, scope_id: &str, collectionname: &str) -
         scope_kind: scope_kind.to_string(),
         scope_id: scope_id.to_string(),
         collectionname: collectionname.to_string(),
-        automatic: std::env::var("HOOVER4_PROCESSING_UPDATES_AUTOMATIC").map_or(true, |v| v.trim() != "false"),
+        automatic: crate::api::admin::automatic_updates::installation_automatic(),
+        automatic_off_by: crate::api::admin::automatic_updates::off_by(
+            collectionname,
+            (scope_kind == "dataset").then_some(scope_id),
+        )
+        .await?
+        .to_string(),
         ..Default::default()
     };
     if let Some((op_id, state, done, total, track)) = running.into_iter().next() {

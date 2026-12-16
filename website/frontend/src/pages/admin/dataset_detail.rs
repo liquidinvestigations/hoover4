@@ -8,7 +8,7 @@ use crate::api::admin_api::{
     admin_trigger_workflow, admin_update_dataset,
 };
 use crate::components::admin_components::{
-    AdminGuard, AdminShell, DatasetOcrSettingsPanel, ErrorBar, ProcessingUpdatesPanel, SuccessBar, BTN, BTN_DANGER,
+    AdminGuard, AdminShell, AutomaticUpdatesToggle, DatasetOcrSettingsPanel, ErrorBar, ProcessingUpdatesPanel, SuccessBar, BTN, BTN_DANGER,
     HELP_TEXT, INPUT, LABEL, LINK, MODULE, MODULE_BODY, MODULE_CAPTION,
 };
 use crate::components::suspend_boundary::SuspendWrapper;
@@ -167,6 +167,12 @@ fn DatasetDetailContent(collection_id: String, dataset_id: String) -> Element {
         }
         DatasetOcrSettingsPanel { collection_dataset: dataset_id.clone() }
         ProcessingUpdatesPanel { scope_kind: "dataset".to_string(), scope_id: dataset_id.clone() }
+        div { class: "x-admin-module", style: MODULE,
+            h2 { style: MODULE_CAPTION, {tr!("admin-collection-detail-features")} }
+            div { style: MODULE_BODY,
+                AutomaticUpdatesToggle { collectionname: collection_id.clone(), collection_dataset: dataset_id.clone() }
+            }
+        }
         if is_disk {
             div { class: "x-admin-module", style: MODULE,
                 h2 { style: MODULE_CAPTION, {tr!("admin-dataset-detail-disk")} }

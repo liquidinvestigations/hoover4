@@ -118,6 +118,41 @@ pub struct ProcessingUpdatesView {
     pub prerequisites_waiting: Vec<String>,
     /// `[processing_updates] automatic` of the installation.
     pub automatic: bool,
+    /// The switch that holds the automatic updates of the scope (`installation`,
+    /// `collection` or `dataset`), or empty when they are on. See `automatic_updates_off_by`.
+    #[serde(default)]
+    pub automatic_off_by: String,
+}
+
+/// The switch names of `automatic_updates_off_by`.
+pub const SWITCH_INSTALLATION: &str = "installation";
+pub const SWITCH_COLLECTION: &str = "collection";
+pub const SWITCH_DATASET: &str = "dataset";
+
+/// The switch that holds the automatic updates of a scope, or "" when they are on.
+///
+/// Mirrors `automatic_updates_off_by` in `tasks/dataset_config.py`. The effective value
+/// of a collection is the installation switch and the collection switch. A dataset also
+/// needs its own switch, and `dataset` is `None` for a collection scope.
+pub fn automatic_updates_off_by(installation: bool, collection: bool, dataset: Option<bool>) -> &'static str {
+    if !installation {
+        SWITCH_INSTALLATION
+    } else if !collection {
+        SWITCH_COLLECTION
+    } else if dataset == Some(false) {
+        SWITCH_DATASET
+    } else {
+        ""
+    }
+}
+
+/// The automatic updates switch of one scope, as the admin toggle shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AutomaticUpdatesSwitch {
+    /// The value of the switch of this scope. A scope without a stored value is on.
+    pub on: bool,
+    /// The switch that holds the scope, as `automatic_updates_off_by` names it.
+    pub off_by: String,
 }
 
 impl ProcessingUpdatesView {
@@ -178,6 +213,25 @@ pub fn selection_summary(steps: &[UpdateStepView], selected: &[String]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_switch_that_is_off_holds_the_scope() {
+        for installation in [true, false] {
+            for collection in [true, false] {
+                for dataset in [None, Some(true), Some(false)] {
+                    let off_by = automatic_updates_off_by(installation, collection, dataset);
+                    let on = installation && collection && dataset != Some(false);
+                    assert_eq!(off_by.is_empty(), on);
+                    if !installation {
+                        assert_eq!(off_by, SWITCH_INSTALLATION);
+                    } else if !collection {
+                        assert_eq!(off_by, SWITCH_COLLECTION);
+                    }
+                }
+            }
+        }
+        assert_eq!(automatic_updates_off_by(true, true, Some(false)), SWITCH_DATASET);
+    }
 
     fn step(id: &str, pending: u64, state: UpdateStepState) -> UpdateStepView {
         UpdateStepView { step_id: id.into(), pending, unit: "files".into(), state, ..Default::default() }

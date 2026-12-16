@@ -210,6 +210,33 @@ track has a free slot (see "Update tracks"). A dataset step that writes to the s
 waits until the collection steps are applied. An attempt that failed or was cancelled at a
 fingerprint does not start again automatically. The button stays available for a manual run.
 
+## Automatic updates switch
+
+Each collection and each dataset has an automatic updates switch: the setting
+`updates.automatic` in `dataset_settings`, `true` or `false`. A row under the collection
+name is the collection switch, and a row under a `collection_dataset` is the dataset
+switch. A scope without a row is on, so a new collection is on. The effective value of a
+collection is `[processing_updates] automatic` and the collection switch. The effective
+value of a dataset also needs the dataset switch.
+
+`check_processing_updates` reads every switch row in one query in each pass, through the
+short cache of [tasks/dataset_config.py](../dataset_config.py) (`automatic_update_switches`).
+It still calculates the counts of a scope that is off, so the admin pages show the waiting
+work. It returns no candidate for that scope, and `off_scopes` of the result names the
+switch that holds it. A change needs no restart, and the next pass after a change to on
+starts the waiting steps. The switch holds only the automatic start of update steps,
+including the failed files step. A manual start works, a running operation continues, and
+ingestion and uploads do not change. The switch is not part of a fingerprint.
+
+Each change runs as a `set_automatic_updates` operation
+([automatic_updates.py](automatic_updates.py)). Its detail holds `scope`, `previous` and
+`value`, and `user_id` names the user. It writes the setting row and ends. It is a
+setting kind (`SETTING_KINDS` in [database/operations.py](../../database/operations.py)):
+it takes no lock, admission starts it at once, no other operation waits for it, and its
+end changes no input revision. A request for the stored value starts no operation. The
+CLI commands `automatic-updates` and the Automatic updates switches of the collection and
+dataset pages start it.
+
 `RunProcessingUpdate` first recalculates the requested steps. It refuses a manual request
 whose fingerprint changed (`ProcessingUpdatePreviewStale`), an empty or unknown step list
 or inconsistent track metadata (`ProcessingUpdateInvalidRequest`), and a dataset request

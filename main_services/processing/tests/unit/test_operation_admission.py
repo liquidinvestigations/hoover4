@@ -29,7 +29,7 @@ def test_admission_decision(running, ahead, cap, expected):
 def test_caps_default_to_two_for_every_kind(monkeypatch):
     monkeypatch.delenv("HOOVER4_OPERATION_CAPS", raising=False)
     caps = operation_caps()
-    assert set(caps) == set(KINDS) | set(TRACK_CAP_CLASSES)
+    assert set(caps) == (set(KINDS) - set(operations.SETTING_KINDS)) | set(TRACK_CAP_CLASSES)
     assert len(caps) == 24
     assert set(caps.values()) == {DEFAULT_OPERATION_CAP} == {2}
 
@@ -78,7 +78,8 @@ def test_the_track_classes_match_the_registry_and_deploy():
         if not rendered:
             pytest.skip("neither deploy.py nor HOOVER4_OPERATION_CAPS is available")
         keys = [item.partition("=")[0] for item in rendered.split(",")]
-    assert keys == [kind for kind in KINDS if kind != "change_ocr_languages"] + list(TRACK_CAP_CLASSES)
+    assert keys == [kind for kind in KINDS if kind != "change_ocr_languages"
+                    and kind not in operations.SETTING_KINDS] + list(TRACK_CAP_CLASSES)
 
 
 def _tracked(op_id, state, track="", dataset="c_d", minute=0, kind="update_dataset"):
@@ -223,7 +224,8 @@ def test_the_conflict_query_names_running_overlapping_rows_except_itself(monkeyp
 
 def test_the_lock_clause_keeps_its_live_states_and_targets():
     where, parameters = operations.lock_clause("ingest_upload", "c", "c_d")
-    assert where.startswith("state IN ('pending', 'queued', 'running') AND (collection_dataset")
+    assert where.startswith("state IN ('pending', 'queued', 'running') "
+                            "AND kind NOT IN ('set_automatic_updates') AND (collection_dataset")
     assert parameters == {"collection_dataset": "c_d", "collectionname": "c"}
 
 

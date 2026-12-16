@@ -54,7 +54,13 @@ const KINDS: &[(&str, &str, bool)] = &[
     ("ingest_upload", "dataset", false),
     ("update_dataset", "dataset", false),
     ("update_collection", "collection", false),
+    ("set_automatic_updates", "collection", false),
 ];
+
+/// Kinds that write only a setting row, mirroring `SETTING_KINDS` in
+/// `database/operations.py`. They take no lock, and no other operation waits for them. A
+/// dataset scope of such a row has the target kind `dataset`.
+pub const SETTING_KINDS: &[&str] = &["set_automatic_updates"];
 
 /// Kinds the operations workflow can actually drive today. The rest are registered
 /// (the table, the lock and the destructive flag know them), but dispatching one raises
@@ -80,6 +86,7 @@ const DRIVEN_KINDS: &[&str] = &[
     "ingest_upload",
     "update_dataset",
     "update_collection",
+    "set_automatic_updates",
 ];
 
 const INPUT_KEYS: &[(&str, &[&str])] = &[
@@ -174,6 +181,13 @@ fn project_inputs(
                 key: "steps",
             });
         }
+    } else if SETTING_KINDS.contains(&kind) {
+        // A new request reads the stored value and records it. A re-run of an old row
+        // cannot, so the switch on the page or the CLI command makes the change.
+        return Err(MissingOperationInput {
+            kind: kind.to_string(),
+            key: "a new request that reads the stored value",
+        });
     } else if kind == "ingest_upload" {
         // The upload queue claims the batches of each run. A rescan ingests the files of
         // an ended upload again.
@@ -204,11 +218,13 @@ fn is_destructive(kind: &str) -> bool {
 fn lock_clause(target_kind: &str) -> anyhow::Result<&'static str> {
     match target_kind {
         "dataset" => {
-            Ok("state IN ('pending', 'queued', 'running') AND \
+            Ok("state IN ('pending', 'queued', 'running') AND kind != 'set_automatic_updates' AND \
              (collection_dataset = ? OR (target_kind = 'collection' AND collectionname = ?))"
             )
         }
-        "collection" => Ok("state IN ('pending', 'queued', 'running') AND collectionname = ?"),
+        "collection" => Ok(
+            "state IN ('pending', 'queued', 'running') AND kind != 'set_automatic_updates' AND collectionname = ?",
+        ),
         _ => anyhow::bail!("unknown operation target kind: {target_kind}"),
     }
 }
@@ -705,10 +721,12 @@ pub async fn dispatch_operation(
     if kind == "change_ocr_languages" {
         return Err(guard::RetiredOcrSetting.into());
     }
-    let Some((_, target_kind, _)) = kind_entry(kind) else {
+    let Some((_, kind_target, _)) = kind_entry(kind) else {
         anyhow::bail!("unknown operation kind: {kind}");
     };
-    let target = match *target_kind {
+    let setting = SETTING_KINDS.contains(&kind);
+    let target_kind: &str = if setting && !collection_dataset.is_empty() { "dataset" } else { kind_target };
+    let target = match target_kind {
         "dataset" => collection_dataset,
         "collection" => collectionname,
         _ => anyhow::bail!("unknown operation target kind: {target_kind}"),
@@ -720,7 +738,8 @@ pub async fn dispatch_operation(
     // collection operation holds its collection. A stale row is NOT free. A run that
     // stopped reporting may still have activities in flight.
     let client = get_global_client();
-    let blockers = match *target_kind {
+    let blockers = match target_kind {
+        _ if setting => Vec::new(),
         "dataset" => {
             client
                 .query(&format!(
@@ -1116,8 +1135,8 @@ mod tests {
     fn dataset_lock_clause_blocks_the_dataset_and_collection() {
         assert_eq!(
             lock_clause("dataset").unwrap(),
-            "state IN ('pending', 'queued', 'running') AND (collection_dataset = ? OR \
-             (target_kind = 'collection' AND collectionname = ?))"
+            "state IN ('pending', 'queued', 'running') AND kind != 'set_automatic_updates' AND \
+             (collection_dataset = ? OR (target_kind = 'collection' AND collectionname = ?))"
         );
     }
 
@@ -1125,7 +1144,7 @@ mod tests {
     fn collection_lock_clause_blocks_the_collection() {
         assert_eq!(
             lock_clause("collection").unwrap(),
-            "state IN ('pending', 'queued', 'running') AND collectionname = ?"
+            "state IN ('pending', 'queued', 'running') AND kind != 'set_automatic_updates' AND collectionname = ?"
         );
     }
 
@@ -1185,6 +1204,16 @@ mod tests {
         assert_eq!(
             project_inputs("rerun_ocr", r#"{"replace_existing":true}"#, None).unwrap(),
             serde_json::json!({}),
+        );
+        let refused = project_inputs(
+            "set_automatic_updates",
+            r#"{"scope":"collection","previous":"on","value":"off"}"#,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "set_automatic_updates needs a new request that reads the stored value, and the original row does not hold it"
         );
         let refused = project_inputs("ingest_upload", r#"{"batch_ids":["a"]}"#, None).unwrap_err();
         assert_eq!(

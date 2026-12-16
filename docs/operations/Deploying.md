@@ -15,6 +15,7 @@ configuration, repairs the container network, and then drives the container runt
 - [Reading a build](#reading-a-build)
 - [Resetting](#resetting)
 - [After a deploy](#after-a-deploy)
+- [Roll out an update to some collections first](#roll-out-an-update-to-some-collections-first)
 
 ## The flags
 
@@ -185,3 +186,36 @@ docker exec hoover4-worker curl -sS --max-time 5 http://<service>:<port>/health
 
 Then a page load. If something is wrong, [Troubleshooting](Troubleshooting.md) routes by
 symptom.
+
+## Roll out an update to some collections first
+
+A deployment that raises a stage or step version makes update steps wait in every
+collection. The automatic updates switch of each collection lets the update run in some
+collections first. Run the commands in the worker container
+(`docker exec hoover4-worker uv run python main.py ...`), or use the **Automatic updates**
+switch of each collection page.
+
+1. Turn off the automatic updates of every collection before the deployment.
+
+   ```
+   main.py automatic-updates off --all
+   ```
+
+2. Deploy. The update steps of each collection show their counts and start nothing.
+3. Turn on the first collections.
+
+   ```
+   main.py automatic-updates on <collection>
+   ```
+
+4. Verify the result of the update operations of these collections on the operations page
+   and the collection page.
+5. Turn on every collection.
+
+   ```
+   main.py automatic-updates on --all
+   ```
+
+`main.py automatic-updates list` shows the stored and the effective value of each
+collection and dataset. `--all` changes only the collection switches, so a dataset that
+you turned off stays off. A collection that is created later is on.

@@ -115,6 +115,15 @@ collection steps. The collection page also sets the vectors of the collection. W
 are off, the pipeline computes no new vectors and search does not use the stored vectors,
 which stay. When no value is set, the collection follows the installation.
 
+**Automatic updates** in the Features module of the collection page turns the automatic
+start of update steps on or off for the collection. The dataset page has the same switch
+for one dataset. A new collection and a new dataset are on. When the switch is off, the
+steps keep their counts and wait. Start them with **Update processing** or
+**Update collection**. An update that runs continues. Each change is an operation in the
+operations list, with your user name. When the installation switch is off, the switch
+shows a hint, because only `hoover4.ini` changes it. The dataset switch shows a hint when
+the collection switch is off.
+
 
 
 ## Errors and failures

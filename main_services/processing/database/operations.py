@@ -80,7 +80,17 @@ KINDS: dict[str, dict] = {
     "ingest_upload": {"target_kind": "dataset", "destructive": False},
     "update_dataset": {"target_kind": "dataset", "destructive": False},
     "update_collection": {"target_kind": "collection", "destructive": False},
+    "set_automatic_updates": {"target_kind": "collection", "destructive": False},
 }
+
+#: The kinds that write only a setting row. They take no lock and wait for no other
+#: operation, and no other operation waits for them. A dataset scope of such a row has
+#: the target kind `dataset` (`row_target_kind`). Their end changes no input revision
+#: of the processing updates (`database/processing_updates.py`).
+SETTING_KINDS = ("set_automatic_updates",)
+
+#: `SETTING_KINDS` as a SQL list, for the lock clauses below.
+_SETTING_KINDS_SQL = ", ".join(f"'{kind}'" for kind in SETTING_KINDS)
 
 #: The kinds of processing updates. Their own terminal rows do not change the input
 #: revision of a dataset (`database/processing_updates.py`), so an update that ends does
@@ -112,6 +122,7 @@ PROGRESS_SOURCES = {
     # The update workflow writes its own progress: one unit for each step.
     "update_dataset": None,
     "update_collection": None,
+    "set_automatic_updates": None,
 }
 
 DRIVEN_KINDS = (
@@ -135,6 +146,7 @@ DRIVEN_KINDS = (
     "ingest_upload",
     "update_dataset",
     "update_collection",
+    "set_automatic_updates",
 )
 
 #: The columns of `operations`, in table order. One list, because a `ReplacingMergeTree`
@@ -186,13 +198,20 @@ def is_destructive(kind: str) -> bool:
     return bool(KINDS.get(kind, {}).get("destructive"))
 
 
+def row_target_kind(kind: str, collection_dataset: str) -> str:
+    """The target kind of a new row: the kind's own, or `dataset` for a dataset setting."""
+    if kind in SETTING_KINDS and collection_dataset:
+        return "dataset"
+    return KINDS[kind]["target_kind"]
+
+
 def target_of(kind: str, collectionname: str, collection_dataset: str) -> str:
     """The single string a kind acts on: the dataset, the collection, or nothing.
 
     Which identifier is the target is a property of the kind. The value is also part of
     the operation id, so it keeps repeated dispatches distinct.
     """
-    target_kind = KINDS[kind]["target_kind"]
+    target_kind = row_target_kind(kind, collection_dataset)
     if target_kind == "dataset":
         return collection_dataset
     if target_kind == "collection":
@@ -272,11 +291,12 @@ def target_clause(kind: str, collectionname: str,
 
     A dataset operation overlaps an operation of the same dataset and a collection
     operation of its collection. A collection operation overlaps every operation of its
-    collection.
+    collection. A row of `SETTING_KINDS` overlaps nothing.
     """
     target_kind = KINDS[kind]["target_kind"]
     if target_kind == "dataset":
         return (
+            f"kind NOT IN ({_SETTING_KINDS_SQL}) AND "
             "(collection_dataset = {collection_dataset:String} OR "
             "(target_kind = 'collection' AND collectionname = {collectionname:String}))",
             {
@@ -286,7 +306,7 @@ def target_clause(kind: str, collectionname: str,
         )
     if target_kind == "collection":
         return (
-            "collectionname = {collectionname:String}",
+            f"kind NOT IN ({_SETTING_KINDS_SQL}) AND collectionname = {{collectionname:String}}",
             {"collectionname": collectionname},
         )
     raise ValueError(f"Unknown operation target kind: {target_kind}")
@@ -303,8 +323,11 @@ def admission_conflicts(row: dict) -> list[dict]:
     """Running writers and older waiting writers with an overlapping target.
 
     Waiting rows keep their order across operation kinds. Continuous uploads therefore
-    cannot pass an older deletion each time an upload operation ends.
+    cannot pass an older deletion each time an upload operation ends. A row of
+    `SETTING_KINDS` has no conflict.
     """
+    if row["kind"] in SETTING_KINDS:
+        return []
     where, parameters = target_clause(row["kind"], row["collectionname"],
                                       row["collection_dataset"])
     return _select(
@@ -356,18 +379,19 @@ def create_operation(kind: str, collectionname: str = "", collection_dataset: st
     Raises `OperationLocked` if the target is already held. The lock check and row
     insert are separate statements. Concurrent callers can both pass the check, so
     admission (`admit_operation`) also refuses to run a row beside a running overlapping
-    writer. `check_lock=False` skips the dispatch check: the upload queue writes its row
-    while another operation may hold the dataset, and the row then waits in admission.
+    writer. A kind of `SETTING_KINDS` takes no lock. `check_lock=False` skips the
+    dispatch check: the upload queue writes its row while another operation may hold the
+    dataset, and the row then waits in admission.
     """
     if kind not in KINDS:
         raise ValueError(f"Unknown operation kind: {kind}")
-    if check_lock:
+    if check_lock and kind not in SETTING_KINDS:
         assert_lock_free(kind, collectionname, collection_dataset)
     now = _now()
     row = {
         "op_id": op_id or new_op_id(kind, collectionname, collection_dataset),
         "kind": kind,
-        "target_kind": KINDS[kind]["target_kind"],
+        "target_kind": row_target_kind(kind, collection_dataset),
         "collectionname": collectionname,
         "collection_dataset": collection_dataset,
         "state": "pending",
@@ -448,14 +472,14 @@ def finish_operation(op_id: str, state: str, error: str = "") -> dict | None:
     """Land a row in a terminal state, stamping `finished_at`. This releases the lock.
 
     It then refreshes the cached statistics of the row's collection, so they hold the
-    final numbers and the `done` state. A failed refresh is logged and does not fail
-    the transition.
+    final numbers and the `done` state. A row of `SETTING_KINDS` changes no statistic and
+    skips the refresh. A failed refresh is logged and does not fail the transition.
     """
     if state not in TERMINAL_STATES:
         raise ValueError(f"Not a terminal state: {state}")
     row = update_operation(op_id, state=state, error=error[:4000],
                            finished_at=_now())
-    if row is not None:
+    if row is not None and row["kind"] not in SETTING_KINDS:
         from .dataset_stats import refresh_dataset_stats_logged
         refresh_dataset_stats_logged(row.get("collectionname", ""))
     return row
@@ -523,12 +547,14 @@ def operation_caps() -> dict[str, int]:
 
     The variable holds `class=value` pairs joined by commas, rendered from the
     `[operations]` section of `hoover4.ini`. Every kind of `KINDS` and every class of
-    `TRACK_CAP_CLASSES` gets `DEFAULT_OPERATION_CAP` unless the variable names it. A pair
+    `TRACK_CAP_CLASSES` gets `DEFAULT_OPERATION_CAP` unless the variable names it. A kind
+    of `SETTING_KINDS` has no cap, because admission starts it at once. A pair
     that does not parse, a value below 1, or an unknown class logs a warning and is ignored.
     """
     import os
 
-    caps = {kind: DEFAULT_OPERATION_CAP for kind in (*KINDS, *TRACK_CAP_CLASSES)}
+    caps = {kind: DEFAULT_OPERATION_CAP for kind in (*KINDS, *TRACK_CAP_CLASSES)
+            if kind not in SETTING_KINDS}
     raw = os.environ.get("HOOVER4_OPERATION_CAPS", "")
     for pair in raw.split(","):
         pair = pair.strip()
@@ -577,9 +603,10 @@ def admission_counts(row: dict, live_rows: list[dict]) -> tuple[int, int]:
     `queued`, and is older by `(started_at, op_id)`. It must also have no running row on
     its own target. An older row that waits for its own target cannot take a slot now. It
     therefore does not keep a row with a free target out of the cap. The older rows that
-    can run keep their order.
+    can run keep their order. A running row of `SETTING_KINDS` holds no slot and no target.
     """
-    running_rows = [r for r in live_rows if r["state"] == "running"]
+    running_rows = [r for r in live_rows
+                    if r["state"] == "running" and r["kind"] not in SETTING_KINDS]
     cap_class = row_cap_class(row)
     running = sum(1 for r in running_rows if row_cap_class(r) == cap_class)
     key = (row["started_at"], row["op_id"])

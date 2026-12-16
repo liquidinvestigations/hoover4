@@ -22,7 +22,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from ..heartbeat import with_heartbeat
 from .params import (
-    DatasetProgressParams, DatasetRegistryParams, OperationStateParams,
+    DatasetProgressParams, DatasetRegistryParams, OperationParams, OperationStateParams,
     REBUILD_PLAN_PAGE_SIZE, RebuildPlansParams, ReindexCollectionParams,
 )
 
@@ -75,7 +75,8 @@ def admit_operation(op_id: str) -> str:
     upload queue writes its rows without it, so this check is the one that excludes
     concurrent writers of a dataset or a collection. Otherwise the row is stored as
     `queued`, and the workflow asks again after `ADMISSION_POLL`. No time limit releases
-    a running writer.
+    a running writer. A row of `SETTING_KINDS` starts at once, without a cap or a
+    conflict check.
 
     Returns `running`, `queued`, or the terminal state of a row that closed while it
     waited. This runs on `operations-admission-queue`, one slot in one process, so the
@@ -88,7 +89,7 @@ def admit_operation(op_id: str) -> str:
     from temporalio.exceptions import ApplicationError
 
     from database.operations import (
-        TERMINAL_STATES, _now, admission_decision, count_admission, get_operation,
+        SETTING_KINDS, TERMINAL_STATES, _now, admission_decision, count_admission, get_operation,
         operation_caps, admission_conflicts, row_cap_class, update_operation,
     )
 
@@ -98,6 +99,10 @@ def admit_operation(op_id: str) -> str:
     if row["state"] in TERMINAL_STATES:
         return row["state"]
     if row["state"] == "running":
+        return "running"
+    if row["kind"] in SETTING_KINDS:
+        # A setting write has no cap and no conflict.
+        update_operation(op_id, base_row=row, state="running", run_started_at=_now())
         return "running"
     cap_class = row_cap_class(row)
     cap = operation_caps()[cap_class]
@@ -590,3 +595,26 @@ def list_rebuild_plan_page(params: RebuildPlansParams) -> list[tuple[str, str]]:
             parameters={"cd": params.cursor_dataset, "ph": params.cursor_hash,
                         "limit": REBUILD_PLAN_PAGE_SIZE},
         ).result_rows]
+
+
+@activity.defn
+@with_heartbeat
+def write_automatic_updates_switch(params: OperationParams) -> str:
+    """Write the automatic updates switch of a `set_automatic_updates` operation.
+
+    The scope is the dataset of the row, else its collection. `detail.value` is `on` or
+    `off`. A repeated write of the same value writes no row, so a retry changes nothing.
+    """
+    from temporalio.exceptions import ApplicationError
+
+    from tasks.dataset_config import KEY_AUTOMATIC_UPDATES, set_dataset_setting
+
+    value = str(params.detail.get("value", ""))
+    if value not in ("on", "off"):
+        raise ApplicationError(f"set_automatic_updates needs the value on or off, not {value!r}",
+                               non_retryable=True)
+    scope = params.collection_dataset or params.collectionname
+    if not scope:
+        raise ApplicationError("set_automatic_updates needs a collection", non_retryable=True)
+    set_dataset_setting(scope, KEY_AUTOMATIC_UPDATES, "true" if value == "on" else "false")
+    return f"Automatic updates of {scope} are {value}."

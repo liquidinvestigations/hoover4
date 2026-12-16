@@ -57,6 +57,16 @@ KEY_DEFAULT_EASYOCR_LANGUAGES = "ocr.default.easyocr.languages"
 #: an embeddings endpoint is configured.
 KEY_FEATURE_VECTORS = "features.vectors"
 
+#: The automatic updates switch, `true` or `false`. A row under a collection name is the
+#: collection switch, and a row under a `collection_dataset` is the dataset switch. No
+#: row means `true`. The coordinator reads it in each pass (`automatic_update_switches`).
+KEY_AUTOMATIC_UPDATES = "updates.automatic"
+
+#: The switch names of `automatic_updates_off_by`, in the order that it checks them.
+SWITCH_INSTALLATION = "installation"
+SWITCH_COLLECTION = "collection"
+SWITCH_DATASET = "dataset"
+
 #: The installation OCR defaults of the earlier branches. A dataset without a row of its
 #: own and without a collection default uses these. They are constants, because no
 #: setting sets them now.
@@ -207,6 +217,56 @@ def collection_vectors_enabled(collectionname: str) -> bool:
     if row in ("true", "false"):
         return row == "true"
     return installation
+
+
+def automatic_updates_off_by(installation: bool, switches: Dict[str, bool],
+                             collectionname: str, collection_dataset: str = "") -> str:
+    """The switch that holds the automatic updates of a scope, or "" when they are on.
+
+    The effective value of a collection scope is the installation switch and the
+    collection switch. A dataset scope also needs its dataset switch. `switches` holds
+    the stored rows by `collection_dataset`, and a scope without a row is on. The first
+    switch that is off names the reason.
+    """
+    if not installation:
+        return SWITCH_INSTALLATION
+    if not switches.get(collectionname, True):
+        return SWITCH_COLLECTION
+    if collection_dataset and not switches.get(collection_dataset, True):
+        return SWITCH_DATASET
+    return ""
+
+
+#: The cache key of `automatic_update_switches`. It is not a valid collection name.
+_SWITCHES_CACHE_KEY = "\0" + KEY_AUTOMATIC_UPDATES
+
+_SWITCHES_SQL = (
+    "SELECT collection_dataset, argMax((value, is_deleted), setting_version_us) "
+    "FROM dataset_settings WHERE key = {key:String} GROUP BY collection_dataset"
+)
+
+
+def automatic_update_switches() -> Dict[str, bool]:
+    """Every stored automatic updates switch, by `collection_dataset`, read in one query.
+
+    Uses the short cache of `get_dataset_settings`, so a change reaches the coordinator
+    within `_CACHE_SECONDS`. A deleted row or a value other than `false` is on. Raises
+    when the table cannot be read, so that a pass starts no work for a held scope.
+    """
+    from database.clickhouse import get_global_client
+
+    now = time.monotonic()
+    with _lock:
+        entry = _cache.get(_SWITCHES_CACHE_KEY)
+        if entry is not None and now - entry[0] < _CACHE_SECONDS:
+            return dict(entry[1])
+    with get_global_client() as client:
+        rows = client.query(_SWITCHES_SQL, parameters={"key": KEY_AUTOMATIC_UPDATES}).result_rows
+    switches = {str(scope): not (not deleted and str(value) == "false")
+                for scope, (value, deleted) in rows}
+    with _lock:
+        _cache[_SWITCHES_CACHE_KEY] = (now, switches)
+    return dict(switches)
 
 
 def latest_setting_rows(collection_dataset: str, keys: Sequence[str]) -> Dict[str, SettingRow]:

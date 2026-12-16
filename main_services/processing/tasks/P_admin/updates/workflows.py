@@ -14,7 +14,9 @@ prerequisites first. It starts an operation only while the cap class of the oper
 a free slot, so each track uses its own slots, and at most one operation of a dataset is
 live at a time. Candidates of one class take turns by dataset, so one dataset with much
 work does not keep the others waiting. A failed or cancelled step does not start again
-automatically at the same fingerprint, so later datasets continue. A coordinator run that
+automatically at the same fingerprint, so later datasets continue. A scope whose
+automatic updates switch is off (`dataset_config.automatic_updates_off_by`) gets no
+candidate, and its steps wait for a manual start. A coordinator run that
 started before the tracks (patch `TRACKS_PATCH`) keeps one automatic operation at a time
 until a `request_check` signal with `upgrade` arrives. Each worker start sends that
 signal, and the run then continues as new on the tracks.
