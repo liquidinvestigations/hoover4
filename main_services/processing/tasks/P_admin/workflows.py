@@ -207,6 +207,44 @@ RUN_OCR_TARGETS_PATCH = "run-ocr-targets"
 AUTOMATIC_OCR_OUTAGE_PATCH = "automatic-ocr-outage-wait"
 
 
+#: A run with a `selection` reads only that selection generation, skips `_phase_one`, and
+#: asks `run_automatic_ocr_files` for its contract 2 result. A run without a selection
+#: calls no `patched` for it, so earlier histories replay unchanged.
+AUTOMATIC_OCR_SCOPED_PATCH = "automatic-ocr-scoped-v1"
+
+
+def _scoped(params) -> bool:
+    """Whether the automatic run reads a selection generation (`AUTOMATIC_OCR_SCOPED_PATCH`)."""
+    return params.selection is not None and workflow.patched(AUTOMATIC_OCR_SCOPED_PATCH)
+
+
+def _automatic_scope(params, scoped: bool, **fields):
+    """The `AutomaticOcrScope` of one page of an automatic run."""
+    from tasks.P_admin.automatic_ocr import AutomaticOcrScope
+    if scoped:
+        fields.update(selection=params.selection, after_kind=params.after_kind, contract=2)
+    return AutomaticOcrScope(params.collectionname, params.collection_dataset, params.op_id, params.after, **fields)
+
+
+def _published(result: dict, scoped: bool) -> dict:
+    """The plan digest of each hash of a run result that a verification must apply.
+
+    A contract 2 result names an outcome for each source. Only `published` needs the
+    verification. `reused` and `terminal` sources have none.
+    """
+    if not scoped:
+        return dict(result)
+    return {h: entry["digest"] for h, kinds in result.items() for entry in kinds.values()
+            if entry["outcome"] == "published"}
+
+
+def _cursor(params, files: list, scoped: bool) -> dict:
+    """The listing cursor after a page: the hash, and for a scoped run the source kind too."""
+    if scoped:
+        return dict(after=files[-1]["item_hash"], after_kind=files[-1]["kind"])
+    return dict(after=files[-1]["item_hash"])
+
+
 def _automatic_ocr_run_options(options: dict) -> dict:
     """The options of `run_automatic_ocr_files`. Earlier histories keep the ordinary policy."""
     if workflow.patched(AUTOMATIC_OCR_OUTAGE_PATCH):
@@ -328,13 +366,13 @@ class RerunOcr:
 
     async def _automatic_progress(self, params):
         """Finish independent files before reporting the operation's failed files."""
-        from tasks.P_admin.automatic_ocr import AutomaticOcrScope
         from tasks.P3_parse_files.parse_common import record_errors_from_results, source_execution_id
         from tasks.failure_chain import is_cancellation
         from tasks.workflow_window import run_with_window
-        if not params.listed:
+        scoped = _scoped(params)
+        if not params.listed and not scoped:
             params = await self._phase_one(dataclasses.replace(params, parts_version=True), automatic=True)
-        scope = AutomaticOcrScope(params.collectionname, params.collection_dataset, params.op_id, params.after)
+        scope = _automatic_scope(params, scoped)
         options = dict(start_to_close_timeout=timedelta(hours=6),
                        retry_policy=RetryPolicy(maximum_attempts=ACTIVITY_MAX_ATTEMPTS))
         files = await workflow.execute_activity("list_automatic_ocr_files", scope, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
@@ -349,8 +387,10 @@ class RerunOcr:
         run_options = _automatic_ocr_run_options(options)
         async def one(file_hash):
             pinned = dataclasses.replace(scope, hashes=[file_hash])
-            pinned.plans = await workflow.execute_activity("run_automatic_ocr_files", pinned,
-                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **run_options)
+            pinned.plans = _published(await workflow.execute_activity("run_automatic_ocr_files", pinned,
+                task_queue="processing-ocr-queue", heartbeat_timeout=HEARTBEAT_TIMEOUT, **run_options), scoped)
+            if scoped and not pinned.plans:
+                return
             plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, file_hash)
             await OcrRunPlan()._text_steps(plan, [file_hash], suffix="-automatic", strict=True)
             await workflow.execute_activity("verify_automatic_ocr_files", pinned, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
@@ -368,7 +408,7 @@ class RerunOcr:
             task_ids=["run_automatic_ocr_files"]*len(failed), starts=[started]*len(failed),
             collectionname=params.collectionname,collection_dataset=params.collection_dataset,
             item_hashes=failed_hashes,op_id=params.op_id)
-        workflow.continue_as_new(dataclasses.replace(params, after=hashes[-1],plans=params.plans+1,
+        workflow.continue_as_new(dataclasses.replace(params, **_cursor(params, files, scoped), plans=params.plans+1,
             automatic_files=params.automatic_files+len(hashes)-len(failed),
             automatic_failed_files=params.automatic_failed_files+len(failed)))
 
@@ -382,14 +422,13 @@ class RerunOcr:
         publication fails, each successful file is published alone, so one file cannot
         stop the others, and only a file whose own publication fails gets a file error.
         """
-        from tasks.P_admin.automatic_ocr import AutomaticOcrScope
         from tasks.P3_parse_files.parse_common import record_errors_from_results, source_execution_id
         from tasks.failure_chain import is_cancellation
         from tasks.workflow_window import run_with_window
-        if not params.listed:
+        scoped = _scoped(params)
+        if not params.listed and not scoped:
             params = await self._phase_one(dataclasses.replace(params, parts_version=True), automatic=True)
-        scope = AutomaticOcrScope(params.collectionname, params.collection_dataset, params.op_id,
-                                  params.after, separated=True)
+        scope = _automatic_scope(params, scoped, separated=True)
         options = dict(start_to_close_timeout=timedelta(hours=6),
                        retry_policy=RetryPolicy(maximum_attempts=ACTIVITY_MAX_ATTEMPTS))
         files = await workflow.execute_activity("list_automatic_ocr_files", scope, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
@@ -419,8 +458,9 @@ class RerunOcr:
                 failed.append(result)
                 failed_hashes.append(file_hash)
             else:
-                plans.update(result)
-        succeeded = [h for h in hashes if h not in failed_hashes]
+                plans.update(_published(result, scoped))
+        # A scoped source with the outcome `reused` or `terminal` needs no publication.
+        succeeded = [h for h in hashes if h not in failed_hashes and (not scoped or h in plans)]
         fallback = False
         if succeeded:
             published = workflow.now()
@@ -451,7 +491,7 @@ class RerunOcr:
             task_ids=["run_automatic_ocr_files"] * len(failed), starts=[started] * len(failed),
             collectionname=params.collectionname, collection_dataset=params.collection_dataset,
             item_hashes=failed_hashes, op_id=params.op_id)
-        workflow.continue_as_new(dataclasses.replace(params, after=hashes[-1], plans=params.plans + 1,
+        workflow.continue_as_new(dataclasses.replace(params, **_cursor(params, files, scoped), plans=params.plans + 1,
             automatic_files=params.automatic_files + len(hashes) - len(failed),
             automatic_failed_files=params.automatic_failed_files + len(failed),
             publication_failures=params.publication_failures + int(fallback)))

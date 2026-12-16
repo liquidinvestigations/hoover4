@@ -42,13 +42,34 @@ def save_output(client, plan, identity, value):
         column_names=["collection_dataset", "hash", "plan_digest", "output_id", "payload", "revision"])
 
 
-def plan_origin(params) -> str:
+def plan_origin(params, selection: dict | None = None) -> str:
     """The `origin` of a new plan in its `diagnostics`.
 
-    A scope that names its selection (`origin`) gives it. The current paths give none, so
-    the origin is `automatic`.
+    A scoped run gives the mode of its selection. A scope with an `origin` field gives that
+    field. The other paths give none, so the origin is `automatic`.
     """
+    if selection:
+        return selection["mode"]
     return getattr(params, "origin", "") or "automatic"
+
+
+#: The update step of each selection mode. A scoped claim names it.
+SELECTION_STEPS = {"base": "ocr", "repair": "ocr", "retry": "failed_files", "advanced": "advanced_ocr"}
+
+
+def claim_identity(op_id: str, selection: dict | None, source_kind: str) -> str:
+    """The `fingerprint` of the claim receipts of one run.
+
+    Without a selection it is the operation, as in earlier histories. With a selection it
+    also holds the step, the mode, the source kind and the generation. So a base run and an
+    advanced run of one operation each get their own claim of one file.
+    """
+    if not selection:
+        return op_id
+    mode = selection["mode"]
+    if mode not in SELECTION_STEPS:
+        raise ValueError(f"Unknown automatic OCR selection mode {mode!r}")
+    return "/".join([op_id, SELECTION_STEPS[mode], mode, source_kind, selection["generation_id"]])
 
 
 def _utc_now() -> str:
@@ -120,12 +141,15 @@ def plan_sources(plan):
             | {extractor(item["engine"], item["languages"]) for page in plan["pages"] for item in page.get("adopted", [])})
 
 
-def pinned_plan(client, dataset, h, op_id):
-    """Read the operation's serialized first executable plan claim."""
+def pinned_plan(client, dataset, h, op_id, claim=None):
+    """Read the first executable plan claim of the operation, or of the scoped `claim`.
+
+    `claim` is the `claim_identity` of a scoped run. The plan then holds it as `claim`.
+    """
     receipts = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
         "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} AND fingerprint = {op:String} "
         "AND output_kind = 'automatic_ocr' AND stage = 'planned' LIMIT 1",
-        parameters={"cd": dataset, "h": h, "op": op_id}).result_rows
+        parameters={"cd": dataset, "h": h, "op": claim or op_id}).result_rows
     if not receipts:
         return None
     identity, epoch = receipts[0]
@@ -136,6 +160,9 @@ def pinned_plan(client, dataset, h, op_id):
         raise RuntimeError("The claimed automatic OCR plan is absent")
     plan = json.loads(rows[0][0])
     plan.update(claim_version=int(epoch), owner_op=op_id)
+    plan.pop("claim", None)
+    if claim:
+        plan["claim"] = claim
     return plan
 
 
@@ -144,12 +171,13 @@ def claim_automatic_plan(client, command):
 
     A new claim stores the `diagnostics` of the manifest in the planned row. The candidate
     row can hold an earlier selection, because a stored candidate of the same digest is not
-    written again.
+    written again. A manifest `claim` (scoped run) is the receipt `fingerprint`.
     """
     from database.clickhouse import insert_durable
     from temporalio.exceptions import ApplicationError
     values = json.loads(command.manifest)
-    current = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op)
+    claim = values.get("claim")
+    current = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op, claim)
     claimed = current is None
     if current is None:
         found = client.query("SELECT plan_json FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} "
@@ -164,9 +192,9 @@ def claim_automatic_plan(client, command):
             "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} AND output_kind = 'automatic_ocr' "
             "AND stage = 'planned'", parameters={"cd": values["dataset"], "h": command.file_hash}).result_rows[0][0]) + 1
         insert_durable(client, "processing_output_receipts", [[values["dataset"], command.file_hash,
-            "automatic_ocr", values["plan_digest"], command.owner_op, "planned", command.owner_op, epoch]],
+            "automatic_ocr", values["plan_digest"], claim or command.owner_op, "planned", command.owner_op, epoch]],
             column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id", "receipt_version"])
-    plan = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op)
+    plan = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op, claim)
     if claimed and values.get("diagnostics") is not None:
         plan["diagnostics"] = values["diagnostics"]
     if require_current_claim(client, plan) <= plan["claim_version"]:
@@ -197,11 +225,11 @@ def record_published_claim(client, plan):
     """Keep immutable published epochs independent of replaceable plan metadata."""
     from database.clickhouse import insert_durable
     insert_durable(client, "processing_output_receipts", [[plan["dataset"], plan["file_hash"], "automatic_ocr",
-        plan["plan_digest"], plan["owner_op"], "published", plan["owner_op"], plan["claim_version"]]],
+        plan["plan_digest"], plan.get("claim") or plan["owner_op"], "published", plan["owner_op"], plan["claim_version"]]],
         column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id", "receipt_version"])
 
 
-def _execute_file(params, file, total):
+def _execute_file(params, file, total, selection=None):
     from database.clickhouse import get_collection_client
     from tasks import ocr_phases
     from tasks.P3_parse_files import ocr_detection
@@ -210,10 +238,11 @@ def _execute_file(params, file, total):
     from tasks.text_sources import PDF_SEGMENTATION_VERSION
     cd, h = params.collection_dataset, file.item_hash
     kind = "image" if "image" in file.routes else file.source_kind
+    claim = claim_identity(params.op_id, selection, kind) if selection else None
     with get_collection_client(params.collectionname) as client:
         if h not in live_hashes(client, cd, [h]):
             raise RuntimeError("Automatic OCR source is no longer live")
-        plan = pinned_plan(client, cd, h, params.op_id)
+        plan = pinned_plan(client, cd, h, params.op_id, claim)
         was_pinned = plan is not None
         view = capability_view()
         if plan is None:
@@ -235,7 +264,7 @@ def _execute_file(params, file, total):
             if [row["page_id"] for row in rows] != sorted(expected):
                 raise RuntimeError("Automatic OCR detection does not cover every eligible page")
             plan = make_plan(cd, h, revision, kind, rows, installed_models(view), PDF_SEGMENTATION_VERSION,
-                             diagnostics=dict(availability=availability(view), origin=plan_origin(params),
+                             diagnostics=dict(availability=availability(view), origin=plan_origin(params, selection),
                                               first_owner_op=params.op_id, selected_at=_utc_now()))
             from tasks.P3_parse_files.ocr_reconciliation import bounded_ranges, reconcile_plan
             # Earlier output is classified before any recognition request, so a capability
@@ -259,8 +288,8 @@ def _execute_file(params, file, total):
                 write_plan(client, plan, "candidate")
             send_command(GenerationCommand(params.collectionname, h, "claim_ocr_plan", owner_op=params.op_id,
                 manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"],
-                                         diagnostics=plan.get("diagnostics"))).encode()))
-            plan = pinned_plan(client, cd, h, params.op_id)
+                                         diagnostics=plan.get("diagnostics"), **claim_field(claim))).encode()))
+            plan = pinned_plan(client, cd, h, params.op_id, claim)
             if plan is None:
                 raise RuntimeError("Automatic OCR executable plan claim is absent")
         if plan["source_revision"] != revision or plan["source_kind"] != kind:
@@ -268,9 +297,9 @@ def _execute_file(params, file, total):
         parts = plan["source_parts"]
         if was_pinned:
             send_command(GenerationCommand(params.collectionname, h, "claim_ocr_plan", owner_op=params.op_id,
-                manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"])).encode()))
+                manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"], **claim_field(claim))).encode()))
         if require_current_claim(client, plan) > plan["claim_version"]:
-            return plan["plan_digest"]
+            return completion(plan)
         outputs = read_outputs(client, plan)
         jobs = expected_outputs(plan, parts)
         from tasks.P3_parse_files.ocr_reconciliation import adoption_jobs
@@ -308,7 +337,20 @@ def _execute_file(params, file, total):
         if set(outputs) != {job[0] for job in jobs} | {job["identity"] for job in adoptions}:
             raise RuntimeError("Automatic OCR staged output does not cover the pinned plan")
         publish(client, params, file, plan, outputs)
-    return plan["plan_digest"]
+    return completion(plan)
+
+
+def claim_field(claim):
+    """The manifest field that names a scoped claim. An unscoped manifest has none."""
+    return dict(claim=claim) if claim else {}
+
+
+def completion(plan, outcome="published"):
+    """The contract 2 entry of one source: `outcome`, plan `digest` and claim `epoch`.
+
+    `outcome` is `published`, `reused` or `terminal`.
+    """
+    return dict(outcome=outcome, digest=plan["plan_digest"], epoch=int(plan["claim_version"]))
 
 
 def stage_adoptions(client, params, file, plan, pending, outputs, clock):
@@ -324,30 +366,38 @@ def stage_adoptions(client, params, file, plan, pending, outputs, clock):
             outputs[job["identity"]] = output
 
 
-def execute_file(params, file):
+def execute_file(params, file, selection: dict | None = None, contract: int = 0):
     """Retain failure provenance while transport failures remain retryable.
 
     The `file` phase line holds the time of the whole file and the sum of its request
     counts. Its result is `reused` when the file made no OCR request and used staged or
     adopted output.
+
+    It returns the plan digest. With `contract = 2` it returns the `completion` entry, and
+    writes no `prepared` receipt for the outcome `reused`. A `selection` binds the claim to
+    the run (`claim_identity`).
     """
     from tasks import ocr_phases
+    claim = (claim_identity(params.op_id, selection, "image" if "image" in file.routes else file.source_kind)
+             if selection else None)
     try:
         with ocr_phases.phase(params.op_id, file.item_hash, "file") as total:
-            identity = _execute_file(params, file, total)
-            from database.clickhouse import get_collection_client, insert_durable
-            with get_collection_client(params.collectionname) as client:
-                insert_durable(client, "processing_output_receipts", [[params.collection_dataset, file.item_hash,
-                    "automatic_ocr", identity, params.op_id, "prepared", params.op_id]],
-                    column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id"])
+            entry = _execute_file(params, file, total, selection)
+            if not (contract == 2 and entry["outcome"] == "reused"):
+                from database.clickhouse import get_collection_client, insert_durable
+                with get_collection_client(params.collectionname) as client:
+                    insert_durable(client, "processing_output_receipts", [[params.collection_dataset, file.item_hash,
+                        "automatic_ocr", entry["digest"], claim or params.op_id, "prepared", params.op_id]],
+                        column_names=["collection_dataset", "file_hash", "output_kind", "output_identity", "fingerprint", "stage", "op_id"])
             if not total.requests and (total.reused or total.adopted):
                 total.result = "reused"
-        return identity
+        return entry if contract == 2 else entry["digest"]
     except Exception as exc:
         from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
         try:
             send_command(GenerationCommand(params.collectionname, file.item_hash, "fail_ocr_plan", owner_op=params.op_id,
-                manifest=json.dumps(dict(dataset=params.collection_dataset, error_type=getattr(exc, "type", None) or type(exc).__name__)).encode()))
+                manifest=json.dumps(dict(dataset=params.collection_dataset, error_type=getattr(exc, "type", None) or type(exc).__name__,
+                                         **claim_field(claim))).encode()))
         except Exception:
             import logging
             logging.getLogger(__name__).warning("Automatic OCR failure state could not be stored", exc_info=True)
@@ -461,14 +511,15 @@ def publish(client, params, file, plan, outputs):
         output_digest = digest(dict(outputs=outputs, languages=languages))
         save_output(client, plan, "publication-metadata", dict(languages=languages, output_digest=output_digest))
     send_command(GenerationCommand(params.collectionname, file.item_hash, "publish_ocr_plan", owner_op=params.op_id,
-        manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"], output_digest=output_digest)).encode()))
+        manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"], output_digest=output_digest,
+                                 **claim_field(plan.get("claim")))).encode()))
 
 
 def apply_automatic_state_command(client, command):
     """Fence publication, failure, and settlement mutations through the metadata coordinator."""
     from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams
     values = json.loads(command.manifest)
-    plan = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op)
+    plan = pinned_plan(client, values["dataset"], command.file_hash, command.owner_op, values.get("claim"))
     if plan is None:
         if command.action == "fail_ocr_plan":
             return 0

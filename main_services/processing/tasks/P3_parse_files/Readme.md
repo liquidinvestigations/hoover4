@@ -145,6 +145,11 @@ An observation with an older time does not replace a newer one.
 An unchanged observation is stored again after one hour.
 The executor stores each request result in `automatic_ocr_output` before publication.
 Retries reuse these results and the operation's first executable plan.
+A scoped run (`selection`) binds its claim to `claim_identity`: the operation, the step, the mode, the source kind and the generation.
+That identity is the `fingerprint` of its `planned`, `published` and `prepared` receipts, so a base run and an advanced run of one operation each claim their own plan.
+A run without a selection reads the first claim of the operation, as before.
+With `contract = 2`, `execute_file` returns `{outcome, digest, epoch}` and writes no `prepared` receipt for the outcome `reused`.
+The `origin` of a scoped plan is the selection mode.
 The metadata coordinator serializes plan claims, text and PDF publication, metadata cleanup, failure markers, and applied-state writes.
 Artifact verification and language inference run before publication enters the coordinator.
 Automatic PDF artifact ranges contain at most 32 pages, independently of legacy source ranges.

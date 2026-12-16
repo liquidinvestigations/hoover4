@@ -80,6 +80,13 @@ class RerunOcrParams:
     ocr_window: int = 0
     #: Pages of a separated automatic run whose publication failed for every file of the page.
     publication_failures: int = 0
+    #: A scoped automatic run: `{generation_id, mode, origin_mode}`. `mode` is `base`,
+    #: `repair`, `retry` or `advanced`. A `retry` holds the mode and the target of the failed
+    #: attempt in `origin_mode`. The run reads only the rows of that complete selection
+    #: generation, and skips the unfinished plans and `remove_pdf_members`.
+    selection: dict | None = None
+    #: The source kind of the cursor of a scoped run. The cursor is `(after, after_kind)`.
+    after_kind: str = ""
 
 
 @dataclass

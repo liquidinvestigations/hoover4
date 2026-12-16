@@ -411,6 +411,20 @@ The capability digest uses the model lists of the engines, so an engine outage d
 While a configured engine has no stored observation and does not answer, the step selects nothing.
 Its check detail names the engine in `waits_for`, the coordinator does not record the step as applied, and the update panel shows the wait.
 `run_automatic_ocr_files` waits for an engine outage with `with_remote_outage_retry`, so an outage does not fail the step.
+
+### Scoped runs
+
+A `RerunOcr` input with `selection = {generation_id, mode, origin_mode}` is a scoped run, behind `workflow.patched("automatic-ocr-scoped-v1")`.
+`mode` is `base`, `repair`, `retry` or `advanced`. A `retry` holds the mode and the target of the failed attempt in `origin_mode`.
+A scoped run does not run `_phase_one`, so it runs no unfinished plan and no `remove_pdf_members`.
+`list_automatic_ocr_files` reads the `pending` rows of that generation in `automatic_ocr_selection` after the cursor `(after, after_kind)`.
+It raises when the generation in `automatic_ocr_selection_generations` is not `complete`.
+The listing, execution and verification activities receive the selection, and each `continue_as_new` keeps it with the cursor.
+`run_automatic_ocr_files` with `contract = 2` returns `{hash: {source_kind: {outcome, digest, epoch}}}`, and `outcome` is `published`, `reused` or `terminal`.
+Without `contract = 2` it returns `{hash: plan digest}`.
+Only `published` sources go to publication and verification.
+`verify_automatic_ocr_files` sets the selection row to `applied` after the apply command, so a row stays `pending` until a verified outcome.
+A run without a selection calls no patch for it and keeps its earlier commands.
 A change of another stage version in the capability digest selects every applied file again.
 Execution then reconciles each file and requests OCR only for pages without a current compatible result.
 The raised `ocr_plan` version also retries files with an `ocr_plan` error once through the failed files step.

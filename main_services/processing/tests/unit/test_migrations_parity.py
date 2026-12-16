@@ -166,6 +166,9 @@ EXPECTED_COLLECTION_TABLES = {
     "ner_completion_ready",
     "automatic_ocr_plans",
     "automatic_ocr_output",
+    "automatic_ocr_selection_generations",
+    "automatic_ocr_selection",
+    "automatic_ocr_selection_ready",
     "pdf_ocr_parts",
     "pdf_parts_ready",
 }

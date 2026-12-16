@@ -64,6 +64,9 @@ Wait while a configured engine has no observation and does not answer: make no p
 Show that wait on the processing update panel, and do not record the step as applied.
 Send no recognition request to an engine that does not answer. Wait for the engine within the outage budget.
 Record the availability, the origin, the first owner operation, the selection time and the newest earlier plan in the plan diagnostics, outside the plan digest.
+Run a scoped automatic OCR run only on the sources of one complete selection generation, after a `(hash, source kind)` cursor. Do not run unfinished plans or remove PDF members in it.
+Bind each claim of a scoped run to its step, mode, source kind and generation, so that two runs of one operation do not share a claim.
+Return one outcome for each source of a scoped run: published, reused or terminal. Keep the source pending until a verified outcome.
 Read the EasyOCR groups from the fixed list that the EasyOCR image installs and reports. No setting selects OCR languages.
 Use script coverage for unknown language and retain its reason.
 Keep unknown script incomplete and missing coverage unsupported.

@@ -24,6 +24,13 @@ class AutomaticOcrScope:
     #: Verify only the publication of an OCR-track run: text, regex results and search
     #: rows. NER and vectors follow in their own tracks.
     separated: bool = False
+    #: A scoped run: `{generation_id, mode, origin_mode}`. The listing reads only the rows of
+    #: that complete selection generation, and the claims are bound to it.
+    selection: dict | None = None
+    #: The source kind of the listing cursor of a scoped run. The cursor is `(after, after_kind)`.
+    after_kind: str = ""
+    #: 2: `run_automatic_ocr_files` returns `{hash: {source_kind: completion}}`.
+    contract: int = 0
 
 
 def hash_sql():
@@ -61,11 +68,72 @@ def target():
                 detector=OCR_DETECTION_VERSION)
 
 
+def selection_rows(client, params, hashes=None):
+    """The `(hash, source_kind)` rows of the complete selection generation of a scoped run.
+
+    Without `hashes`, at most 32 `pending` rows after the cursor `(after, after_kind)`.
+    With `hashes`, the rows of those hashes in any state, for an activity retry.
+    A generation that is not `complete` raises.
+    """
+    selection = params.selection
+    state = client.query("SELECT argMax(state, revision) FROM automatic_ocr_selection_generations "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String}",
+        parameters={"cd": params.collection_dataset, "g": selection["generation_id"]}).result_rows
+    if not state or state[0][0] != "complete":
+        raise RuntimeError("The automatic OCR selection generation is not complete")
+    values = {"cd": params.collection_dataset, "g": selection["generation_id"]}
+    if hashes is not None:
+        return client.query("SELECT hash, source_kind FROM automatic_ocr_selection FINAL "
+            "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND hash IN {hashes:Array(String)} "
+            "ORDER BY hash, source_kind", parameters=values | {"hashes": list(hashes)}).result_rows
+    return client.query("SELECT hash, source_kind FROM automatic_ocr_selection FINAL "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND state = 'pending' "
+        "AND (hash, source_kind) > ({after:String}, {kind:String}) ORDER BY hash, source_kind LIMIT 32",
+        parameters=values | {"after": params.after, "kind": params.after_kind}).result_rows
+
+
+def selection_descriptors(client, params, rows):
+    """Source descriptors of selection rows. `kind` is the selection source kind."""
+    result = []
+    for h, kind in rows:
+        size, path = client.query("SELECT any(blob_size_bytes), any(s3_path) FROM blobs "
+            "WHERE collection_dataset = {cd:String} AND blob_hash = {h:String}",
+            parameters={"cd": params.collection_dataset, "h": h}).result_rows[0]
+        result.append(dict(item_hash=h, file_size_bytes=int(size), s3_url=path, kind=kind,
+                           routes=["image"] if kind == "image" else [],
+                           source_kind="original" if kind == "image" else kind))
+    return result
+
+
+def mark_selection(client, params, h, source_kind, state):
+    """Replace the state of one selection row of a scoped run. A missing row stays missing."""
+    from database.clickhouse import insert_durable
+    import time
+    rows = client.query("SELECT reasons, revision FROM automatic_ocr_selection FINAL "
+        "WHERE collection_dataset = {cd:String} AND generation_id = {g:String} AND hash = {h:String} "
+        "AND source_kind = {k:String}", parameters={"cd": params.collection_dataset,
+        "g": params.selection["generation_id"], "h": h, "k": source_kind}).result_rows
+    if not rows:
+        return
+    reasons, revision = rows[0]
+    insert_durable(client, "automatic_ocr_selection", [[params.collection_dataset, params.selection["generation_id"],
+        h, source_kind, list(reasons), state, max(time.time_ns() // 1000, int(revision) + 1)]],
+        column_names=["collection_dataset", "generation_id", "hash", "source_kind", "reasons", "state", "revision"])
+
+
 @activity.defn
 @with_heartbeat
 def list_automatic_ocr_files(params: AutomaticOcrScope) -> list[dict]:
-    """Read at most 32 source descriptors after the supplied content hash."""
+    """Read at most 32 source descriptors after the supplied content hash.
+
+    With a `selection` it reads the `pending` rows of that complete generation after the
+    cursor `(after, after_kind)`, and each descriptor holds the selection source kind as
+    `kind`.
+    """
     from database.clickhouse import get_collection_client
+    if params.selection:
+        with get_collection_client(params.collectionname) as client:
+            return selection_descriptors(client, params, selection_rows(client, params))
     wanted = target()
     if "waits_for" in wanted:
         return []
@@ -89,12 +157,16 @@ def list_automatic_ocr_files(params: AutomaticOcrScope) -> list[dict]:
 @activity.defn
 @with_remote_outage_retry
 @with_heartbeat
-def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict[str, str]:
+def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
     """Download a bounded source page into one private activity directory.
 
     An engine that does not answer raises `RemoteOutage`, and the wrapper waits for it
     within its outage budget. The workflow schedules the activity with unlimited Temporal
     attempts behind `AUTOMATIC_OCR_OUTAGE_PATCH`.
+
+    It returns `{hash: plan digest}`. With `contract = 2` it returns
+    `{hash: {source_kind: {outcome, digest, epoch}}}`, one entry for each source.
+    With a `selection`, the hashes name rows of the selection generation.
     """
     from tasks.P2_execute_plan.activities import write_blob_files
     from tasks.P3_parse_files.automatic_ocr import execute_file
@@ -102,7 +174,11 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict[str, str]:
     from tasks.P3_parse_files.pdf_parts import prepare_pdf
     files = list_automatic_ocr_files(params) if params.hashes is None else []
     # Hashes pin the descriptor page across activity retries.
-    if params.hashes is not None:
+    if params.hashes is not None and params.selection:
+        from database.clickhouse import get_collection_client
+        with get_collection_client(params.collectionname) as client:
+            files = selection_descriptors(client, params, selection_rows(client, params, params.hashes))
+    elif params.hashes is not None:
         from database.clickhouse import get_collection_client
         with get_collection_client(params.collectionname) as client:
             files = []
@@ -136,14 +212,23 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict[str, str]:
                         file.file_path, [], ["image"], try_budget_seconds("make_image_preview_batch", file.file_size_bytes)))
                 else:
                     prepare_pdf(scope, file, compact=True, automatic=True)
-            completed[file.item_hash] = execute_file(scope, file)
+            result = execute_file(scope, file, params.selection, params.contract)
+            if params.contract == 2:
+                completed.setdefault(file.item_hash, {})[item.get("kind") or
+                    ("image" if file.routes else file.source_kind)] = result
+            else:
+                completed[file.item_hash] = result
     return completed
 
 
 @activity.defn
 @with_heartbeat
 def verify_automatic_ocr_files(params: AutomaticOcrScope) -> None:
-    """Verify durable dependencies and pin the exact completed automatic plan."""
+    """Verify durable dependencies and pin the exact completed automatic plan.
+
+    With a `selection`, the apply command names the scoped claim, and the selection row of
+    the file becomes `applied` after the apply command.
+    """
     from database.clickhouse import get_collection_client
     from tasks.P3_parse_files.automatic_ocr import (write_plan, read_outputs, publication_rows,
         verify_text_publication, verify_artifacts, plan_sources)
@@ -202,8 +287,13 @@ def verify_automatic_ocr_files(params: AutomaticOcrScope) -> None:
                 verify_stages(client, TableReceiptParams(params.collectionname, params.collection_dataset,
                     params.op_id, [h], stages, text_source=source))
             from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
+            from tasks.P3_parse_files.automatic_ocr import claim_field, claim_identity
+            claim = claim_identity(params.op_id, params.selection, plan["source_kind"]) if params.selection else None
             send_command(GenerationCommand(params.collectionname, h, "apply_ocr_plan", owner_op=params.op_id,
-                manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"], publication_epoch=publication_epoch)).encode()))
+                manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"], publication_epoch=publication_epoch,
+                                         **claim_field(claim))).encode()))
+            if params.selection:
+                mark_selection(client, params, h, plan["source_kind"], "applied")
 
 
 @activity.defn
