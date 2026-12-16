@@ -126,9 +126,9 @@ def test_old_rows_beside_current_rows_are_deleted_and_not_split_again(monkeypatc
     import database.clickhouse as clickhouse
     from tasks.P_admin.updates import text_rows
 
-    stored = [("h", "pdftotext", 1, "a\fb\fc", "en", 1), ("h", "pdftotext", 2, "b", "en", 0),
-              ("h", "pdftotext", 3, "c", "en", 0), ("h", "raw_text", 1, "one ", "en", 0),
-              ("h", "raw_text", 2, "two", "en", 0)]
+    stored = [("h", "pdftotext", 1, "a\fb\fc", "en", 1, 9), ("h", "pdftotext", 2, "b", "en", 0, 5),
+              ("h", "pdftotext", 3, "c", "en", 0, 6), ("h", "raw_text", 1, "one ", "en", 0, 5),
+              ("h", "raw_text", 2, "two", "en", 0, 5)]
 
     def query(sql, parameters=None):
         return SimpleNamespace(result_rows=[("h",)] if "processing_plan_hits" in sql else stored)
@@ -141,6 +141,6 @@ def test_old_rows_beside_current_rows_are_deleted_and_not_split_again(monkeypatc
     monkeypatch.setattr(common, "insert_text_sources", lambda _n, _d, h, sources, **_: written.append((h, sources)))
     params = SimpleNamespace(collectionname="c", collection_dataset="d", plan_hash="p")
     assert text_rows.rewrite_text_rows.__wrapped__(params) == 2
-    assert removed == [("h", "pdftotext", {2, 3})]
+    assert removed == [("h", "pdftotext", {2: 5, 3: 6})]
     assert written == [("h", {"raw_text": [(1, "one two")]})]
     assert all(sorted(c["pairs"]) == [("h", "pdftotext"), ("h", "raw_text")] for c in commands)

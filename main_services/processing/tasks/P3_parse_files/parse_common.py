@@ -7,7 +7,6 @@ import json
 import hashlib
 import time
 from dataclasses import dataclass
-from functools import partial
 from tasks.heartbeat import ACTIVITY_MAX_ATTEMPTS, HEARTBEAT_TIMEOUT
 from tasks.payload_guard import MAX_PAYLOAD_BYTES, payload_size
 
@@ -179,32 +178,45 @@ def stored_page_bodies(pages: Sequence[tuple], *, min_chars: int = 2) -> List[tu
 
 
 def _existing_page_ids(client: Any, collection_dataset: str, file_hash: str,
-                       extracted_by: str) -> tuple[set[int], int]:
-    """Read this source's current page identities before a successful replacement."""
+                       extracted_by: str) -> dict[int, int]:
+    """Read the stored upper version of each page of this source before a replacement."""
     rows = client.query(
         "SELECT page_id, max(version) FROM text_content "
         "WHERE collection_dataset = {cd:String} AND file_hash = {fh:String} "
         "AND extracted_by = {eb:String} GROUP BY page_id",
         parameters={"cd": collection_dataset, "fh": file_hash, "eb": extracted_by},
     ).result_rows
-    return {int(row[0]) for row in rows}, max((int(row[1]) for row in rows), default=0)
+    return {int(row[0]): int(row[1]) for row in rows}
+
+
+def delete_page_keys(client: Any, collection_dataset: str, keys: Sequence[tuple]) -> None:
+    """Wait for deletion of the `(file_hash, extracted_by, page_id, version)` keys.
+
+    `version` is the upper version that the replacement read for that page. The delete
+    keeps a row with a higher version, because a later write stored that row.
+    """
+    keys = sorted(keys)
+    for start in range(0, len(keys), DELETE_PAGE_BATCH):
+        part = keys[start:start + DELETE_PAGE_BATCH]
+        client.command(
+            "DELETE FROM text_content WHERE collection_dataset = {cd:String} "
+            "AND (file_hash, extracted_by, page_id) IN {keys:Array(Tuple(String, String, UInt32))} "
+            "AND version <= arrayElement({versions:Array(UInt64)}, "
+            "indexOf({keys:Array(Tuple(String, String, UInt32))}, (file_hash, extracted_by, page_id))) "
+            "SETTINGS mutations_sync = 2",
+            parameters={"cd": collection_dataset, "keys": [key[:3] for key in part],
+                        "versions": [key[3] for key in part]},
+        )
 
 
 def _delete_obsolete_pages(client: Any, collection_dataset: str, file_hash: str,
-                           extracted_by: str, page_ids: set[int]) -> None:
-    """Wait for deletion of pages absent from a successful extraction."""
-    if not page_ids:
-        return
-    ids = sorted(page_ids)
-    for start in range(0, len(ids), DELETE_PAGE_BATCH):
-        client.command(
-            "DELETE FROM text_content "
-            "WHERE collection_dataset = {cd:String} AND file_hash = {fh:String} "
-            "AND extracted_by = {eb:String} AND page_id IN {ids:Array(UInt32)} "
-            "SETTINGS mutations_sync = 2",
-            parameters={"cd": collection_dataset, "fh": file_hash, "eb": extracted_by,
-                        "ids": ids[start:start + DELETE_PAGE_BATCH]},
-        )
+                           extracted_by: str, pages: dict[int, int]) -> None:
+    """Wait for deletion of pages absent from a successful extraction.
+
+    `pages` maps each page to the upper version that the replacement read.
+    """
+    delete_page_keys(client, collection_dataset,
+                     [(file_hash, extracted_by, page, version) for page, version in pages.items()])
 
 
 def insert_text_pages(
@@ -261,7 +273,7 @@ def insert_text_sources(collectionname: str, collection_dataset: str, file_hash:
             rows.append((source, page_id, body, len(body.encode("utf-8"))))
 
     with get_collection_client(collectionname) as client:
-        previous = {source: (set(), 0) for source in sources}
+        previous: dict[str, dict[int, int]] = {source: {} for source in sources}
         if len(sources) == 1:
             source = next(iter(sources))
             previous[source] = _existing_page_ids(client, collection_dataset, file_hash, source)
@@ -273,12 +285,10 @@ def insert_text_sources(collectionname: str, collection_dataset: str, file_hash:
                 parameters={"cd": collection_dataset, "fh": file_hash, "sources": list(sources)},
             ).result_rows
             for source, page_id, version in stored:
-                ids, maximum = previous[source]
-                ids.add(int(page_id))
-                previous[source] = ids, max(maximum, int(version))
+                previous[source][int(page_id)] = int(version)
         clock_version = time.time_ns()
-        versions = {source: max(clock_version, maximum + 1)
-                    for source, (_, maximum) in previous.items()}
+        versions = {source: max(clock_version, max(pages.values(), default=0) + 1)
+                    for source, pages in previous.items()}
         if rows:
             table = pa.table({
                 "collection_dataset": pa.array([collection_dataset] * len(rows), type=pa.string()),
@@ -293,15 +303,16 @@ def insert_text_sources(collectionname: str, collection_dataset: str, file_hash:
             })
             insert_parser_arrow(client, "text_content", table)
         batch = current_batch()
-        for source, (ids, _) in previous.items():
-            ids.difference_update(r[1] for r in rows if r[0] == source)
-            if not ids:
+        for source, pages in previous.items():
+            for row in rows:
+                if row[0] == source:
+                    pages.pop(row[1], None)
+            if not pages:
                 continue
-            cleanup = partial(_delete_obsolete_pages, client, collection_dataset, file_hash, source, ids)
             if batch is None:
-                cleanup()
+                _delete_obsolete_pages(client, collection_dataset, file_hash, source, pages)
             else:
-                batch.after_storage(cleanup)
+                batch.delete_pages_after_storage(client, collection_dataset, file_hash, source, pages)
     return len(rows)
 
 

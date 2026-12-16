@@ -64,7 +64,8 @@ def test_successful_empty_reparse_removes_previous_pages(monkeypatch):
     monkeypatch.setattr(clickhouse, "get_collection_client", lambda _name: Client())
     assert insert_text_pages("c", "c_1", "hash", "email_parser", [], min_chars=1) == 0
     assert len(commands) == 1
-    assert commands[0][1]["ids"] == [1, 2, 3]
+    assert commands[0][1]["keys"] == [("hash", "email_parser", page) for page in (1, 2, 3)]
+    assert commands[0][1]["versions"] == [0, 0, 0]
     assert "mutations_sync = 2" in commands[0][0]
 
 

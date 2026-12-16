@@ -237,9 +237,9 @@ class FakeOcrStore:
         p = dict(parameters or {})
         self.queries.append((sql, p))
         if sql.startswith("DELETE FROM text_content"):
-            ids = set(p["ids"])
+            upper = {tuple(key): version for key, version in zip(p["keys"], p["versions"])}
             self.text = [r for r in self.text if not (
-                r[0] == p["cd"] and r[1] == p["fh"] and r[2] == p["eb"] and r[3] in ids)]
+                r[0] == p["cd"] and r[5] <= upper.get((r[1], r[2], r[3]), -1))]
             return
         raise AssertionError(f"unexpected command: {sql}")
 

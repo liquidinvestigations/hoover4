@@ -30,6 +30,7 @@ class ParserInsertBatch:
         self.index = None
         self.seen = set()
         self.callbacks = {}
+        self.page_deletes = {}
         self.rows = {}
         self.errors = {}
         self.bytes = 0
@@ -55,7 +56,54 @@ class ParserInsertBatch:
         self.seen.add(self.index)
         self.callbacks.setdefault(self.index, []).append(callback)
 
+    def delete_pages_after_storage(self, client, collection_dataset, file_hash, source, pages):
+        """Delete this file's obsolete text pages only after its rows reach storage.
+
+        `pages` maps each page to the upper version that the replacement read.
+        """
+        self.seen.add(self.index)
+        self.page_deletes.setdefault(self.index, []).append(
+            (client, collection_dataset, file_hash, source, pages))
+
+    def delete_pages(self, indexes):
+        """Delete the obsolete pages of these stored files with one statement for each dataset.
+
+        A failed statement runs again for each file, so each failure stays with its file.
+        """
+        from tasks.P3_parse_files.parse_common import _delete_obsolete_pages, delete_page_keys
+        from tasks.heartbeat import stop_if_worker_is_stopping
+        from temporalio.exceptions import CancelledError
+
+        groups = {}
+        for index in indexes:
+            requests = self.page_deletes.pop(index, [])
+            if index in self.errors:
+                continue
+            for client, collection_dataset, file_hash, source, pages in requests:
+                entry = groups.setdefault((id(client), collection_dataset), (client, collection_dataset, {}))
+                entry[2].setdefault(index, []).append((file_hash, source, pages))
+        for client, collection_dataset, files in groups.values():
+            stop_if_worker_is_stopping()
+            try:
+                delete_page_keys(client, collection_dataset, [
+                    (file_hash, source, page, version) for requests in files.values()
+                    for file_hash, source, pages in requests for page, version in pages.items()])
+            except CancelledError:
+                raise
+            except Exception:
+                stop_if_worker_is_stopping()
+                for index, requests in files.items():
+                    try:
+                        for file_hash, source, pages in requests:
+                            _delete_obsolete_pages(client, collection_dataset, file_hash, source, pages)
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        stop_if_worker_is_stopping()
+                        self.errors[index] = exc
+
     def finish_file(self, index):
+        self.delete_pages([index])
         callbacks = self.callbacks.pop(index, [])
         if index in self.errors:
             return

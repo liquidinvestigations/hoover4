@@ -438,6 +438,10 @@ A failed table batch is written per file to isolate the failed file.
 Heartbeat details list a file as finished after its writes complete.
 Text rows from different files share the activity buffer.
 Each file removes its obsolete source pages only after its replacement rows reach storage.
+The stored files of one buffer write share one page delete before they report completion.
+When that delete fails, each file runs its own delete, and a failure fails only its file.
+A delete removes a page only up to the version that the replacement read.
+A row that a later write stores keeps its page.
 An empty successful replacement removes prior pages without a text insert.
 Failed storage preserves that file's prior pages.
 Member scans remove temporary folders after their stored rows become visible.

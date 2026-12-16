@@ -60,14 +60,16 @@ def rewrite_text_rows(params: TablePlanParams) -> int:
         grouped: Dict[Tuple[str, str], List[Tuple[int, str]]] = {}
         languages: Dict[Tuple[str, str], str] = {}
         current = set()
-        for file_hash, source, page_id, text, language, written in client.query(
+        observed: Dict[Tuple[str, str, int], int] = {}
+        for file_hash, source, page_id, text, language, written, version in client.query(
                 "SELECT file_hash, extracted_by, page_id, argMax(text, version), argMax(language, version), "
-                "argMax(segment_version, version) FROM text_content WHERE collection_dataset = {cd:String} "
+                "argMax(segment_version, version), max(version) FROM text_content WHERE collection_dataset = {cd:String} "
                 "AND file_hash IN {h:Array(String)} AND extracted_by != 'table_text' "
                 "GROUP BY file_hash, extracted_by, page_id ORDER BY file_hash, extracted_by, page_id",
                 parameters={"cd": params.collection_dataset, "h": selected}).result_rows:
             if int(written) < int(extra["tr_version"]):
                 grouped.setdefault((file_hash, source), []).append((int(page_id), text))
+                observed[file_hash, source, int(page_id)] = int(version)
                 languages[file_hash, source] = language
             else:
                 current.add((file_hash, source))
@@ -86,7 +88,8 @@ def rewrite_text_rows(params: TablePlanParams) -> int:
                     parameters={"cd": params.collection_dataset, "pairs": pairs})
                 activity.heartbeat()
         for (file_hash, source), pages in leftovers.items():
-            _delete_obsolete_pages(client, params.collection_dataset, file_hash, source, set(pages))
+            _delete_obsolete_pages(client, params.collection_dataset, file_hash, source,
+                                   {page: observed[file_hash, source, page] for page in pages})
             activity.heartbeat()
         for file_hash, source in pairs:
             if (file_hash, source) in leftovers:

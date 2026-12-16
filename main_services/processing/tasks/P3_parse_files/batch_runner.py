@@ -382,6 +382,7 @@ def run_batch(
 
             inserts.flush()
             inserts.did_flush = False
+            inserts.delete_pages(list(pending))
             for pending_index, result in list(pending.items()):
                 try:
                     inserts.finish_file(pending_index)
