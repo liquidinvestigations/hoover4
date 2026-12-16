@@ -264,9 +264,10 @@ that are commonly got wrong:
 
 [scripts/collect-debug-report.py](../../scripts/collect-debug-report.py) collects the state of one deployment into one zip file.
 It uses the Python standard library only, and runs on Python 3.9 and later. It only reads.
-It starts, stops and changes nothing. It sends 6 short NER requests to the GPU tier to measure
-their time, and `--ai-probes 0` skips them. Run it on the host of the deployment, from the
-root of the checkout:
+It starts, stops and changes nothing. It reads the OCR constants of the worker code and the
+Tesseract `/health` answer. It sends 6 short NER requests, 4 EasyOCR `/health` requests and one
+EasyOCR request of a corpus page to the GPU tier to measure their time. `--ai-probes 0` skips
+the GPU tier requests. Run it on the host of the deployment, from the root of the checkout:
 
 ```
 python3 scripts/collect-debug-report.py
@@ -280,6 +281,79 @@ minutes. The script writes `tmp/hoover4-debug-<host>-<UTC time>.zip` in the chec
 Git ignores `tmp/`. `--out-dir` writes the zip to another folder. `--help` lists the other
 flags, for example the log window `--since` (default `72h`).
 
+### Missing and unavailable evidence
+
+The verdict checks each evidence file before a check reads it, and writes the result to
+`summary/evidence-completeness.tsv`:
+
+- `OK`: the query or summary completed, and the first line is the expected header.
+- `UNKNOWN`: the file is missing, empty or truncated, or its query timed out or failed. A query
+  that did not complete writes its output to `<file>.partial`. A check that needs such a file
+  says UNKNOWN, apart from a count of zero.
+- `unavailable`: the schema or the logs of this deployment cannot hold the evidence, for example
+  a table or a column that an older deployment does not have. The file `<file>.unavailable`
+  holds the reason. The run continues.
+
+The expected collections are the live rows of `Hoover4_Processing.collections` and the
+collection databases. Each of them must have every per-collection file.
+
+### OCR evidence
+
+The per-collection OCR files keep `collection_dataset`, the hash, the source kind and the
+engine apart, so they count files that an update selects:
+
+- `ocr-variants-histogram.tsv`, `ocr-result-variants-histogram.tsv` and
+  `ocr-part-variants-histogram.tsv` count files by the number of labels of one engine, in the
+  text labels, the `pdf_ocr_results` rows and the `pdf_ocr_parts` rows. `terminal_error` marks
+  files with a non-retryable automatic OCR error. `ocr-terminal-errors.tsv` counts those errors
+  by class. The verdict says WARN when a file has more than one label of one engine.
+- `ocr-language-vote.tsv` applies the document vote of automatic OCR in SQL, with the constants
+  and the installed Tesseract models of the deployed worker (`shared/ocr-constants.json`). It
+  counts the documents of each reason, the documents where the page majority and the box
+  majority differ, and the documents whose second language has at least half the boxes of the
+  first. `unresolved_script` documents are PDFs with text pages and no vote.
+- `ocr-undecodable-history.tsv` compares the earlier OCR text of each undecodable page of the
+  files with an `undecodable_with_historical_text` error with the pass of the document vote.
+- `automatic-ocr-plan-digests.tsv` reads the plan JSON: the capability digest, the model counts,
+  the EasyOCR unavailable flag, the policy and the selection diagnostics. `state_changed_day` is
+  the day of the plan row revision. A superseded plan gets a new revision, so for that row the
+  day dates the supersession, not the creation.
+- `clickhouse/ocr-capability-observations.tsv` holds the `server_settings` rows whose key
+  contains `capabilit`.
+- `text-size.tsv` and `text-largest-rows.tsv` give the largest stored texts and their size as
+  escaped JSON, which is the size in a regex scanner request.
+- `ocr-cp1252-parts.tsv` counts live parts of Windows-1252 language passes whose page text has
+  another character, for each text layer version.
+
+### Worker measurement lines
+
+The whole-log reader summarises two kinds of worker log lines:
+
+- `[ocr-phase]` lines (format in the Readme of `tasks/P3_parse_files`) go to
+  `summary/ocr-phases.tsv` and `summary/ocr-phases.json`, with the p50 and p95 of each phase,
+  the share of reused files, and the phases and measurements that no line holds.
+- `[ner-request]` lines go to `summary/ner-request-lines-per-hour.tsv`. The format is one line
+  for each NER request, also a failed one:
+
+  ```
+  [ner-request] ms=<n> chars=<n> texts=<n> status=<code|error> queue_ms=<n|unavailable> service_ms=<n|unavailable>
+  ```
+
+  `status` is the HTTP status code, or `error` when no answer arrived. `queue_ms` and
+  `service_ms` are the timing fields of the AI server answer.
+
+`summary/ner-gap-estimate-per-hour.tsv` estimates the NER request time from the time between
+two progress lines of one plan. It is an estimate: a gap holds the wait for a NER slot and the
+work between two requests.
+
+### NFS latency
+
+`shared/nfs-op-latency.tsv` compares two reads of `/proc/self/mountstats`, made immediately
+before and after the sleep of `--nfs-seconds`. `window_s` is the measured time between the two
+reads. A row whose first or second sample is missing, or whose counters went down, has
+`rejected` in `status` and no window values. A window without an operation of a type gives
+`unavailable` latency for that type.
+
 The copies replace the value of each environment variable and ini key whose name contains
 `KEY`, `SECRET`, `PASSWORD`, `TOKEN` or `CREDENTIAL` with `<redacted>`. The zip still holds
 host names, addresses, collection names and log lines. Read it before you send it outside the
@@ -291,7 +365,8 @@ The zip holds one folder, with these files and folders:
 |---|---|
 | `README.txt` | the run time, each hoover4 container with its health, restarts and OOM flag, and the non-zero log signatures |
 | `manifest.json` | each command the script ran, with its exit code, its run time and its error |
-| `summary/ner-requests-per-hour.tsv` | the NER requests of each hour of the kept worker log, with their p50, p90 and p99 times |
+| `summary/evidence-completeness.tsv` | the status of each expected evidence file: `OK`, `UNKNOWN` or `unavailable` |
+| `summary/ocr-phases.tsv`, `summary/ner-request-lines-per-hour.tsv`, `summary/ner-gap-estimate-per-hour.tsv` | the measurement lines of the whole worker log, and the NER estimate from progress lines |
 | `summary/log-patterns.txt`, `summary/log-signatures.json` | the most frequent line patterns and the count of each known failure signature, for each captured log |
 | `host/` | CPU, memory, disks, kernel settings, process lists, `dmesg`, and the kernel and OOM journal |
 | `repo/` | the ini files, the generated `.env` files, the Git state, and the rendered compose configuration |
@@ -303,8 +378,8 @@ The zip holds one folder, with these files and folders:
 | `temporal/` | cluster health samples, workflow counts, the running workflows, stuck workflow tasks, pending activities, task queues, and the histories of the workflows that the worker log names as failing |
 | `cassandra/` | `nodetool` output, memory, NUMA, configuration and the Cassandra logs |
 | `elasticsearch/` | cluster health, indices and thread pools of the Temporal visibility store |
-| `clickhouse/` | tables, errors, the query log, operations, operation failures, task runs, and one folder for each collection with error and plan counts, task run times for each hour of 30 days, NER and OCR detection output for each hour, and OCR text variants, detected languages and OCR plans |
-| `shared/` | NFS operation latency over a 30-second window, the round trip to each NFS server and to the GPU tier, and the time of GPU `/health` and NER requests |
+| `clickhouse/` | tables, errors, the query log, operations, operation failures, task runs, and one folder for each collection with error and plan counts, task run times for each hour of 30 days, NER and OCR detection output for each hour, and the OCR evidence above |
+| `shared/` | NFS operation latency over a measured window of about 30 seconds, the round trip to each NFS server and to the GPU tier, the OCR constants of the worker, and the GPU `/health`, NER and EasyOCR probes |
 | `manticore/`, `garage/`, `redis/` | the status of each store |
 | `worker/<name>/` | the processes, environment, Python packages and memory of `hoover4-worker` and `hoover4-ops` |
 | `datasets/shape.json` | the file count and the largest folders of each disk dataset |

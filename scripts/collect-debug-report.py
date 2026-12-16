@@ -11,8 +11,10 @@ A tool that is missing gives one "not found" entry in the report. It does not st
 
 The script only reads. It starts, stops and changes nothing. It runs read-only queries
 against ClickHouse, Manticore, Cassandra, Elasticsearch, Redis, Garage and Temporal through
-`docker exec`. It sends 6 short NER requests to the GPU tier to measure their time, and
-`--ai-probes 0` skips them. The script writes the zip into `<checkout>/tmp/`. The `--out-dir` flag names
+`docker exec`. It reads the OCR constants of the worker code and the Tesseract `/health`
+answer. It sends 6 short NER requests to the GPU tier to measure their time, and 4 EasyOCR
+`/health` requests and one OCR request of a corpus page. `--ai-probes 0` skips the GPU tier
+requests. The script writes the zip into `<checkout>/tmp/`. The `--out-dir` flag names
 another folder.
 
 If `docker ps` needs root on this host, run the script with `sudo`.
@@ -21,7 +23,9 @@ Values of environment variables and ini keys whose names contain KEY, SECRET, PA
 TOKEN are replaced with `<redacted>` in the copies. `--no-redact` keeps them.
 
 The report opens with a verdict, in `summary/verdict.txt` and at the top of `README.txt`.
-Each check there says PASS, FAIL or UNKNOWN, and names the file that holds its evidence.
+Each check there says PASS, FAIL, WARN, UNKNOWN or INFO, and names the file that holds its
+evidence. A missing, partial or empty evidence file gives UNKNOWN. Evidence that the schema
+or the logs of the deployment cannot hold is in a `<file>.unavailable` file with the reason.
 Most checks count only what happened after the deployment time. That time is the start of
 `hoover4-worker`, or the value of `--deployed-at`.
 
@@ -175,6 +179,13 @@ class Report:
         self.manifest = []
         self.lock = threading.Lock()
         self.notes = []
+        # The header of each file whose rows the verdict reads, by file name.
+        self.expected = {}
+        self.schema = None
+        # The collection databases that the ClickHouse collector found, or None.
+        self.collection_dbs = None
+        # The probe results that the ClickHouse queries need, set before they run.
+        self.ocr_constants = {}
 
     def path(self, name):
         p = self.root / name
@@ -196,23 +207,33 @@ class Report:
         self.write_text(name, json.dumps(obj, indent=2, sort_keys=True, default=str))
 
     def run(self, name, argv, timeout=None, max_bytes=64 * 1024 * 1024, capture=False,
-            merge=False):
+            merge=False, keep_head=False, mark_partial=False, stdin_path=None):
         """Run one command. Write stdout into `name`, and stderr into `name.stderr`.
 
         With `merge`, stderr goes into `name` too, in the order the process wrote it.
         The command, its exit code, its run time and any failure go into the manifest.
         A missing binary, a timeout or a non-zero exit does not stop the report.
-        With `capture`, return stdout as text, or None when the command did not run.
+        With `capture`, return stdout as text, or None when the command did not run, or
+        with `mark_partial` when it did not complete.
+
+        An output above `max_bytes` keeps its tail, which is the newest part of a log.
+        `keep_head` keeps the start, so a table keeps its header line. With `mark_partial`,
+        the output of a command that timed out or exited non-zero goes into `name.partial`,
+        so `name` exists only for a complete result. `stdin_path` names a file to send to
+        the command on its standard input.
         """
         timeout = timeout or self.default_timeout
         started = time.time()
         entry = {"file": name, "argv": argv, "timeout_s": timeout}
+        if stdin_path:
+            entry["stdin"] = str(stdin_path)
         stdout_text = None
         try:
-            with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+            with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe, \
+                    open(stdin_path or os.devnull, "rb") as fi:
                 proc = subprocess.Popen(argv, stdout=fo,
                                         stderr=subprocess.STDOUT if merge else fe,
-                                        stdin=subprocess.DEVNULL)
+                                        stdin=fi)
                 try:
                     proc.wait(timeout=timeout)
                     entry["exit_code"] = proc.returncode
@@ -221,19 +242,27 @@ class Report:
                     proc.wait()
                     entry["exit_code"] = None
                     entry["error"] = "timeout after %ss" % timeout
+                    entry["partial"] = True
                 size = fo.tell()
                 entry["bytes"] = size
                 if size > max_bytes:
                     entry["truncated_to"] = max_bytes
+                    entry["kept"] = "head" if keep_head else "tail"
                 fo.seek(0)
                 if name:
-                    # Keep the tail of an oversized output: for a log it is the newest part.
-                    if size > max_bytes:
+                    target = name
+                    if mark_partial and entry.get("exit_code") != 0:
+                        target = name + ".partial"
+                        entry["written_to"] = target
+                    if size > max_bytes and not keep_head:
                         fo.seek(size - max_bytes)
-                    with open(self.path(name), "wb") as f:
-                        shutil.copyfileobj(fo, f, 1024 * 1024)
+                    with open(self.path(target), "wb") as f:
+                        if size > max_bytes and keep_head:
+                            f.write(fo.read(max_bytes))
+                        else:
+                            shutil.copyfileobj(fo, f, 1024 * 1024)
                     fo.seek(0)
-                if capture:
+                if capture and not (mark_partial and entry.get("exit_code") != 0):
                     stdout_text = fo.read(max_bytes).decode("utf-8", errors="replace")
                 fe.seek(0)
                 err = fe.read(4 * 1024 * 1024)
@@ -1233,11 +1262,74 @@ def collect_elasticsearch(r):
 # --------------------------------------------------------------------------------------
 
 def ch(r, name, query, timeout=180, fmt="TSVWithNames", capture=False):
+    """Run one ClickHouse query. A failed or timed-out query writes `name.partial`."""
     argv = [r.engine, "exec", "-i", "clickhouse", "sh", "-c",
             'clickhouse-client -u "${CLICKHOUSE_USER:-default}" '
             '--password "${CLICKHOUSE_PASSWORD:-}" --format "$1" --query "$2"',
             "_", fmt, query]
-    return r.run(name, argv, timeout=timeout, capture=capture)
+    return r.run(name, argv, timeout=timeout, capture=capture, keep_head=True,
+                 mark_partial=True)
+
+
+def load_schema(r):
+    """Read the columns of every hoover4 table once, into `r.schema`.
+
+    The value is `{(database, table): set(columns)}`, or None when the query fails. With
+    None, `chq` runs each query and a missing table shows as a failed query.
+    """
+    text = ch(r, None, "SELECT database, table, name FROM system.columns "
+              "WHERE database LIKE 'Hoover4%'", fmt="TSV", capture=True, timeout=120)
+    if text is None:
+        r.schema = None
+        return
+    schema = defaultdict(set)
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            schema[(parts[0], parts[1])].add(parts[2])
+    r.schema = dict(schema) if schema else None
+
+
+def missing_schema(r, needs):
+    """The first absent table or column of `needs`, as text, or None when all exist.
+
+    `needs` is a list of `(database, table, columns)`.
+    """
+    if getattr(r, "schema", None) is None:
+        return None
+    for db, table, columns in needs:
+        have = r.schema.get((db, table))
+        if have is None:
+            return "table %s.%s does not exist" % (db, table)
+        absent = [c for c in columns if c not in have]
+        if absent:
+            return "table %s.%s has no column %s" % (db, table, ", ".join(absent))
+    return None
+
+
+def write_unavailable(r, name, reason):
+    """Record that the evidence of `name` cannot exist on this deployment.
+
+    The file `name.unavailable` holds the reason. `name` itself is not written, so a
+    reader cannot take the absence for a result of zero rows.
+    """
+    r.write_text(name + ".unavailable", reason + "\n")
+    r.record({"file": name, "unavailable": reason})
+
+
+def chq(r, name, query, columns, needs, timeout=600):
+    """Run a query whose output the verdict reads, after a check of its schema.
+
+    `columns` are the header names that the query returns, in order. The completeness
+    check compares them with the first line of the file. When a table or column of
+    `needs` is absent, the file is unavailable and the query does not run.
+    """
+    r.expected[name] = list(columns)
+    reason = missing_schema(r, needs)
+    if reason:
+        write_unavailable(r, name, reason)
+        return None
+    return ch(r, name, query, timeout=timeout)
 
 
 def collect_clickhouse(r, since_hours, deployed_at):
@@ -1368,6 +1460,35 @@ def collect_vector_counts(r, dbs):
     r.write_text("clickhouse/vectors-by-collection.tsv", "\n".join(out) + "\n")
 
 
+def collect_capability_observations(r):
+    """The OCR engine capability observations that the worker stores in `server_settings`.
+
+    The rows are the keys that contain `capabilit`, with their newest value. The values
+    are engine model lists and digests, with no credential. A deployment whose worker
+    stores no such row gets an unavailable file.
+    """
+    name = "clickhouse/ocr-capability-observations.tsv"
+    head = ["key", "last_updated", "value_bytes", "value_head"]
+    text = None
+    if not missing_schema(r, [("Hoover4_Processing", "server_settings",
+                               ["key", "value", "updated_at", "is_deleted"])]):
+        text = ch(r, None, "SELECT key, last_updated, length(latest) AS value_bytes, "
+                  "substring(latest, 1, 4000) AS value_head FROM (SELECT key, max(updated_at) "
+                  "AS last_updated, argMax(value, updated_at) AS latest FROM "
+                  "Hoover4_Processing.server_settings FINAL WHERE is_deleted = 0 AND "
+                  "position(key, 'capabilit') > 0 GROUP BY key) ORDER BY key",
+                  capture=True, timeout=120)
+    r.expected[name] = head
+    if text is None:
+        write_unavailable(r, name, "Hoover4_Processing.server_settings cannot be read")
+    elif len(text.splitlines()) <= 1:
+        write_unavailable(r, name, "the worker stores no OCR capability observation in "
+                          "server_settings")
+    else:
+        r.write_text(name, text)
+        r.record({"file": name, "exit_code": 0, "bytes": len(text)})
+
+
 def collect_clickhouse_processing(r, h, deployed_at):
     j = "clickhouse/"
     p = "Hoover4_Processing."
@@ -1425,6 +1546,10 @@ def collect_clickhouse_processing(r, h, deployed_at):
        timeout=300)
     dbs = ch(r, None, "SELECT name FROM system.databases WHERE name LIKE 'Hoover4_Collection_%'",
              fmt="TSV", capture=True)
+    if dbs is not None:
+        r.collection_dbs = sorted(dbs.split())
+    load_schema(r)
+    collect_capability_observations(r)
     collect_vector_counts(r, (dbs or "").split())
     for db in (dbs or "").split():
         d = "clickhouse/collections/%s/" % db
@@ -1512,74 +1637,457 @@ def collect_clickhouse_processing(r, h, deployed_at):
         collect_ocr_variants(r, db, d)
 
 
+# Values that the ClickHouse literals of the OCR queries may hold: model, language and
+# script names of the worker code.
+_SQL_NAME = re.compile(r"^[A-Za-z0-9_.+-]*$")
+
+# The detection scripts that do not resolve a document script (tasks/automatic_ocr.py).
+UNRESOLVED_SCRIPTS = "('', 'Unknown', 'Common', 'NULL')"
+
+# Non-retryable automatic OCR errors that belong to one file. A retry of the operation does
+# not change their result, so the label counts show these files apart.
+TERMINAL_OCR_ERRORS = ("OcrRecoveryUnresolved", "OcrRecoveryChanged", "OcrCoverageUnavailable",
+                       "OcrPlanSuperseded", "PdfPageMismatch", "PdfSourceChanged",
+                       "PdfSettingsChanged", "PayloadTooLarge", "NotDetectable")
+
+# A character outside Windows-1252, as an re2 class inside a ClickHouse string literal.
+NOT_CP1252 = (r"[^\\x{0000}-\\x{007F}\\x{00A0}-\\x{00FF}\\x{20AC}\\x{201A}\\x{0192}\\x{201E}"
+              r"\\x{2026}\\x{2020}\\x{2021}\\x{02C6}\\x{2030}\\x{0160}\\x{2039}\\x{0152}\\x{017D}"
+              r"\\x{2018}\\x{2019}\\x{201C}\\x{201D}\\x{2022}\\x{2013}\\x{2014}\\x{02DC}\\x{2122}"
+              r"\\x{0161}\\x{203A}\\x{0153}\\x{017E}\\x{0178}]")
+
+# The files of each collection folder whose absence makes the OCR evidence incomplete.
+COLLECTION_FILES = (
+    "errors-by-task.tsv", "errors-by-cause.tsv", "errors-by-cause-since-deploy.tsv",
+    "plans.tsv", "task-runs-by-task.tsv",
+    "ocr-variants-histogram.tsv", "ocr-result-variants-histogram.tsv",
+    "ocr-part-variants-histogram.tsv", "ocr-variants-top-files.tsv",
+    "ocr-terminal-errors.tsv", "ocr-detection-languages-histogram.tsv",
+    "ocr-language-vote.tsv", "ocr-artifacts-by-variants.tsv", "automatic-ocr-plans.tsv",
+    "automatic-ocr-plan-digests.tsv", "ocr-error-repeats.tsv", "text-size.tsv",
+    "text-largest-rows.tsv", "ocr-cp1252-parts.tsv", "ocr-undecodable-history.tsv")
+
+
+def _sql_literal(value):
+    value = str(value)
+    if not _SQL_NAME.match(value):
+        raise ValueError("unexpected character in an OCR constant: %r" % value)
+    return "'%s'" % value
+
+
+def _sql_map(mapping):
+    return "map(%s)" % ", ".join("%s, %s" % (_sql_literal(k), _sql_literal(v))
+                                 for k, v in sorted(mapping.items()))
+
+
+def _sql_array(values):
+    if not values:
+        return "CAST([] AS Array(String))"
+    return "[%s]" % ", ".join(_sql_literal(v) for v in sorted(values))
+
+
+def ocr_vote_inputs(r):
+    """The OCR constants that the vote queries need, or a reason why they are absent."""
+    c = r.ocr_constants or {}
+    absent = [k for k in ("tesseract_languages", "language_scripts", "detector_version")
+              if not c.get(k)]
+    if absent:
+        errors = "; ".join("%s: %s" % kv for kv in sorted((c.get("errors") or {}).items()))
+        return None, "the worker did not give %s (%s)" % (
+            ", ".join(absent), errors or "see shared/ocr-constants.json")
+    share = c.get("vote_min_share") or 0.6
+    installed = c.get("tesseract_installed")
+    return {"TL": _sql_map(c["tesseract_languages"]), "LS": _sql_map(c["language_scripts"]),
+            "V": int(c["detector_version"]), "MIN": float(share),
+            "INST": _sql_array(installed or []), "inst_known": installed is not None}, None
+
+
+def vote_ctes(db, k, pages, documents):
+    """The WITH clauses of the document vote of automatic OCR, as SQL.
+
+    The rules: the votes are the current detection rows of the eligible pages with text, a
+    resolved script and at least one box. The script with the largest box sum wins, and a
+    tie goes to the script of the lowest page. Among the pages of that script, a language
+    votes only when its script is that script (Serbian also votes under Latin). Other pages
+    count as `und`. Languages sort by box sum, then by code. `share` is the first sum over
+    the sum of all voting languages. The precedence: no vote gives `unresolved_script`, no
+    voting language gives `no_known_language`, a share of at least the minimum with an
+    installed Tesseract model gives `winner`, and anything else gives `script_model`.
+
+    `pages` is the SELECT of the eligible pages `(cd, hash, k, page_id)`. The page set is
+    matched by a 64-bit hash of the four values, so a large collection needs less memory for
+    it. `documents`
+    limits the detection rows, as a condition on `collection_dataset`, `hash` and
+    `source_kind`. The last clause, `r`, has one row for each document with a detection
+    row.
+    """
+    installed = "has(%s, model1)" % k["INST"] if k["inst_known"] else "model1 != ''"
+    return (
+        "e AS ({pages}), "
+        "p AS (SELECT collection_dataset AS cd, hash, source_kind AS k, page_id, has_text, "
+        "box_count, script, language, model FROM {db}.ocr_detection FINAL "
+        "WHERE detector_version = {V} AND {documents} "
+        "AND cityHash64(collection_dataset, hash, source_kind, page_id) IN "
+        "(SELECT cityHash64(cd, hash, k, page_id) FROM e)), "
+        "docs AS (SELECT cd, hash, k, count() AS pages, countIf(has_text = 1) AS text_pages, "
+        "countIf(has_text = 1 AND script NOT IN {U} AND box_count > 0) AS votes "
+        "FROM p GROUP BY cd, hash, k), "
+        "v AS (SELECT cd, hash, k, page_id, box_count, script, language, model FROM p "
+        "WHERE has_text = 1 AND script NOT IN {U} AND box_count > 0), "
+        "sc AS (SELECT cd, hash, k, argMax(script, (sw, -mp)) AS top FROM (SELECT cd, hash, k, "
+        "script, sum(box_count) AS sw, toInt64(min(page_id)) AS mp FROM v "
+        "GROUP BY cd, hash, k, script) GROUP BY cd, hash, k), "
+        "w AS (SELECT v.cd AS cd, v.hash AS hash, v.k AS k, sc.top AS script, v.box_count AS b, "
+        "v.model AS m, if(mapContains({LS}, v.language) AND ({LS}[v.language] = sc.top "
+        "OR (v.language = 'sr' AND sc.top = 'Latin')), v.language, 'und') AS lang "
+        "FROM v INNER JOIN sc ON v.cd = sc.cd AND v.hash = sc.hash AND v.k = sc.k "
+        "WHERE v.script = sc.top), "
+        "hs AS (SELECT cd, hash, k, any(script) AS script, sumIf(b, m = 'HanT') AS ht, "
+        "sumIf(b, m = 'HanS') AS hsum FROM w GROUP BY cd, hash, k), "
+        "l AS (SELECT cd, hash, k, lang, sum(b) AS lb, count() AS lp FROM w WHERE lang != 'und' "
+        "GROUP BY cd, hash, k, lang), "
+        "t AS (SELECT cd, hash, k, arraySort(x -> (-toInt64(x.1), x.2), groupArray((lb, lang, lp))) AS a, "
+        "arraySort(x -> (-toInt64(x.3), x.2), groupArray((lb, lang, lp))) AS bp "
+        "FROM l GROUP BY cd, hash, k), "
+        "r AS (SELECT docs.cd AS cd, docs.hash AS hash, docs.k AS k, docs.pages AS pages, "
+        "docs.text_pages AS text_pages, docs.votes AS votes, hs.script AS script, "
+        "if(hs.ht > hs.hsum, 'HanT', 'HanS') AS han, t.a AS a, t.bp AS bp, length(t.a) AS n, "
+        "if(n > 0, a[1].1 / arraySum(x -> x.1, a), 0) AS share, if(n > 0, a[1].2, '') AS lang1, "
+        "multiIf(lang1 = 'zh', if(han = 'HanT', 'chi_tra', 'chi_sim'), "
+        "lang1 = 'sr' AND script = 'Latin', 'srp_latn', {TL}[lang1]) AS model1, "
+        "if(script = 'Han', han, script) AS script_model, "
+        "multiIf(text_pages = 0, 'no_text', votes = 0, 'unresolved_script', n = 0, "
+        "'no_known_language', share >= {MIN} AND {installed}, 'winner', 'script_model') AS reason, "
+        "multiIf(reason != 'script_model', '', share < {MIN}, 'share_below_minimum', "
+        "'model_not_installed') AS detail, "
+        "n > 1 AND a[2].1 * 2 >= a[1].1 AS second_half, "
+        "n > 1 AND bp[1].2 != a[1].2 AND bp[1].3 > bp[2].3 AS majority_differs "
+        "FROM docs LEFT JOIN hs ON docs.cd = hs.cd AND docs.hash = hs.hash AND docs.k = hs.k "
+        "LEFT JOIN t ON docs.cd = t.cd AND docs.hash = t.hash AND docs.k = t.k)"
+    ).format(pages=pages, db=db, documents=documents, U=UNRESOLVED_SCRIPTS, installed=installed,
+             **k)
+
+
 def collect_ocr_variants(r, db, d):
-    """Count the OCR text variants, detected languages and OCR plans of one collection.
+    """Count the OCR labels, detected languages, votes and OCR plans of one collection.
 
     Automatic OCR stores one text variant and one searchable PDF for each OCR language
-    pass of a file. These files show how many files have more than one pass, and which.
-    `recorded_bytes` adds `size_bytes` of `pdf_ocr_results`. Variants can share stored
-    parts, so the stored total can be smaller.
+    pass of a file. These files show how many files have more than one label of one engine,
+    and which. Each count keeps `collection_dataset`, the hash, the source kind and the
+    engine apart, so it counts files that an update would select. `recorded_bytes` adds
+    `size_bytes` of `pdf_ocr_results`. Variants can share stored parts, so the stored total
+    can be smaller.
     """
-    ocr = ("(startsWith(extracted_by, 'pdfocr_') OR startsWith(extracted_by, 'ocr_'))")
-    ch(r, d + "ocr-variants-histogram.tsv",
-       "SELECT kind, variants, count() files FROM (SELECT file_hash, "
-       "if(startsWith(extracted_by, 'pdfocr_'), 'pdf', 'image') kind, "
-       "uniqExact(extracted_by) variants FROM %s.text_content WHERE %s "
-       "GROUP BY file_hash, kind) GROUP BY kind, variants ORDER BY kind, variants" % (db, ocr),
-       timeout=600)
-    ch(r, d + "ocr-variants-top-files.tsv",
-       "WITH many AS (SELECT file_hash, uniqExact(extracted_by) variants, "
-       "groupUniqArray(60)(extracted_by) sources FROM %s.text_content WHERE %s "
-       "GROUP BY file_hash HAVING variants > 1 ORDER BY variants DESC LIMIT 40) "
-       "SELECT many.file_hash, many.variants, d.pages, d.text_pages, d.languages, d.top_languages, "
-       "f.path, f.bytes, many.sources FROM many LEFT JOIN (SELECT hash, count() pages, "
-       "countIf(has_text = 1) text_pages, uniqExactIf(language, has_text = 1 AND language != 'und') "
-       "languages, topKIf(10)(language, has_text = 1) top_languages FROM %s.ocr_detection FINAL "
-       "WHERE hash IN (SELECT file_hash FROM many) GROUP BY hash) d ON d.hash = many.file_hash "
-       "LEFT JOIN (SELECT hash, any(path) path, any(file_size_bytes) bytes FROM %s.vfs_files "
-       "WHERE hash IN (SELECT file_hash FROM many) GROUP BY hash) f ON f.hash = many.file_hash "
-       "ORDER BY many.variants DESC" % (db, ocr, db, db), timeout=600)
-    ch(r, d + "ocr-detection-languages-histogram.tsv",
-       "SELECT source_kind, languages, count() files, sum(pages) pages FROM (SELECT hash, "
-       "source_kind, uniqExactIf(language, has_text = 1 AND language != 'und') languages, "
-       "count() pages FROM %s.ocr_detection FINAL GROUP BY hash, source_kind) "
-       "GROUP BY source_kind, languages ORDER BY source_kind, languages" % db, timeout=600)
-    # A simulation of one OCR language for each PDF. The detected script with the largest
-    # box count wins. Among the pages of that script, `share` is the box count of the
-    # strongest known language divided by the box count of all known languages, and
-    # `runner_up` is the second language as a fraction of the first.
-    ch(r, d + "ocr-language-vote.tsv",
-       "WITH p AS (SELECT hash, script, language, box_count FROM %s.ocr_detection FINAL "
-       "WHERE source_kind != 'image' AND has_text = 1 "
-       "AND script NOT IN ('', 'Unknown', 'Common', 'NULL')), "
-       "s AS (SELECT hash, argMax(script, sw) top_script FROM (SELECT hash, script, "
-       "sum(box_count) sw FROM p GROUP BY hash, script) GROUP BY hash), "
-       "l AS (SELECT p.hash AS hash, p.language AS lang, sum(p.box_count) AS lw FROM p "
-       "INNER JOIN s ON p.hash = s.hash AND p.script = s.top_script WHERE p.language != 'und' "
-       "GROUP BY p.hash, p.language), "
-       "t AS (SELECT hash, count() langs, arraySort(x -> -x, groupArray(lw)) ws FROM l "
-       "GROUP BY hash) "
-       "SELECT least(langs, 4) known_languages, floor(ws[1] / arraySum(ws), 1) share, "
-       "floor(if(langs > 1, ws[2] / ws[1], 0), 1) runner_up, count() files "
-       "FROM t GROUP BY known_languages, share, runner_up "
-       "ORDER BY known_languages, share, runner_up" % db, timeout=600)
-    ch(r, d + "ocr-artifacts-by-variants.tsv",
-       "SELECT variants, count() files, sum(bytes) recorded_bytes, "
-       "formatReadableSize(sum(bytes)) recorded_size FROM (SELECT pdf_hash, "
-       "uniqExact(engine, languages) variants, sum(size_bytes) bytes FROM %s.pdf_ocr_results "
-       "FINAL WHERE is_deleted = 0 GROUP BY pdf_hash) GROUP BY variants ORDER BY variants" % db,
-       timeout=600)
-    ch(r, d + "automatic-ocr-plans.tsv",
-       "SELECT collection_dataset, state, reason, count() plans, uniqExact(hash) files, "
-       "sum(expected_pages) pages FROM %s.automatic_ocr_plans FINAL "
-       "GROUP BY collection_dataset, state, reason ORDER BY plans DESC" % db, timeout=600)
+    ocr = "(startsWith(extracted_by, 'pdfocr_') OR startsWith(extracted_by, 'ocr_'))"
+    terminal = ("(collection_dataset, hash) IN (SELECT DISTINCT collection_dataset, hash FROM "
+                "{db}.processing_errors WHERE task_name = 'run_automatic_ocr_files' AND "
+                "multiSearchAny(error_logs, [{names}]))").format(
+                    db=db, names=", ".join("'%s'" % n for n in TERMINAL_OCR_ERRORS))
+    errors_need = (db, "processing_errors", ["collection_dataset", "hash", "task_name",
+                                              "error_logs", "op_id"])
+    label_head = ["collection_dataset", "source_kind", "engine", "variants", "terminal_error",
+                  "files"]
+    label_sql = ("SELECT collection_dataset, source_kind, engine, variants, {terminal} AS "
+                 "terminal_error, count() files FROM ({inner}) GROUP BY collection_dataset, "
+                 "source_kind, engine, variants, terminal_error "
+                 "ORDER BY collection_dataset, source_kind, engine, variants, terminal_error")
+    chq(r, d + "ocr-variants-histogram.tsv", label_sql.format(terminal=terminal, inner=(
+        "SELECT collection_dataset, file_hash AS hash, if(startsWith(extracted_by, 'pdfocr_'), "
+        "'pdf', 'image') AS source_kind, extract(extracted_by, '^(?:pdf)?ocr_([a-z]+)_') AS engine, "
+        "uniqExact(extracted_by) variants FROM %s.text_content WHERE %s "
+        "GROUP BY collection_dataset, hash, source_kind, engine" % (db, ocr))),
+        label_head, [(db, "text_content", ["collection_dataset", "file_hash", "extracted_by"]),
+                     errors_need])
+    chq(r, d + "ocr-result-variants-histogram.tsv", label_sql.format(terminal=terminal, inner=(
+        "SELECT collection_dataset, pdf_hash AS hash, source_kind, engine, "
+        "uniqExact(languages) variants FROM %s.pdf_ocr_results FINAL WHERE is_deleted = 0 "
+        "GROUP BY collection_dataset, hash, source_kind, engine" % db)),
+        label_head, [(db, "pdf_ocr_results", ["collection_dataset", "pdf_hash", "source_kind",
+                                              "engine", "languages", "is_deleted"]),
+                     errors_need])
+    chq(r, d + "ocr-part-variants-histogram.tsv", label_sql.format(terminal=terminal, inner=(
+        "SELECT collection_dataset, hash, source_kind, engine, uniqExact(languages) variants "
+        "FROM %s.pdf_ocr_parts FINAL WHERE is_deleted = 0 "
+        "GROUP BY collection_dataset, hash, source_kind, engine" % db)),
+        label_head, [(db, "pdf_ocr_parts", ["collection_dataset", "hash", "source_kind",
+                                            "engine", "languages", "is_deleted"]),
+                     errors_need])
+    chq(r, d + "ocr-terminal-errors.tsv",
+        "SELECT collection_dataset, error_class, error_class IN (%s) AS terminal, count() rows, "
+        "uniqExact(hash) files FROM (SELECT collection_dataset, hash, multiIf(%s, 'other') "
+        "AS error_class FROM %s.processing_errors WHERE task_name = 'run_automatic_ocr_files') "
+        "GROUP BY collection_dataset, error_class ORDER BY collection_dataset, files DESC" % (
+            ", ".join("'%s'" % n for n in TERMINAL_OCR_ERRORS),
+            ", ".join("position(error_logs, '%s') > 0, '%s'" % (n, n) for n in TERMINAL_OCR_ERRORS),
+            db),
+        ["collection_dataset", "error_class", "terminal", "rows", "files"], [errors_need])
+    chq(r, d + "ocr-variants-top-files.tsv",
+        "WITH many AS (SELECT collection_dataset AS cd, file_hash, "
+        "if(startsWith(extracted_by, 'pdfocr_'), 'pdf', 'image') AS label_kind, "
+        "uniqExact(extracted_by) variants, groupUniqArray(60)(extracted_by) sources "
+        "FROM {db}.text_content WHERE {ocr} GROUP BY cd, file_hash, label_kind "
+        "HAVING variants > 1 ORDER BY variants DESC LIMIT 40) "
+        "SELECT many.cd AS collection_dataset, many.file_hash AS file_hash, many.label_kind AS "
+        "label_kind, d.source_kind AS detection_source_kind, many.variants AS variants, "
+        "d.pages AS pages, d.text_pages AS text_pages, d.languages AS languages, "
+        "d.top_languages AS top_languages, f.path AS path, f.bytes AS bytes, "
+        "many.sources AS sources FROM many LEFT JOIN (SELECT collection_dataset AS cd, hash, "
+        "source_kind, if(source_kind = 'image', 'image', 'pdf') AS kind_class, count() pages, "
+        "countIf(has_text = 1) text_pages, uniqExactIf(language, has_text = 1 AND language != 'und') "
+        "languages, topKIf(10)(language, has_text = 1) top_languages FROM {db}.ocr_detection FINAL "
+        "WHERE hash IN (SELECT file_hash FROM many) GROUP BY cd, hash, source_kind) d "
+        "ON d.cd = many.cd AND d.hash = many.file_hash AND d.kind_class = many.label_kind "
+        "LEFT JOIN (SELECT hash, any(path) path, any(file_size_bytes) bytes FROM {db}.vfs_files "
+        "WHERE hash IN (SELECT file_hash FROM many) GROUP BY hash) f ON f.hash = many.file_hash "
+        "ORDER BY variants DESC".format(db=db, ocr=ocr),
+        ["collection_dataset", "file_hash", "label_kind", "detection_source_kind", "variants",
+         "pages", "text_pages", "languages", "top_languages", "path", "bytes", "sources"],
+        [(db, "text_content", ["collection_dataset", "file_hash", "extracted_by"]),
+         (db, "ocr_detection", ["collection_dataset", "hash", "source_kind", "has_text",
+                                "language"]),
+         (db, "vfs_files", ["hash", "path", "file_size_bytes"])])
+    chq(r, d + "ocr-detection-languages-histogram.tsv",
+        "SELECT collection_dataset, source_kind, languages, count() files, sum(pages) pages "
+        "FROM (SELECT collection_dataset, hash, source_kind, uniqExactIf(language, has_text = 1 "
+        "AND language != 'und') languages, count() pages FROM %s.ocr_detection FINAL "
+        "GROUP BY collection_dataset, hash, source_kind) "
+        "GROUP BY collection_dataset, source_kind, languages "
+        "ORDER BY collection_dataset, source_kind, languages" % db,
+        ["collection_dataset", "source_kind", "languages", "files", "pages"],
+        [(db, "ocr_detection", ["collection_dataset", "hash", "source_kind", "has_text",
+                                "language"])])
+    collect_ocr_vote(r, db, d)
+    chq(r, d + "ocr-artifacts-by-variants.tsv",
+        "SELECT collection_dataset, source_kind, variants, count() files, sum(bytes) "
+        "recorded_bytes, formatReadableSize(sum(bytes)) recorded_size FROM (SELECT "
+        "collection_dataset, pdf_hash, source_kind, uniqExact(engine, languages) variants, "
+        "sum(size_bytes) bytes FROM %s.pdf_ocr_results FINAL WHERE is_deleted = 0 "
+        "GROUP BY collection_dataset, pdf_hash, source_kind) "
+        "GROUP BY collection_dataset, source_kind, variants "
+        "ORDER BY collection_dataset, source_kind, variants" % db,
+        ["collection_dataset", "source_kind", "variants", "files", "recorded_bytes",
+         "recorded_size"],
+        [(db, "pdf_ocr_results", ["collection_dataset", "pdf_hash", "source_kind", "engine",
+                                  "languages", "size_bytes", "is_deleted"])])
+    plans_need = (db, "automatic_ocr_plans", ["collection_dataset", "hash", "state", "reason",
+                                              "expected_pages", "plan_json", "capability_digest",
+                                              "policy_version", "revision"])
+    chq(r, d + "automatic-ocr-plans.tsv",
+        "SELECT collection_dataset, state, reason, count() plans, uniqExact(hash) files, "
+        "sum(expected_pages) pages FROM %s.automatic_ocr_plans FINAL "
+        "GROUP BY collection_dataset, state, reason ORDER BY plans DESC" % db,
+        ["collection_dataset", "state", "reason", "plans", "files", "pages"], [plans_need])
+    # The structured plan fields, read as JSON. `state_changed_day` is the day of the
+    # `revision` of the row. A replaced plan gets a new revision when its state changes,
+    # so for a superseded plan this day dates the supersession, not the creation. A
+    # candidate has revision 0 and an empty day. The diagnostics fields are empty in a
+    # plan that has none.
+    chq(r, d + "automatic-ocr-plan-digests.tsv",
+        "SELECT collection_dataset, state, policy_version, substring(capability_digest, 1, 12) "
+        "capability_digest, length(JSONExtractArrayRaw(plan_json, 'capabilities', 'tesseract')) "
+        "tesseract_models, length(JSONExtractArrayRaw(plan_json, 'capabilities', 'easyocr')) "
+        "easyocr_models, JSONExtractBool(plan_json, 'capabilities', 'easyocr_unavailable') "
+        "easyocr_unavailable, JSONHas(plan_json, 'diagnostics') has_diagnostics, "
+        "JSONExtractString(plan_json, 'diagnostics', 'selection_reason') selection_reason, "
+        "JSONExtractString(plan_json, 'diagnostics', 'origin') origin, "
+        "substring(replaceAll(JSONExtractRaw(plan_json, 'diagnostics', 'selected_at'), '\"', ''), "
+        "1, 10) selected_at_prefix, if(revision = 0, '', toString(toDate("
+        "fromUnixTimestamp64Micro(toInt64(revision))))) state_changed_day, count() plans, "
+        "uniqExact(hash) files, countIf(JSONExtractString(plan_json, 'diagnostics', "
+        "'previous_plan_digest') != '') with_previous_digest FROM %s.automatic_ocr_plans FINAL "
+        "GROUP BY collection_dataset, state, policy_version, capability_digest, tesseract_models, "
+        "easyocr_models, easyocr_unavailable, has_diagnostics, selection_reason, origin, "
+        "selected_at_prefix, state_changed_day "
+        "ORDER BY collection_dataset, state_changed_day, state, plans DESC" % db,
+        ["collection_dataset", "state", "policy_version", "capability_digest",
+         "tesseract_models", "easyocr_models", "easyocr_unavailable", "has_diagnostics",
+         "selection_reason", "origin", "selected_at_prefix", "state_changed_day", "plans",
+         "files", "with_previous_digest"], [plans_need])
     # A file that fails automatic OCR stays selected. This counts the operations in which
-    # each failed file failed again.
-    ch(r, d + "ocr-error-repeats.tsv",
-       "SELECT operations, count() files, sum(rows) error_rows FROM (SELECT hash, "
-       "uniqExact(op_id) operations, count() rows FROM %s.processing_errors "
-       "WHERE task_name = 'run_automatic_ocr_files' GROUP BY hash) "
-       "GROUP BY operations ORDER BY operations" % db, timeout=600)
+    # each failed file of each dataset failed again.
+    chq(r, d + "ocr-error-repeats.tsv",
+        "SELECT collection_dataset, operations, count() files, sum(rows) error_rows FROM "
+        "(SELECT collection_dataset, hash, uniqExact(op_id) operations, count() rows "
+        "FROM %s.processing_errors WHERE task_name = 'run_automatic_ocr_files' "
+        "GROUP BY collection_dataset, hash) GROUP BY collection_dataset, operations "
+        "ORDER BY collection_dataset, operations" % db,
+        ["collection_dataset", "operations", "files", "error_rows"], [errors_need])
+    collect_text_size(r, db, d)
+    collect_cp1252_parts(r, db, d)
+    collect_undecodable_history(r, db, d)
+
+
+def collect_ocr_vote(r, db, d):
+    """The document vote of each PDF source, by dataset, reason and share.
+
+    `page_box_majority_differs` counts documents where the language with the most pages
+    differs from the language with the largest box sum. `second_language_half` counts
+    documents whose second language has at least half the boxes of the first.
+    `unresolved_script` documents are PDFs with text pages and no vote.
+    `installed_models` says whether the installed Tesseract models were read.
+    """
+    name = d + "ocr-language-vote.tsv"
+    head = ["collection_dataset", "source_kind", "reason", "detail", "known_languages", "share",
+            "documents", "text_pages", "page_box_majority_differs", "second_language_half",
+            "installed_models"]
+    k, why = ocr_vote_inputs(r)
+    if k is None:
+        r.expected[name] = head
+        write_unavailable(r, name, why)
+        return
+    chq(r, name,
+        "WITH {ctes} SELECT cd AS collection_dataset, k AS source_kind, reason, detail, "
+        "least(n, 4) AS known_languages, floor(share, 1) AS share, count() AS documents, "
+        "sum(text_pages) AS text_pages, countIf(majority_differs) AS page_box_majority_differs, "
+        "countIf(second_half) AS second_language_half, '{inst}' AS installed_models FROM r "
+        "GROUP BY collection_dataset, source_kind, reason, detail, known_languages, share "
+        "ORDER BY collection_dataset, source_kind, reason, detail, known_languages, share".format(
+            ctes=vote_ctes(db, k,
+                           "SELECT collection_dataset AS cd, hash, source_kind AS k, "
+                           "arrayJoin(ocr_pages) AS page_id FROM %s.ocr_page_needs FINAL "
+                           "WHERE source_kind != 'image'" % db,
+                           "source_kind != 'image'"),
+            inst="observed" if k["inst_known"] else "not read"),
+        head, [(db, "ocr_detection", ["collection_dataset", "hash", "source_kind", "page_id",
+                                      "detector_version", "has_text", "box_count", "script",
+                                      "language", "model"]),
+               (db, "ocr_page_needs", ["collection_dataset", "hash", "source_kind",
+                                       "ocr_pages"])])
+
+
+def collect_text_size(r, db, d):
+    """The largest stored texts of one collection, for the regex scanner request limit.
+
+    The worker sends the text as JSON with every character outside ASCII escaped: 6 bytes
+    for a character of the basic plane and 12 for any other. `escaped_bytes` is the size
+    of the text in such a request. The counts are `count()` without FINAL, so they can
+    include versions of a row that a merge has not yet replaced.
+    """
+    need = [(db, "text_content", ["collection_dataset", "file_hash", "extracted_by", "page_id",
+                                  "text", "text_bytes"])]
+    chq(r, d + "text-size.tsv",
+        "SELECT collection_dataset, count() text_rows, max(text_bytes) max_text_bytes, "
+        "countIf(text_bytes > 4194304) over_4_mib, countIf(text_bytes > 8388608) over_8_mib, "
+        "countIf(text_bytes > 10485760) over_10_mib FROM %s.text_content "
+        "GROUP BY collection_dataset ORDER BY collection_dataset" % db,
+        ["collection_dataset", "text_rows", "max_text_bytes", "over_4_mib", "over_8_mib",
+         "over_10_mib"], need)
+    chq(r, d + "text-largest-rows.tsv",
+        "SELECT collection_dataset, file_hash, extracted_by, page_id, text_bytes, chars, "
+        "bmp_escapes, astral_escapes, (chars - bmp_escapes - astral_escapes) + short_escapes "
+        "+ 5 * control_escapes + 6 * bmp_escapes + 12 * astral_escapes AS escaped_bytes "
+        "FROM (SELECT collection_dataset, file_hash, extracted_by, page_id, text_bytes, "
+        "lengthUTF8(text) chars, countMatches(text, '[\\\\x{80}-\\\\x{FFFF}]') bmp_escapes, "
+        "countMatches(text, '[\\\\x{10000}-\\\\x{10FFFF}]') astral_escapes, "
+        "countMatches(text, '[\"\\\\\\\\\\\\x{08}\\\\x{0C}\\\\n\\\\r\\\\t]') short_escapes, "
+        "countMatches(text, '[\\\\x{00}-\\\\x{07}\\\\x{0B}\\\\x{0E}-\\\\x{1F}]') control_escapes "
+        "FROM {db}.text_content WHERE (collection_dataset, file_hash, extracted_by, page_id) IN "
+        "(SELECT collection_dataset, file_hash, extracted_by, page_id FROM {db}.text_content "
+        "ORDER BY text_bytes DESC LIMIT 10) ORDER BY text_bytes DESC LIMIT 10)".replace(
+            "{db}", db),
+        ["collection_dataset", "file_hash", "extracted_by", "page_id", "text_bytes", "chars",
+         "bmp_escapes", "astral_escapes", "escaped_bytes"], need)
+
+
+def collect_cp1252_parts(r, db, d):
+    """Live OCR parts of Windows-1252 language passes whose page text has another character.
+
+    Text layer version 1 wrote a black square for each such character. A part of layer 1
+    with such a character cannot be promoted without a read of its text.
+    """
+    name = d + "ocr-cp1252-parts.tsv"
+    head = ["collection_dataset", "engine", "text_layer", "parts", "parts_with_other_char",
+            "files_with_other_char", "parts_with_black_square"]
+    languages = (r.ocr_constants or {}).get("windows_1252_languages")
+    if not languages:
+        r.expected[name] = head
+        write_unavailable(r, name, "the worker did not give the Windows-1252 language list "
+                          "(shared/ocr-constants.json)")
+        return
+    passes = " OR ".join("(engine = %s AND hasAll(%s, splitByChar('+', languages)))" % (
+        _sql_literal(engine), _sql_array(codes)) for engine, codes in sorted(languages.items()))
+    chq(r, name,
+        "SELECT collection_dataset, engine, text_layer, count() parts, countIf(o) "
+        "parts_with_other_char, uniqExactIf(hash, o) files_with_other_char, countIf(b) "
+        "parts_with_black_square FROM (SELECT collection_dataset, hash, engine, text_layer, "
+        "arrayExists(t -> match(t, '%s'), page_texts) o, "
+        "arrayExists(t -> position(t, '■') > 0, page_texts) b FROM %s.pdf_ocr_parts FINAL "
+        "WHERE is_deleted = 0 AND borrows_source = 0 AND blob_key != '' "
+        "AND length(page_texts) > 0 AND (%s)) GROUP BY collection_dataset, engine, text_layer "
+        "ORDER BY collection_dataset, engine, text_layer" % (NOT_CP1252, db, passes),
+        head, [(db, "pdf_ocr_parts", ["collection_dataset", "hash", "engine", "languages",
+                                      "text_layer", "page_texts", "borrows_source", "blob_key",
+                                      "is_deleted"])])
+
+
+def collect_undecodable_history(r, db, d):
+    """Compare the earlier OCR text of undecodable pages with the document vote.
+
+    The files are the dataset and hash pairs with an `undecodable_with_historical_text`
+    error. For each eligible page, the query joins the current detection and the live
+    candidates (part page texts, and image OCR labels) by source kind and page, and
+    compares each candidate with the pass of the document vote. It reads no document text
+    into the report. An image has one eligible page, page 1.
+    """
+    name = d + "ocr-undecodable-history.tsv"
+    head = ["collection_dataset", "outcome", "files", "pages"]
+    k, why = ocr_vote_inputs(r)
+    if k is None:
+        r.expected[name] = head
+        write_unavailable(r, name, why)
+        return
+    err = ("SELECT DISTINCT collection_dataset AS cd, hash FROM %s.processing_errors "
+           "WHERE position(error_logs, 'undecodable_with_historical_text') > 0" % db)
+    pages = ("SELECT collection_dataset AS cd, hash, source_kind AS k, arrayJoin(ocr_pages) AS "
+             "page_id FROM {db}.ocr_page_needs FINAL WHERE (collection_dataset, hash) IN ({err}) "
+             "UNION ALL SELECT cd, hash, 'image' AS k, toUInt32(1) AS page_id FROM ({err}) "
+             "WHERE (cd, hash) NOT IN (SELECT collection_dataset, hash FROM {db}.ocr_page_needs)"
+             ).format(db=db, err=err)
+    sm_installed = ("has(%s, script_model)" % k["INST"]) if k["inst_known"] else "1"
+    chq(r, name,
+        "WITH {ctes}, "
+        "vp AS (SELECT cd, hash, k, multiIf(reason = 'winner', 'tesseract', reason IN "
+        "('script_model', 'no_known_language') AND {smi}, 'tesseract', reason IN "
+        "('script_model', 'no_known_language'), 'easyocr', '') AS engine, "
+        "multiIf(reason = 'winner', model1, reason IN ('script_model', 'no_known_language'), "
+        "script_model, '') AS languages FROM r), "
+        "pg AS (SELECT e.cd AS cd, e.hash AS hash, e.k AS k, e.page_id AS page_id, "
+        "d.found AS found, d.model AS model, d.has_text AS has_text FROM e LEFT JOIN "
+        "(SELECT cd, hash, k, page_id, 1 AS found, model, has_text FROM p) d "
+        "ON e.cd = d.cd AND e.hash = d.hash AND e.k = d.k AND e.page_id = d.page_id), "
+        "c AS (SELECT cd, hash, k, page_id, groupUniqArray((engine, languages)) AS cands FROM "
+        "(SELECT collection_dataset AS cd, hash, source_kind AS k, page AS page_id, engine, "
+        "languages FROM {db}.pdf_ocr_parts FINAL ARRAY JOIN page_numbers AS page, page_texts AS "
+        "txt WHERE is_deleted = 0 AND length(txt) > 0 AND (collection_dataset, hash) IN "
+        "(SELECT cd, hash FROM e) "
+        "UNION ALL SELECT collection_dataset AS cd, file_hash AS hash, 'image' AS k, "
+        "toUInt32(1) AS page_id, extract(extracted_by, '^ocr_([a-z]+)_') AS engine, "
+        "replaceRegexpOne(extracted_by, '^ocr_[a-z]+_', '') AS languages FROM {db}.text_content "
+        "WHERE startsWith(extracted_by, 'ocr_') AND text_bytes > 0 AND (collection_dataset, "
+        "file_hash) IN (SELECT cd, hash FROM e)) GROUP BY cd, hash, k, page_id) "
+        "SELECT pg.cd AS collection_dataset, multiIf(pg.found = 0, 'missing_current_detection', "
+        "NOT (pg.model = 'undecodable' AND pg.has_text = 0), 'page_not_undecodable', "
+        "vp.engine = '', 'no_vote', length(c.cands) = 0, 'no_usable_history', "
+        "arrayExists(x -> x.1 = vp.engine AND (vp.engine = 'easyocr' OR "
+        "arraySort(splitByChar('+', x.2)) = arraySort(splitByChar('+', vp.languages))), c.cands), "
+        "'exact_match', arrayExists(x -> x.1 = vp.engine, c.cands), 'other_language', "
+        "'other_engine') AS outcome, uniqExact(pg.hash, pg.k) AS files, count() AS pages "
+        "FROM pg LEFT JOIN vp ON pg.cd = vp.cd AND pg.hash = vp.hash AND pg.k = vp.k "
+        "LEFT JOIN c ON pg.cd = c.cd AND pg.hash = c.hash AND pg.k = c.k AND "
+        "pg.page_id = c.page_id GROUP BY collection_dataset, outcome "
+        "ORDER BY collection_dataset, outcome".format(
+            ctes=vote_ctes(db, k, pages, "(collection_dataset, hash) IN (SELECT cd, hash FROM e)"),
+            smi=sm_installed, db=db),
+        head, [(db, "processing_errors", ["collection_dataset", "hash", "error_logs"]),
+               (db, "ocr_detection", ["collection_dataset", "hash", "source_kind", "page_id",
+                                      "detector_version", "has_text", "box_count", "script",
+                                      "language", "model"]),
+               (db, "ocr_page_needs", ["collection_dataset", "hash", "source_kind",
+                                       "ocr_pages"]),
+               (db, "pdf_ocr_parts", ["collection_dataset", "hash", "source_kind", "engine",
+                                      "languages", "page_numbers", "page_texts", "is_deleted"]),
+               (db, "text_content", ["collection_dataset", "file_hash", "extracted_by",
+                                     "text_bytes"])])
 
 
 # --------------------------------------------------------------------------------------
@@ -1954,29 +2462,47 @@ def parse_mountstats(text):
 
 
 def nfs_latency_rows(before, after, seconds):
-    """Rows of the NFS operation latency in the sample window and since the mount."""
+    """Rows of the NFS operation latency in the sample window and since the mount.
+
+    `seconds` is the measured time between the two reads. A row is `ok` only when both
+    reads hold the operation and no counter went down. A missing first sample is not
+    zero: such a row is `rejected`, and so is a row whose counters went down, as after a
+    remount. With no operation in the window, the window latency is `unavailable`.
+    """
     rows, seen = [], set()
-    for (device, mount), ops in sorted(after.items()):
+    for key in sorted(set(before) | set(after)):
+        device, mount = key
         if device in seen:
             continue
         seen.add(device)
-        old = before.get((device, mount), {})
+        old, new = before.get(key), after.get(key)
         for op in NFS_OPS:
-            if op not in ops:
+            prev = (old or {}).get(op)
+            now = (new or {}).get(op)
+            if prev is None and now is None:
                 continue
-            now = ops[op]
-            prev = old.get(op, [0] * 8)
-            dn = now[0] - prev[0]
-            row = [device, mount, op, str(seconds), str(dn),
-                   "%.2f" % ((now[6] - prev[6]) / dn) if dn else "",
-                   "%.2f" % ((now[7] - prev[7]) / dn) if dn else "",
-                   "%.1f" % ((now[4] - prev[4]) / 2**20), str(now[0]),
-                   "%.2f" % (now[6] / now[0]) if now[0] else "",
-                   "%.2f" % (now[7] / now[0]) if now[0] else "", str(now[2])]
-            rows.append(row)
+            total = now if now is not None else prev
+            row = [device, mount, op, "%.1f" % seconds]
+            if prev is None or now is None:
+                status = "rejected: no %s sample" % ("first" if prev is None else "second")
+                window = ["", "", "", ""]
+            elif any(b < a for a, b in zip(prev, now)):
+                status = "rejected: a counter went down"
+                window = ["", "", "", ""]
+            else:
+                dn = now[0] - prev[0]
+                status = "ok"
+                window = [str(dn),
+                          "%.2f" % ((now[6] - prev[6]) / dn) if dn else "unavailable",
+                          "%.2f" % ((now[7] - prev[7]) / dn) if dn else "unavailable",
+                          "%.1f" % ((now[4] - prev[4]) / 2**20)]
+            rows.append(row + window + [
+                str(total[0]), "%.2f" % (total[6] / total[0]) if total[0] else "unavailable",
+                "%.2f" % (total[7] / total[0]) if total[0] else "unavailable", str(total[2]),
+                status])
     head = ["device", "mount", "op", "window_s", "window_ops", "window_rtt_ms",
             "window_exec_ms", "window_recv_mb", "total_ops", "total_rtt_ms", "total_exec_ms",
-            "total_major_timeouts"]
+            "total_major_timeouts", "status"]
     return head, rows
 
 
@@ -2031,32 +2557,176 @@ if base:
     for size in (1, 8):
         for _ in range(count):
             result = call(base + "/extract-entities", {"input": [text] * size, "include_confidence": False, "entity_types": None}, headers)
-            result.pop("body", None)
+            body = result.pop("body", None)
             result["texts"] = size
             result["chars"] = len(text) * size
+            # The contract of tasks/P4_extract_entities/extract_ner_from_text.py: the worker
+            # accepts an answer only with coverage_version 2, one processed input for each
+            # text and a list of entities. Only such an answer counts as a successful inference.
+            answer = None
+            if body is not None:
+                try:
+                    answer = json.loads(body)
+                except Exception:
+                    answer = None
+            result["contract_ok"] = bool(
+                result.get("status") == 200 and isinstance(answer, dict)
+                and answer.get("coverage_version") == 2
+                and answer.get("processed_inputs") == size
+                and isinstance(answer.get("data"), list))
+            if isinstance(answer, dict):
+                for field in ("queue_ms", "service_ms"):
+                    result[field] = answer.get(field, "unavailable")
             out["probes"].append(result)
 print(json.dumps(out, indent=1, sort_keys=True))
 '''
 
 
+# Runs inside hoover4-worker. It sends 4 consecutive `/health` requests to EasyOCR and one
+# timed OCR request of the corpus page that arrives on standard input. It prints JSON with
+# the times, the status codes, both language lists and the length of the recognized text.
+EASYOCR_PROBE_CODE = r'''
+import base64, json, os, sys, time, urllib.request
+url = (os.environ.get("OCR_EASYOCR_URL") or "").strip()
+out = {"configured": bool(url), "health": []}
+def call(target, body=None, headers=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(target, data=data, headers=dict(headers or {}, **({"Content-Type": "application/json"} if data else {})))
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            payload = resp.read()
+            status = resp.status
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        return {"error": type(exc).__name__ + ": " + str(exc)[:200], "status": code, "ms": round((time.monotonic() - started) * 1000)}, None
+    try:
+        answer = json.loads(payload)
+    except Exception:
+        answer = None
+    return {"status": status, "ms": round((time.monotonic() - started) * 1000), "bytes": len(payload)}, answer
+if url:
+    root = url[:-4] if url.endswith("/ocr") else url.rstrip("/")
+    for _ in range(4):
+        result, answer = call(root + "/health")
+        if isinstance(answer, dict):
+            result["service_status"] = answer.get("status")
+            result["gpu"] = answer.get("gpu")
+            for field in ("languages_available", "languages_supported"):
+                value = answer.get(field)
+                result[field] = sorted(value) if isinstance(value, list) else "unavailable"
+        out["health"].append(result)
+    image = sys.stdin.buffer.read()
+    if image:
+        key = (os.environ.get("LLM_API_KEY") or "").strip()
+        if not key and (os.environ.get("LLM_API_KEY_FILE") or "").strip():
+            try:
+                key = open(os.environ["LLM_API_KEY_FILE"].strip()).read().strip()
+            except OSError:
+                key = ""
+        headers = {"Authorization": "Bearer " + key} if key else {}
+        result, answer = call(url, {"image_b64": base64.b64encode(image).decode("ascii"), "languages": "en"}, headers)
+        result["image_bytes"] = len(image)
+        result["languages"] = "en"
+        if isinstance(answer, dict):
+            result["text_chars"] = len(answer.get("text") or "")
+            result["service_run_time_ms"] = answer.get("run_time_ms", "unavailable")
+        out["page"] = result
+    else:
+        out["page"] = "unavailable: no corpus page in the checkout"
+print(json.dumps(out, indent=1, sort_keys=True))
+'''
+
+# Runs inside hoover4-worker with the interpreter of the worker. It reads the OCR constants
+# of the deployed worker code and the installed Tesseract models from `/health`. The vote
+# queries use them, so the report follows the deployed code and not the checkout.
+OCR_CONSTANTS_CODE = r'''
+import json, os, sys, time, urllib.request
+sys.path.insert(0, "/app")
+out = {"errors": {}}
+try:
+    import tasks.automatic_ocr as a
+    out["tesseract_languages"] = dict(a.TESSERACT_LANGUAGES)
+    out["language_scripts"] = dict(a.LANGUAGE_SCRIPTS)
+    out["script_models"] = {k: list(v) for k, v in a.SCRIPT_MODELS.items()}
+    out["vote_min_share"] = getattr(a, "VOTE_MIN_SHARE", None)
+except Exception as exc:
+    out["errors"]["tasks.automatic_ocr"] = type(exc).__name__ + ": " + str(exc)[:200]
+try:
+    from tasks.P3_parse_files.ocr_detection import OCR_DETECTION_VERSION
+    out["detector_version"] = OCR_DETECTION_VERSION
+except Exception as exc:
+    out["errors"]["ocr_detection"] = type(exc).__name__ + ": " + str(exc)[:200]
+try:
+    from tasks.P_admin.updates.pdf_text_layer import WINDOWS_1252_LANGUAGES
+    out["windows_1252_languages"] = {k: sorted(v) for k, v in WINDOWS_1252_LANGUAGES.items()}
+except Exception as exc:
+    out["errors"]["pdf_text_layer"] = type(exc).__name__ + ": " + str(exc)[:200]
+url = (os.environ.get("OCR_TESSERACT_URL") or "").strip()
+if url:
+    root = url[:-4] if url.endswith("/ocr") else url.rstrip("/")
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(root + "/health", timeout=30) as resp:
+            health = json.loads(resp.read())
+        out["tesseract_health_ms"] = round((time.monotonic() - started) * 1000)
+        out["tesseract_status"] = health.get("status")
+        if health.get("status") == "healthy" and isinstance(health.get("languages_available"), list):
+            out["tesseract_installed"] = sorted(health["languages_available"])
+    except Exception as exc:
+        out["errors"]["tesseract_health"] = type(exc).__name__ + ": " + str(exc)[:200]
+else:
+    out["errors"]["tesseract_health"] = "OCR_TESSERACT_URL is not set"
+print(json.dumps(out, indent=1, sort_keys=True))
+'''
+
+# The corpus page of the EasyOCR probe, relative to the checkout.
+EASYOCR_PROBE_PAGE = "testdata/ocr-language-corpus/eng/random-3.jpg"
+
+
+def worker_python(code, *args):
+    """The arguments that run `code` with the Python interpreter of the worker image.
+
+    The image default `python` lacks the worker packages. The worker environment is
+    `$UV_PROJECT_ENVIRONMENT`.
+    """
+    return ["sh", "-c", 'p="${UV_PROJECT_ENVIRONMENT:-/opt/pysetup/.venv}/bin/python"; '
+            '[ -x "$p" ] || p=python; exec "$p" -c "$@"', "_", code] + [str(a) for a in args]
+
+
+def collect_ocr_constants(r):
+    """Read the OCR constants of the deployed worker into `r.ocr_constants`.
+
+    A value that cannot be read stays absent, and each query that needs it writes an
+    unavailable file.
+    """
+    text = r.run("shared/ocr-constants.json",
+                 [r.engine, "exec", "-w", "/app", "hoover4-worker"] + worker_python(
+                     OCR_CONSTANTS_CODE), timeout=120, capture=True)
+    try:
+        r.ocr_constants = json.loads(text or "")
+    except ValueError:
+        r.ocr_constants = {}
+        r.note("ocr constants: the worker probe returned no JSON (shared/ocr-constants.json)")
+
+
 def collect_shared_services(r, repo, running, probes, nfs_seconds):
     """Measure what this host waits for on other hosts.
 
-    The NFS mounts that hold source data, and the GPU tier that serves NER, can serve
-    other servers too. Their latency changes when the other servers load them.
+    The NFS mounts that hold source data, and the GPU tier that serves NER and EasyOCR, can
+    serve other servers too. Their latency changes when the other servers load them. The
+    NFS counters are read immediately before and after the window, so the window holds
+    only the sleep.
     """
     j = "shared/"
-    try:
-        before = Path("/proc/self/mountstats").read_text(errors="replace")
-    except OSError as exc:
-        before = ""
-        r.note("shared: /proc/self/mountstats cannot be read: %s" % exc)
-    parsed = parse_mountstats(before)
-    if parsed:
-        r.write_text(j + "nfs-mountstats-before.txt", before)
     r.run(j + "nfsstat-client.txt", ["nfsstat", "-c"], timeout=30)
     r.run(j + "nfsiostat.txt", ["nfsiostat", "5", "2"], timeout=40)
-    hosts = {device.split(":", 1)[0] for device, _ in parsed}
+    try:
+        mounts = parse_mountstats(Path("/proc/self/mountstats").read_text(errors="replace"))
+    except OSError as exc:
+        mounts = {}
+        r.note("shared: /proc/self/mountstats cannot be read: %s" % exc)
+    hosts = {device.split(":", 1)[0] for device, _ in mounts}
     ai_host = _ini_value(repo, "ai_services", "host")
     if ai_host:
         hosts.add(ai_host)
@@ -2066,16 +2736,29 @@ def collect_shared_services(r, repo, running, probes, nfs_seconds):
     if probes > 0 and "hoover4-worker" in running:
         r.run(j + "ai-probe.json", [r.engine, "exec", "-w", "/app", "hoover4-worker",
                                     "python", "-c", AI_PROBE_CODE, str(probes)], timeout=900)
-    if parsed and nfs_seconds > 0:
+        page = repo / EASYOCR_PROBE_PAGE
+        r.run(j + "easyocr-probe.json", [r.engine, "exec", "-i", "-w", "/app", "hoover4-worker",
+                                         "python", "-c", EASYOCR_PROBE_CODE], timeout=600,
+              stdin_path=page if page.is_file() else None)
+    if mounts and nfs_seconds > 0:
+        before, before_text, started = read_mountstats()
         time.sleep(nfs_seconds)
-        try:
-            after = Path("/proc/self/mountstats").read_text(errors="replace")
-        except OSError:
-            after = ""
-        r.write_text(j + "nfs-mountstats-after.txt", after)
-        head, rows = nfs_latency_rows(parsed, parse_mountstats(after), nfs_seconds)
+        after, after_text, ended = read_mountstats()
+        window = ended - started
+        r.write_text(j + "nfs-mountstats-before.txt", before_text)
+        r.write_text(j + "nfs-mountstats-after.txt", after_text)
+        head, rows = nfs_latency_rows(before, after, window)
         r.write_text(j + "nfs-op-latency.tsv",
                      "\n".join("\t".join(x) for x in [head] + rows) + "\n")
+
+
+def read_mountstats():
+    """Return the parsed counters, the text and the monotonic time of one read."""
+    try:
+        text = Path("/proc/self/mountstats").read_text(errors="replace")
+    except OSError:
+        text = ""
+    return parse_mountstats(text), text, time.monotonic()
 
 
 NER_LINE_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z? INFO:tasks\.P4_extract_entities"
@@ -2083,11 +2766,14 @@ NER_LINE_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z? INFO:ta
 
 
 def summarise_ner_log(r):
-    """Write the NER requests of each hour of the kept worker log, with their latency.
+    """Write an estimate of the NER request time for each hour of the kept worker log.
 
-    The worker writes one line after each NER request of a plan. The time between two
-    lines of one plan is the time of one request, plus the short work between requests.
-    A gap above 10 minutes is a pause, and it is not counted.
+    The worker writes one progress line after each NER request of a plan. The time between
+    two lines of one plan estimates the time of one request, plus the short work between
+    requests. A gap above 10 minutes is a pause, and it is not counted. The estimate leaves
+    out the first request of each plan and plans of one request, and it cannot separate the
+    wait for a NER slot from the service time. The `[ner-request]` lines measure each
+    request (`summary/ner-request-lines-per-hour.tsv`).
     """
     path = r.root / "lifetime-logs" / "hoover4-worker.log"
     if not path.exists():
@@ -2110,14 +2796,190 @@ def summarise_ner_log(r):
                     hour["gaps"].append(gap)
                     hour["texts"] += done - last[key][1]
             last[key] = (ts, done)
-    rows = [["hour", "requests", "texts", "plans", "p50_s", "p90_s", "p99_s"]]
+    rows = [["hour", "estimated_requests", "texts", "plans", "gap_p50_s", "gap_p90_s",
+             "gap_p99_s"]]
     for hour in sorted(hours):
         gaps = sorted(hours[hour]["gaps"])
         q = (lambda p: "%.1f" % gaps[int(p * (len(gaps) - 1))]) if gaps else (lambda p: "")
         rows.append([hour, str(len(gaps)), str(hours[hour]["texts"]),
                      str(len(hours[hour]["plans"])), q(0.5), q(0.9), q(0.99)])
-    r.write_text("summary/ner-requests-per-hour.tsv", "\n".join("\t".join(x) for x in rows) + "\n")
+    r.write_text("summary/ner-gap-estimate-per-hour.tsv",
+                 "\n".join("\t".join(x) for x in rows) + "\n")
     return rows[1:]
+
+
+# The phases of an automatic OCR file (tasks/ocr_phases.py and the P3 Readme). A phase
+# without a line in the kept log is reported as unavailable.
+OCR_PHASES = ("download", "prepare", "detection", "history", "evidence", "classify", "split",
+              "recognize", "adopt", "stage_publication", "claim_ocr_plan", "publish_ocr_plan",
+              "fail_ocr_plan", "apply_ocr_plan", "file", "publication", "publication_fallback",
+              "verify")
+OCR_COMMAND_PHASES = ("claim_ocr_plan", "publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan")
+
+# Measurements that no log line holds. The report names them, so a reader does not take a
+# phase total for one of them.
+UNAVAILABLE_MEASUREMENTS = [
+    "the wait of one OCR request in the queue of the OCR service: the `recognize` line holds "
+    "the whole request time of a part",
+    "the queue time of one engine page: one PDF service request recognizes up to 32 pages",
+]
+
+
+def _log_fields(text):
+    """The `key=value` fields of a measurement line, before the Temporal context text.
+
+    A line from workflow code ends with the workflow details in brackets, so the fields
+    stop at the first ` ({` or ` [`.
+    """
+    head = re.split(r"\s\(\{|\s\[", text, maxsplit=1)[0]
+    fields = {}
+    for token in head.split():
+        key, sep, value = token.partition("=")
+        if sep and key and key not in fields:
+            fields[key] = value
+    return fields
+
+
+def _number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _quantile(values, q):
+    """The nearest-rank quantile `q` of `values`, as whole numbers."""
+    if not values:
+        return ""
+    values = sorted(values)
+    return "%.0f" % values[max(0, int(-(-q * len(values) // 1)) - 1)]
+
+
+class MeasurementLines:
+    """Collect the `[ocr-phase]` and `[ner-request]` lines of the whole worker log.
+
+    `[ocr-phase]` is the format of tasks/ocr_phases.py. `[ner-request]` is one line for
+    each NER request, also a failed one:
+
+        [ner-request] ms=<n> chars=<n> texts=<n> status=<code|error> queue_ms=<n|unavailable> service_ms=<n|unavailable>
+
+    `status` is the HTTP status code, or `error` when no answer arrived. `queue_ms` and
+    `service_ms` are the optional timing fields of the AI server answer, `unavailable` when
+    the answer has none.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.phases = defaultdict(lambda: {"ms": [], "results": Counter(), "queue": [],
+                                           "run": [], "queue_unavailable": 0})
+        self.phase_times = [None, None]
+        self.ner = defaultdict(lambda: {"ms": [], "queue": [], "service": [], "failed": 0,
+                                        "texts": 0, "chars": 0, "queue_unavailable": 0,
+                                        "service_unavailable": 0})
+
+    def feed(self, line):
+        if "[ocr-phase]" in line:
+            fields = _log_fields(line.split("[ocr-phase]", 1)[1])
+            key = (fields.get("phase", "-"), fields.get("scope", "-"), fields.get("engine", "-"))
+            with self.lock:
+                row = self.phases[key]
+                ms = _number(fields.get("ms"))
+                if ms is not None:
+                    row["ms"].append(ms)
+                row["results"][fields.get("result", "-")] += 1
+                for name, target in (("queue_ms", "queue"), ("run_ms", "run")):
+                    if name in fields:
+                        value = _number(fields[name])
+                        if value is None:
+                            row["queue_unavailable"] += name == "queue_ms"
+                        else:
+                            row[target].append(value)
+                stamp = line[:19]
+                if self.phase_times[0] is None or stamp < self.phase_times[0]:
+                    self.phase_times[0] = stamp
+                if self.phase_times[1] is None or stamp > self.phase_times[1]:
+                    self.phase_times[1] = stamp
+        elif "[ner-request]" in line:
+            fields = _log_fields(line.split("[ner-request]", 1)[1])
+            with self.lock:
+                row = self.ner[line[:13]]
+                ms = _number(fields.get("ms"))
+                if ms is not None:
+                    row["ms"].append(ms)
+                if fields.get("status") != "200":
+                    row["failed"] += 1
+                row["texts"] += int(_number(fields.get("texts")) or 0)
+                row["chars"] += int(_number(fields.get("chars")) or 0)
+                for name, target in (("queue_ms", "queue"), ("service_ms", "service")):
+                    value = _number(fields.get(name))
+                    if value is None:
+                        row[target + "_unavailable"] += 1
+                    else:
+                        row[target].append(value)
+
+
+def write_measurements(r, lines, reason=None):
+    """Write the OCR phase and NER request summaries of the whole worker log.
+
+    `lines` is the `MeasurementLines` of the lifetime log reader, or None when the reader
+    did not run. A summary without lines is written as unavailable, with `reason`.
+    """
+    phases = "summary/ocr-phases.tsv"
+    ner = "summary/ner-request-lines-per-hour.tsv"
+    phase_head = ["phase", "scope", "engine", "lines", "failed", "reused", "p50_ms", "p95_ms",
+                  "max_ms", "queue_p50_ms", "queue_p95_ms", "queue_unavailable", "run_p50_ms",
+                  "run_p95_ms"]
+    ner_head = ["hour", "requests", "failed", "texts", "chars", "p50_ms", "p95_ms", "p99_ms",
+                "queue_p50_ms", "queue_p95_ms", "queue_unavailable", "service_p50_ms",
+                "service_p95_ms", "service_unavailable"]
+    r.expected[phases] = phase_head
+    r.expected[ner] = ner_head
+    if lines is None:
+        write_unavailable(r, phases, reason or "the whole-log reader did not run")
+        write_unavailable(r, ner, reason or "the whole-log reader did not run")
+        return
+    if not lines.phases:
+        write_unavailable(r, phases, "the kept worker log has no [ocr-phase] line")
+    else:
+        rows = [phase_head]
+        seen = set()
+        for (phase, scope, engine), row in sorted(lines.phases.items()):
+            seen.add(phase)
+            rows.append([phase, scope, engine, str(sum(row["results"].values())),
+                         str(row["results"]["failed"]), str(row["results"]["reused"]),
+                         _quantile(row["ms"], 0.5), _quantile(row["ms"], 0.95),
+                         "%.0f" % max(row["ms"]) if row["ms"] else "",
+                         _quantile(row["queue"], 0.5), _quantile(row["queue"], 0.95),
+                         str(row["queue_unavailable"]), _quantile(row["run"], 0.5),
+                         _quantile(row["run"], 0.95)])
+        for phase in OCR_PHASES:
+            if phase not in seen:
+                rows.append([phase, "-", "-", "0", "", "", "unavailable", "unavailable", "",
+                             "", "", "", "", ""])
+        r.write_text(phases, "\n".join("\t".join(x) for x in rows) + "\n")
+        files = Counter()
+        for (phase, _scope, _engine), row in lines.phases.items():
+            if phase == "file":
+                files.update(row["results"])
+        total = sum(files.values())
+        r.write_json("summary/ocr-phases.json", {
+            "first_line": lines.phase_times[0], "last_line": lines.phase_times[1],
+            "file_lines": total,
+            "reused_file_share": round(files["reused"] / total, 3) if total else "unavailable",
+            "phases_without_lines": [p for p in OCR_PHASES if p not in seen],
+            "unavailable_measurements": UNAVAILABLE_MEASUREMENTS})
+    if not lines.ner:
+        write_unavailable(r, ner, "the kept worker log has no [ner-request] line")
+        return
+    rows = [ner_head]
+    for hour, row in sorted(lines.ner.items()):
+        rows.append([hour, str(len(row["ms"])), str(row["failed"]), str(row["texts"]),
+                     str(row["chars"]), _quantile(row["ms"], 0.5), _quantile(row["ms"], 0.95),
+                     _quantile(row["ms"], 0.99), _quantile(row["queue"], 0.5),
+                     _quantile(row["queue"], 0.95), str(row["queue_unavailable"]),
+                     _quantile(row["service"], 0.5), _quantile(row["service"], 0.95),
+                     str(row["service_unavailable"])])
+    r.write_text(ner, "\n".join("\t".join(x) for x in rows) + "\n")
 
 
 ERROR_WORDS = re.compile(r"Traceback|ERROR|Error|Exception|error=|level\":\"error|"
@@ -2138,7 +3000,7 @@ TIMELINE_SIGNATURES = ["GRPC Message too large", "shard status unknown", "Traceb
 
 
 def collect_lifetime_logs(r, engine, running_names, max_lines, deployed_at=None,
-                          watch_names=True):
+                          watch_names=True, measurements=None):
     """Read the whole log of each running project container once.
 
     Keep the lines that name a recent operation or dataset, and the error lines that are
@@ -2152,6 +3014,7 @@ def collect_lifetime_logs(r, engine, running_names, max_lines, deployed_at=None,
     whose `logs` command does not exit 0 goes under `failed`, with no counts.
 
     With `watch_names` false, ClickHouse is not asked for the recent operation names.
+    `measurements`, a `MeasurementLines`, receives every line of every log.
     """
     j = "lifetime-logs/"
     text = ""
@@ -2199,6 +3062,8 @@ def collect_lifetime_logs(r, engine, running_names, max_lines, deployed_at=None,
                     # time of the line before it.
                     if rule.after(line):
                         found.update(s for s in needles if s in line)
+                    if measurements is not None:
+                        measurements.feed(line)
                     hour = line[:13]
                     for s in TIMELINE_SIGNATURES:
                         if s in line:
@@ -2810,35 +3675,326 @@ def build_verdict(r, repo, containers, deployed_at, oom, expected_limits):
     return checks
 
 
+def _int(value):
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+# ClickHouse errors that name an absent table or column. A query that fails with one of
+# them reports evidence that the schema of this deployment cannot hold.
+SCHEMA_ERRORS = re.compile(r"UNKNOWN_TABLE|UNKNOWN_IDENTIFIER|UNKNOWN_DATABASE|"
+                           r"NO_SUCH_COLUMN_IN_TABLE|THERE_IS_NO_COLUMN")
+
+
+def expected_collections(r):
+    """The collection databases that the report must cover, or None when unknown.
+
+    The live rows of `Hoover4_Processing.collections`, and the databases that ClickHouse
+    lists.
+    """
+    names = set(r.collection_dbs or [])
+    rows = _read_tsv(r.root / "clickhouse" / "collections.tsv")
+    if rows is not None:
+        names.update("Hoover4_Collection_" + row["collectionname"] for row in rows
+                     if row.get("collectionname") and row.get("is_deleted", "0") == "0")
+    if r.collection_dbs is None and rows is None:
+        return None
+    return sorted(names)
+
+
+def evidence_completeness(r):
+    """Check each expected evidence file before any verdict reads it.
+
+    Return `{file: (status, reason)}`. `OK` is a complete file with its expected header.
+    `unavailable` is evidence that the schema or the logs of this deployment cannot hold.
+    `UNKNOWN` is a missing, partial, truncated or empty file, or a file with another header.
+    The rows go into `summary/evidence-completeness.tsv`.
+    """
+    entries = {}
+    for entry in r.manifest:
+        if entry.get("file"):
+            entries[entry["file"]] = entry
+    names = set(r.expected)
+    dbs = expected_collections(r)
+    result = {}
+    if dbs is None:
+        result["clickhouse/collections/"] = ("UNKNOWN", "the collection list cannot be read")
+        dbs = []
+    for db in dbs:
+        names.update("clickhouse/collections/%s/%s" % (db, f) for f in COLLECTION_FILES)
+    for name in sorted(names):
+        entry = entries.get(name)
+        path = r.root / name
+        stderr = r.root / (name + ".stderr")
+        if entry is not None and entry.get("unavailable"):
+            result[name] = ("unavailable", entry["unavailable"])
+            continue
+        if entry is None and not path.exists():
+            result[name] = ("UNKNOWN", "not collected")
+            continue
+        if entry is not None and (entry.get("error") or entry.get("partial")
+                                  or entry.get("exit_code") not in (0, None)
+                                  or ("exit_code" in entry and entry["exit_code"] is None)):
+            text = stderr.read_text(errors="replace") if stderr.exists() else ""
+            if SCHEMA_ERRORS.search(text):
+                result[name] = ("unavailable", "the query names an absent table or column")
+            elif entry.get("partial"):
+                result[name] = ("UNKNOWN", "partial: %s" % (entry.get("error") or "timeout"))
+            elif entry.get("error"):
+                result[name] = ("UNKNOWN", "failed: %s" % entry["error"][:200])
+            else:
+                result[name] = ("UNKNOWN", "exit %s" % entry.get("exit_code"))
+            continue
+        if entry is not None and entry.get("truncated_to"):
+            result[name] = ("UNKNOWN", "truncated to %s bytes" % entry["truncated_to"])
+            continue
+        if not path.exists():
+            result[name] = ("UNKNOWN", "missing")
+            continue
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline().rstrip("\n")
+        if not first:
+            result[name] = ("UNKNOWN", "empty")
+            continue
+        want = r.expected.get(name)
+        if want is not None and first.split("\t") != want:
+            result[name] = ("UNKNOWN", "header differs: %s" % first[:200])
+            continue
+        result[name] = ("OK", "")
+    lines = ["file\tstatus\treason"] + ["%s\t%s\t%s" % (n, s, why) for n, (s, why) in
+                                       sorted(result.items())]
+    r.write_text("summary/evidence-completeness.tsv", "\n".join(lines) + "\n")
+    return result
+
+
+def _collection_rows(r, complete, file_name):
+    """The rows of one per-collection file over every collection, and the files not OK.
+
+    Return `(rows, not_ok)`. `not_ok` lists `file: status` for each expected file that is
+    not `OK`, so a check can report missing evidence apart from zero rows.
+    """
+    rows, not_ok = [], []
+    for name, (status, _why) in sorted(complete.items()):
+        if not name.endswith("/" + file_name):
+            continue
+        if status != "OK":
+            not_ok.append("%s: %s" % (name.split("/")[-2], status))
+            continue
+        rows.extend(_read_tsv(r.root / name) or [])
+    return rows, not_ok
+
+
+def _status_with_evidence(status, not_ok):
+    """UNKNOWN when an expected file is missing or partial, else `status`."""
+    if any(not x.endswith(": unavailable") for x in not_ok):
+        return "UNKNOWN"
+    return status
+
+
+def _missing_detail(not_ok):
+    if not not_ok:
+        return ""
+    unknown = [x for x in not_ok if not x.endswith(": unavailable")]
+    parts = []
+    if unknown:
+        parts.append("evidence missing for %d collections (%s)" % (
+            len(unknown), ", ".join(unknown[:4]) + (", ..." if len(unknown) > 4 else "")))
+    if len(unknown) < len(not_ok):
+        parts.append("unavailable for %d collections" % (len(not_ok) - len(unknown)))
+    return "; " + "; ".join(parts)
+
+
 def verdict_shared_and_ocr(r, add):
-    """Checks of OCR variants per file, NER request latency and NFS latency."""
-    worst, files = 0, 0
-    found = sorted((r.root / "clickhouse" / "collections").glob("*/ocr-variants-histogram.tsv"))
-    for p in found:
-        for row in _read_tsv(p) or []:
-            variants = int(row.get("variants") or 0)
-            worst = max(worst, variants)
-            files += int(row.get("files") or 0) if variants > 1 else 0
-    add("OCR text variants per file", "UNKNOWN" if not found else "WARN" if worst > 2 else "PASS",
-        "%d files have more than one OCR variant, the most is %d" % (files, worst),
-        "clickhouse/collections/*/ocr-variants-histogram.tsv, ocr-variants-top-files.tsv")
-    p = r.root / "summary" / "ner-requests-per-hour.tsv"
-    rows = [row for row in (_read_tsv(p) or []) if row.get("p50_s")]
+    """Checks of evidence completeness, OCR labels, votes, NER, EasyOCR and NFS."""
+    complete = evidence_completeness(r)
+    counts = Counter(status for status, _why in complete.values())
+    unknown = sorted(n for n, (s, _w) in complete.items() if s == "UNKNOWN")
+    add("evidence complete", "UNKNOWN" if unknown else "PASS",
+        "%s%s" % (", ".join("%s=%d" % kv for kv in sorted(counts.items())),
+                  (": " + ", ".join(unknown[:6]) + (", ..." if len(unknown) > 6 else ""))
+                  if unknown else ""),
+        "summary/evidence-completeness.tsv")
+
+    parts, not_ok, files, terminal = [], [], 0, 0
+    for label, file_name in (("text labels", "ocr-variants-histogram.tsv"),
+                             ("result rows", "ocr-result-variants-histogram.tsv"),
+                             ("part rows", "ocr-part-variants-histogram.tsv")):
+        rows, missing = _collection_rows(r, complete, file_name)
+        not_ok += missing
+        many = [row for row in rows if _int(row.get("variants")) > 1]
+        n = sum(_int(row.get("files")) for row in many)
+        files += n
+        terminal += sum(_int(row.get("files")) for row in many if row.get("terminal_error") == "1")
+        parts.append("%s %d (most %d)" % (label, n, max([_int(x.get("variants")) for x in rows]
+                                                         or [0])))
+    add("one OCR label of each engine per file",
+        _status_with_evidence("WARN" if files else "PASS", not_ok),
+        "files with more than one label of one engine: %s; with a terminal OCR error: %d%s"
+        % (", ".join(parts), terminal, _missing_detail(not_ok)),
+        "clickhouse/collections/*/ocr-*variants-histogram.tsv, ocr-terminal-errors.tsv")
+
+    rows, missing = _collection_rows(r, complete, "ocr-language-vote.tsv")
+    reasons = Counter()
+    for row in rows:
+        reasons[row.get("reason") + ("/" + row["detail"] if row.get("detail") else "")] += \
+            _int(row.get("documents"))
+    add("OCR language vote of PDF sources", _status_with_evidence("INFO", missing),
+        "documents by reason: %s; page and box majority differ: %d; second language with at "
+        "least half the boxes: %d; PDFs with text pages and no vote: %d%s" % (
+            ", ".join("%s=%d" % kv for kv in sorted(reasons.items())) or "none",
+            sum(_int(x.get("page_box_majority_differs")) for x in rows),
+            sum(_int(x.get("second_language_half")) for x in rows),
+            reasons.get("unresolved_script", 0), _missing_detail(missing)),
+        "clickhouse/collections/*/ocr-language-vote.tsv")
+
+    rows, missing = _collection_rows(r, complete, "ocr-undecodable-history.tsv")
+    outcomes = defaultdict(lambda: [0, 0])
+    for row in rows:
+        outcomes[row.get("outcome")][0] += _int(row.get("files"))
+        outcomes[row.get("outcome")][1] += _int(row.get("pages"))
+    add("earlier OCR text of undecodable pages", _status_with_evidence("INFO", missing),
+        "outcome=files/pages: %s%s" % (", ".join("%s=%d/%d" % (k, v[0], v[1]) for k, v in
+                                                 sorted(outcomes.items())) or "none",
+                                       _missing_detail(missing)),
+        "clickhouse/collections/*/ocr-undecodable-history.tsv")
+
+    rows, missing = _collection_rows(r, complete, "text-size.tsv")
+    largest, _m = _collection_rows(r, complete, "text-largest-rows.tsv")
+    add("largest stored texts", _status_with_evidence("INFO", missing),
+        "largest text_bytes %d, rows over 4/8/10 MiB: %d/%d/%d, largest escaped size %d%s" % (
+            max([_int(x.get("max_text_bytes")) for x in rows] or [0]),
+            sum(_int(x.get("over_4_mib")) for x in rows),
+            sum(_int(x.get("over_8_mib")) for x in rows),
+            sum(_int(x.get("over_10_mib")) for x in rows),
+            max([_int(x.get("escaped_bytes")) for x in largest] or [0]),
+            _missing_detail(missing)),
+        "clickhouse/collections/*/text-size.tsv, text-largest-rows.tsv")
+
+    rows, missing = _collection_rows(r, complete, "ocr-cp1252-parts.tsv")
+    layer1 = [x for x in rows if x.get("text_layer") == "1"]
+    add("text layer 1 parts of Windows-1252 passes with another character",
+        _status_with_evidence("INFO", missing),
+        "%d of %d layer 1 parts, in %d files; parts with a black square: %d%s" % (
+            sum(_int(x.get("parts_with_other_char")) for x in layer1),
+            sum(_int(x.get("parts")) for x in layer1),
+            sum(_int(x.get("files_with_other_char")) for x in layer1),
+            sum(_int(x.get("parts_with_black_square")) for x in rows), _missing_detail(missing)),
+        "clickhouse/collections/*/ocr-cp1252-parts.tsv")
+
+    rows, missing = _collection_rows(r, complete, "automatic-ocr-plan-digests.tsv")
+    add("automatic OCR plan capabilities", _status_with_evidence("INFO", missing),
+        "%d capability digests; plans with EasyOCR unavailable: %d, with an empty EasyOCR "
+        "list: %d, with diagnostics: %d%s" % (
+            len({x.get("capability_digest") for x in rows}),
+            sum(_int(x.get("plans")) for x in rows if x.get("easyocr_unavailable") == "1"),
+            sum(_int(x.get("plans")) for x in rows if x.get("easyocr_models") == "0"),
+            sum(_int(x.get("plans")) for x in rows if x.get("has_diagnostics") == "1"),
+            _missing_detail(missing)),
+        "clickhouse/collections/*/automatic-ocr-plan-digests.tsv, "
+        "clickhouse/ocr-capability-observations.tsv")
+
+    phases = complete.get("summary/ocr-phases.tsv", ("UNKNOWN", ""))
+    info = r.root / "summary" / "ocr-phases.json"
+    if phases[0] == "OK" and info.exists():
+        data = json.loads(info.read_text(errors="replace"))
+        add("automatic OCR phases", "INFO",
+            "file lines %s, reused file share %s, phases without lines: %s" % (
+                data.get("file_lines"), data.get("reused_file_share"),
+                ", ".join(data.get("phases_without_lines") or []) or "none"),
+            "summary/ocr-phases.tsv, summary/ocr-phases.json")
+    else:
+        add("automatic OCR phases", "INFO" if phases[0] == "unavailable" else "UNKNOWN",
+            "%s: %s" % (phases[0], phases[1]), "summary/ocr-phases.tsv")
+
+    ner = complete.get("summary/ner-request-lines-per-hour.tsv", ("UNKNOWN", ""))
+    if ner[0] == "OK":
+        rows = [x for x in (_read_tsv(r.root / "summary" / "ner-request-lines-per-hour.tsv")
+                            or []) if x.get("p50_ms")]
+        recent = rows[-24:]
+        if recent:
+            p50 = sorted(float(x["p50_ms"]) for x in recent)[len(recent) // 2]
+            add("NER request time in the last 24 logged hours", "WARN" if p50 > 2000 else "PASS",
+                "median of the hourly p50 values: %.0f ms, requests: %d, failed: %d" % (
+                    p50, sum(_int(x.get("requests")) for x in recent),
+                    sum(_int(x.get("failed")) for x in recent)),
+                "summary/ner-request-lines-per-hour.tsv")
+    else:
+        add("NER request time from request lines", "INFO" if ner[0] == "unavailable"
+            else "UNKNOWN", "%s: %s" % (ner[0], ner[1]), "summary/ner-request-lines-per-hour.tsv")
+    p = r.root / "summary" / "ner-gap-estimate-per-hour.tsv"
+    rows = [row for row in (_read_tsv(p) or []) if row.get("gap_p50_s")]
     if rows:
         recent = rows[-24:]
-        p50 = sorted(float(row["p50_s"]) for row in recent)[len(recent) // 2]
-        add("NER request time in the last 24 logged hours", "WARN" if p50 > 2 else "PASS",
-            "median of the hourly p50 values: %.1f s, requests: %d"
-            % (p50, sum(int(row["requests"]) for row in recent)),
-            "summary/ner-requests-per-hour.tsv, shared/ai-probe.json")
+        p50 = sorted(float(row["gap_p50_s"]) for row in recent)[len(recent) // 2]
+        add("NER request time, estimate from progress gaps", "INFO",
+            "median of the hourly p50 gaps: %.1f s, estimated requests: %d. A gap holds the "
+            "wait for a NER slot and the work between requests" % (
+                p50, sum(_int(row["estimated_requests"]) for row in recent)),
+            "summary/ner-gap-estimate-per-hour.tsv")
+
+    p = r.root / "shared" / "ai-probe.json"
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(errors="replace")) or {}
+            probes = data.get("probes") or []
+        except (ValueError, AttributeError):
+            data, probes = {}, None
+        if probes is not None and not data.get("ner_url_set"):
+            add("NER probe answers follow the worker contract", "INFO", "NER is not configured",
+                "shared/ai-probe.json")
+        elif not probes:
+            add("NER probe answers follow the worker contract", "UNKNOWN",
+                "the probe gave no result", "shared/ai-probe.json")
+        else:
+            good = [x for x in probes if x.get("contract_ok")]
+            add("NER probe answers follow the worker contract",
+                "PASS" if len(good) == len(probes) else "WARN",
+                "%d of %d requests gave a complete answer" % (len(good), len(probes)),
+                "shared/ai-probe.json")
+
+    p = r.root / "shared" / "easyocr-probe.json"
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(errors="replace"))
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            add("EasyOCR health and one page", "UNKNOWN", "the probe gave no JSON",
+                "shared/easyocr-probe.json")
+        elif not data.get("configured"):
+            add("EasyOCR health and one page", "INFO", "EasyOCR is not configured",
+                "shared/easyocr-probe.json")
+        else:
+            health = data.get("health") or []
+            lists = [json.dumps(x.get("languages_available")) for x in health
+                     if isinstance(x.get("languages_available"), list)]
+            page = data.get("page")
+            page_text = ("page %s in %s ms, %s characters" % (
+                page.get("status"), page.get("ms"), page.get("text_chars", "no"))
+                if isinstance(page, dict) else str(page))
+            if len(lists) < len(health) or not health:
+                status = "UNKNOWN"
+            else:
+                status = "WARN" if len(set(lists)) > 1 else "PASS"
+            add("EasyOCR health and one page", status,
+                "%d of %d /health answers have a model list, %d different lists of "
+                "languages_available; %s" % (len(lists), len(health), len(set(lists)), page_text),
+                "shared/easyocr-probe.json")
+
     p = r.root / "shared" / "nfs-op-latency.tsv"
-    slow = ["%s %s %s ms" % (row["device"], row["op"], row["window_rtt_ms"])
-            for row in (_read_tsv(p) or [])
-            if row.get("op") in ("READ", "GETATTR") and row.get("window_rtt_ms")
-            and float(row["window_rtt_ms"]) > 20]
+    rows = _read_tsv(p) or []
+    ok = [row for row in rows if row.get("status") == "ok"]
+    rejected = [row for row in rows if (row.get("status") or "").startswith("rejected")]
+    slow = ["%s %s %s ms" % (row["device"], row["op"], row["window_rtt_ms"]) for row in ok
+            if row.get("op") in ("READ", "GETATTR") and _number(row.get("window_rtt_ms"))
+            is not None and float(row["window_rtt_ms"]) > 20]
     if p.exists():
         add("NFS round trip in the sample window", "WARN" if slow else "PASS",
-            "; ".join(slow[:6]) or "READ and GETATTR under 20 ms, or no operations",
+            "%s; rejected rows: %d" % ("; ".join(slow[:6]) or
+                                       "READ and GETATTR under 20 ms, or no operations",
+                                       len(rejected)),
             "shared/nfs-op-latency.tsv")
 
 
@@ -2987,7 +4143,7 @@ def main():
                          "of each container since the deployment (default 3)")
     ap.add_argument("--ai-probes", type=int, default=3,
                     help="timed NER requests of 1 and of 8 short texts from hoover4-worker, "
-                         "0 to skip (default 3)")
+                         "0 to skip them and the EasyOCR probe (default 3)")
     ap.add_argument("--nfs-seconds", type=int, default=30,
                     help="window between the two NFS counter reads, 0 to skip (default 30)")
     args = ap.parse_args()
@@ -3040,6 +4196,7 @@ def main():
         hours = max(1, {"s": n // 3600, "m": n // 60, "h": n, "d": n * 24}[u])
 
     containers = []
+    measurements = None
     deployed_at = parse_ts(args.deployed_at) if args.deployed_at else None
     if args.deployed_at and deployed_at is None:
         ap.error("--deployed-at is not an ISO time: %r" % args.deployed_at)
@@ -3081,9 +4238,16 @@ def main():
         # The log checks of the verdict need the whole-log counts, so the reader runs also
         # when ClickHouse is down. It then keeps no lines by operation name.
         if args.lifetime_lines > 0:
+            measurements = MeasurementLines()
             tasks.append(("lifetime logs", lambda: collect_lifetime_logs(
                 r, r.engine, running, args.lifetime_lines, deployed_at,
-                watch_names="clickhouse" in running)))
+                watch_names="clickhouse" in running, measurements=measurements)))
+        # The OCR queries of the ClickHouse collector need the constants of the deployed
+        # worker, so this short probe runs before the collectors start.
+        if "hoover4-worker" in running:
+            collect_ocr_constants(r)
+        else:
+            r.note("hoover4-worker is not running, so the OCR vote queries are unavailable")
         if "clickhouse" in running:
             tasks.append(("clickhouse", lambda: collect_clickhouse(r, hours, deployed_iso)))
             if args.dataset_scan_seconds > 0 and "hoover4-worker" in running:
@@ -3143,6 +4307,10 @@ def main():
         summarise_ner_log(r)
     except Exception:
         r.note("NER log summary failed: %s" % traceback.format_exc(limit=3))
+    try:
+        write_measurements(r, measurements, None if r.engine else "no container engine")
+    except Exception:
+        r.note("measurement summary failed: %s" % traceback.format_exc(limit=3))
     checks = []
     try:
         checks = build_verdict(r, repo, containers, deployed_at, oom, expected_limits)
