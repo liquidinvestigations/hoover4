@@ -188,6 +188,43 @@ def test_a_service_failure_raises_and_writes_no_disposition(stack, monkeypatch, 
         assert state(client, "g-base") == "pending"
 
 
+def test_a_store_error_while_reading_a_raster_raises_and_writes_no_disposition(stack, bucket, monkeypatch):
+    from database import s3
+    from tasks.P3_parse_files.pdf_parts import write_row
+    from tasks.text_sources import pdf_ocr_extracted_by
+    from .test_ocr_reconciliation import put_pdf
+    collection, _services, _detected = stack
+    key = "derived/ocr-pdf/dataset/pdf/tesseract+eng.pdf"
+    size = put_pdf(bucket, key, PAGES)
+    with clickhouse.get_collection_client(collection) as client:
+        write_row(client, "pdf_ocr_results", dict(collection_dataset="dataset", pdf_hash="pdf", engine="tesseract",
+            languages="eng", source_kind="original", form="raster", blob_key=key, blob_hash="", page_count=PAGES,
+            size_bytes=size, run_time_ms=0, part_count=1, text_complete=1))
+        client.insert("text_content", [["dataset", "pdf", pdf_ocr_extracted_by("tesseract", "eng"), 1, "", 0, 1]],
+                      column_names=["collection_dataset", "file_hash", "extracted_by", "page_id", "text", "text_bytes",
+                                    "version"], settings=WAIT)
+    real, reads = s3.get_s3_client, []
+
+    class Outage:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def fget_object(self, bucket_name, object_key, path):
+            reads.append(object_key)
+            raise ConnectionError("injected store outage")
+    monkeypatch.setattr(s3, "get_s3_client", lambda: Outage(real()))
+    with pytest.raises(Exception, match="injected store outage"):
+        run(collection, BASE)
+    assert reads == [key]
+    with clickhouse.get_collection_client(collection) as client:
+        assert client.query("SELECT count() FROM automatic_ocr_dispositions").result_rows == [(0,)]
+        assert client.query("SELECT count() FROM processing_errors").result_rows == [(0,)]
+        assert state(client, "g-base") == "pending"
+
+
 class Answer:
     def __init__(self, status, detail):
         self.status_code, self.detail = status, detail

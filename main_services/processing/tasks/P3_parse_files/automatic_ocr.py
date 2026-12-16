@@ -548,6 +548,17 @@ def current_applied_plan(client, cd: str, h: str):
     return json.loads(rows[0][0]), int(rows[0][2])
 
 
+def published_epoch(client, cd: str, h: str, plan_digest: str) -> int | None:
+    """The epoch of the newest `published` receipt of the source when it names `plan_digest`, else None."""
+    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
+        "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
+        "AND output_kind = 'automatic_ocr' AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
+        parameters={"cd": cd, "h": h}).result_rows
+    if not rows or rows[0][0] != plan_digest:
+        return None
+    return int(rows[0][1])
+
+
 def verify_current_publication(client, params, h: str, plan: dict) -> int:
     """Return the publication epoch of the applied `plan` when the live output is its output.
 
@@ -558,13 +569,9 @@ def verify_current_publication(client, params, h: str, plan: dict) -> int:
     difference raises `ReuseRefused`.
     """
     cd, kind = params.collection_dataset, plan["source_kind"]
-    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts FINAL "
-        "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
-        "AND output_kind = 'automatic_ocr' AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
-        parameters={"cd": cd, "h": h}).result_rows
-    if not rows or rows[0][0] != plan["plan_digest"]:
+    epoch = published_epoch(client, cd, h, plan["plan_digest"])
+    if epoch is None:
         raise ReuseRefused("publication_changed")
-    epoch = int(rows[0][1])
     outputs = read_outputs(client, plan)
     if set(outputs) != expected_identities(plan, plan.get("source_parts") or []):
         raise ReuseRefused("staged_output_incomplete")
@@ -660,9 +667,10 @@ def reuse_publication(client, params, h, kind, expected, revision, view, selecti
     """Reuse the applied publication of a source, or return None.
 
     It compares (`compare_publication`), then completes the reuse through the `reuse_ocr_plan`
-    command of the metadata coordinator. The command compares the publication epoch and the
-    live output again, so a publication between the comparison and the command refuses the
-    reuse. The `reuse` phase line holds the result `reused` or `refused` and the `reason`.
+    command of the metadata coordinator. The command compares again what a competing writer
+    changes: the newest plan row, the open repair marks and the publication epoch. So a
+    publication between the comparison and the command refuses the reuse. The `reuse` phase
+    line holds the result `reused` or `refused` and the `reason`.
     """
     from tasks import ocr_phases
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
@@ -686,23 +694,21 @@ def reuse_automatic_plan(client, command) -> int:
     """Complete a reuse under the single-consumer metadata coordinator: 1 when it holds, else 0.
 
     The newest plan row of the source must still be the applied plan of the manifest, no
-    repair mark may be open, and `verify_current_publication` must give the epoch of the
-    manifest. The command writes nothing.
+    repair mark may be open, and the newest `published` receipt must still name the plan with
+    the epoch of the manifest. A competing OCR publication changes the plan row or the epoch,
+    so the command does not read the live output again. The activity compared it before the
+    command (`verify_current_publication`). The command writes nothing.
     """
-    from tasks.P3_parse_files.batch_runner import StageBatchParams
     from tasks.ocr_repair_marks import open_marks
     values = json.loads(command.manifest)
-    found = current_applied_plan(client, values["dataset"], command.file_hash)
+    cd = values["dataset"]
+    found = current_applied_plan(client, cd, command.file_hash)
     if found is None or found[0]["plan_digest"] != values["plan_digest"]:
         return 0
-    if open_marks(client, values["dataset"], [command.file_hash]):
+    if open_marks(client, cd, [command.file_hash]):
         return 0
-    params = StageBatchParams(command.collectionname, values["dataset"], "", op_id=command.owner_op)
-    try:
-        epoch = verify_current_publication(client, params, command.file_hash, found[0])
-    except ReuseRefused:
-        return 0
-    return int(epoch == int(values["publication_epoch"]))
+    epoch = published_epoch(client, cd, command.file_hash, values["plan_digest"])
+    return int(epoch is not None and epoch == int(values["publication_epoch"]))
 
 
 def stage_adoptions(client, params, file, plan, pending, outputs, clock):

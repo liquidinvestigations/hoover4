@@ -174,7 +174,7 @@ The publication is reused only when all of these match:
 - The passes and page sets. The pairs of the recognition passes and adopted entries of the plan equal the required passes of the current decision, and each pair has exactly the pages with text. A plan without `document_decision`, whose pages hold only adopted entries, gives its engines through these entries. Retained text is allowed only on pages without text.
 - The publication. The newest `published` receipt names the plan, its staged outputs cover the plan, the live OCR labels are labels of the plan with the stored text, the live part and result rows are the rows of the plan, and no other pair has a live result or part. The object of each live part exists with its size. An absent object refuses the reuse, and another store error raises.
 
-The `reuse_ocr_plan` command of the metadata coordinator then compares the plan, the open marks, the live publication and the publication epoch again, and writes nothing.
+The `reuse_ocr_plan` command of the metadata coordinator then compares again only what a competing OCR publication changes: the newest plan row, the open marks and the publication epoch. It does not read the live output again, and it writes nothing.
 A publication between the comparison and the command changes the epoch, so the command refuses the reuse and the source is planned as before.
 A verified reuse returns the outcome `reused` with the publication epoch. It writes no plan, no claim, no staged output and no `prepared` receipt.
 The ingestion verification therefore does not apply the plan again, and a scoped run sends no `apply_ocr_plan` for it.
@@ -224,6 +224,7 @@ A valid searchable page of the earlier text is kept. Without one, the part keeps
 When the source or the page identity of the earlier text cannot be verified (`retained_text_unverified`), or an unrendered page has no earlier text (`render_failed`), the file fails with `OcrRecoveryUnresolved` and keeps its earlier output.
 An undecodable page without earlier text has no text (`detected_undecodable`). When its detection row names a typed cause of the service, it fails with `OcrRecoveryUnresolved` and the reason `rejected_undecodable` or `rejected_too_large`.
 `UNRESOLVED_REASONS` lists every reason that raises it. The details of the error are the reason, the page, the plan digest and the size limit of the detection row.
+A saved raster PDF that the store does not have gives `raster_missing`, and one that `qpdf` or `pdftotext` cannot read gives `raster_unreadable`. Every other store error raises, so an outage of the object store does not end the file.
 
 ### Terminal errors
 
@@ -231,7 +232,7 @@ A scoped run that asks for terminal outcomes (`AutomaticOcrScope.terminal`) retu
 The terminal causes are the reasons of `OcrRecoveryUnresolved`, `PdfPageMismatch`, and a typed file cause of an OCR service. Another attempt with the same inputs gives the same result.
 The OCR services answer a failure with `{stage, upstream_status, cause, page}` (see the Readmes of [ocr_tesseract](../../../ocr_tesseract/Readme.md) and [ocr_pdf](../../../ocr_pdf/Readme.md)). `image_output` and `pdf_output` raise a typed answer as the `ApplicationError` `OcrServiceRejected` (`ocr_client.service_error`). Its detail holds the stage, the status, the upstream status, the cause, the physical page, the limit and the plan digest.
 Only two service causes are terminal: `undecodable_image` gives `rejected_undecodable`, and `image_too_large` with the limit of the service gives `rejected_too_large`.
-Every other failure raises: every other service cause (a missing model, a refused key, a Reader that cannot be built, an operating system error, a renderer signal, a 504), an untyped answer of an earlier service, a timeout, a connection error, `RemoteOutage`, a cancellation, and a failure of publication, indexing or verification.
+Every other failure raises: every other service cause (a missing model, a refused key, a Reader that cannot be built, an operating system error, a renderer signal, a 413 of the searchable PDF service, a 504), an untyped answer of an earlier service, a timeout, a connection error, an object store error, `RemoteOutage`, a cancellation, and a failure of publication, indexing or verification.
 A terminal error keeps the earlier publication, so an image with earlier text keeps that text.
 The searchable PDF service reports the engine and the languages that ran for each page. `pdf_output` refuses an answer that differs from the pass.
 A terminal outcome writes an `automatic_ocr_dispositions` row, a `processing_errors` row of `run_automatic_ocr_files` with the error text, and the selection row `terminal`.
@@ -758,8 +759,8 @@ Each row has a `status`: `rendered`, `render_failed` or `rejected`. A row writte
 An image or rendered page that the service cannot decode stores a `rejected` row without text and with `model` `undecodable`. The update step then selects it no more, and OCR sends no request for it.
 `cause` holds the typed cause of the service (`undecodable_image`, or `image_too_large` with the limit in `size_limit`). An earlier service without a typed answer gives a `rejected` row with an empty `cause` for 413 and 422. A typed service cause, for example an operating system error or a timeout, stores no row and raises.
 A row of `image_too_large` whose limit the service no longer reports is examined again in every detection run.
-A page that `pdftoppm` does not render stores a `render_failed` row without text and with `model` `render_failed`. The loop continues with the next page, so one failed page does not discard the other pages of its batch.
-A render timeout or a service failure stores the rows of the pages before it and raises. The page stays missing, so a later run examines it again.
+A page that `pdftoppm` does not render (an error code or no image) stores a `render_failed` row without text and with `model` `render_failed`. The loop continues with the next page, so one failed page does not discard the other pages of its batch.
+A render timeout, a `pdftoppm` stopped by a signal or a service failure stores the rows of the pages before it and raises. The page stays missing, so a later run examines it again.
 An explicit retry (`_detect_file(..., again=True)`) examines the `render_failed` and `rejected` pages again and keeps the other rows.
 The update step selects earlier detection versions and files without current output. The stage selects no OCR language and no OCR pass.
 A box without the Tesseract service skips the stage. `index_text_pages` writes each value of a

@@ -9,7 +9,7 @@ The update step selects missing current-version page identities.
 Each row has a `status`:
 
 - `rendered`: the page or the image was read, and the row holds the detection result.
-- `render_failed`: `pdftoppm` ended with an error for the page. The row has no text and
+- `render_failed`: `pdftoppm` ended with an error code for the page. The row has no text and
   `model` `render_failed`. The page is covered, so the update step does not select it again.
   Automatic OCR keeps the earlier text of the page, or ends the file with a terminal error.
 - `rejected`: the service refused the image (413 or 422). The row has no text and `model`
@@ -20,7 +20,8 @@ Each row has a `status`:
 
 A row written before the column has an empty status, which means unknown. A failed page
 does not stop its file: the loop stores it and continues with the next page. A render
-timeout or a service failure stores the rows of the pages before it, and the page stays
+timeout, a `pdftoppm` stopped by a signal (for example the kernel out-of-memory killer) or a
+service failure stores the rows of the pages before it, and the page stays
 missing, so a later run examines it again. An explicit retry (`again`) examines the
 `render_failed` and `rejected` pages again and keeps the other rows.
 
@@ -146,7 +147,12 @@ def image_rows(collection_dataset: str, file_hash: str, image_bytes: bytes) -> L
 
 
 def render_page(path: str, page: int) -> Optional[bytes]:
-    """Render one JPEG page. Raise a retryable error when rendering fails."""
+    """Render one JPEG page.
+
+    Raise `NotDetectable` when `pdftoppm` ends with an error code or writes no image. Raise a
+    retryable `RuntimeError` after a timeout or when a signal stops `pdftoppm`, because the
+    cause is the worker and not the file.
+    """
     with tempfile.TemporaryDirectory(prefix="hoover4-ocr-detection-") as folder:
         out = os.path.join(folder, "page")
         try:
@@ -157,6 +163,9 @@ def render_page(path: str, page: int) -> Optional[bytes]:
         except subprocess.TimeoutExpired:
             log.warning("[P3] page %d render timed out for OCR detection: %s", page, path)
             raise RuntimeError(f"OCR detection render timed out for page {page}")
+        if result.returncode < 0:
+            log.warning("[P3] page %d render stopped by signal %d for OCR detection: %s", page, -result.returncode, path)
+            raise RuntimeError(f"OCR detection render of page {page} stopped by signal {-result.returncode}")
         if result.returncode != 0 or not os.path.exists(out + ".jpg"):
             log.warning("[P3] page %d render failed for OCR detection: %s", page, path)
             raise NotDetectable(f"OCR detection render failed for page {page}")

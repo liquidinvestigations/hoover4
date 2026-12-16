@@ -130,6 +130,7 @@ A tier answer without a typed detail gets the cause `unknown`, or `key_refused` 
 | `pdf` | 400, 404, 500, 503 | `bad_request`, `source_unreadable`, `service_failed`, `busy` |
 
 Only the tier causes `undecodable_image` and `image_too_large` belong to the file. A renderer signal does not.
+A 413 of this service (`pdf_too_large` or `source_too_large`) is not a file cause either, so the worker raises and does not end the file with a terminal error.
 
 ## The answer reports the engine and the languages that ran.
 

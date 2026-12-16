@@ -602,7 +602,12 @@ def with_states(evidence, states: dict):
 
 
 def raster_reader_for(objects, folder: str, limit: int):
-    """Read the page texts of at most `limit` saved raster PDFs. Return `(texts, problem)`."""
+    """Read the page texts of at most `limit` saved raster PDFs. Return `(texts, problem)`.
+
+    An absent object or bucket gives `raster_missing`. A fetched object that `qpdf` or `pdftotext`
+    cannot read gives `raster_unreadable`. Every other store error raises, so an outage of the
+    object store leaves the file pending and does not give a terminal reason.
+    """
     used = [0]
 
     def read(bucket, key, need):
@@ -613,8 +618,10 @@ def raster_reader_for(objects, folder: str, limit: int):
         path = os.path.join(folder, f"raster-{used[0]}.pdf")
         try:
             objects.fget_object(bucket, key, path)
-        except Exception as exc:  # noqa: BLE001 -- a missing object is evidence, not a failure
-            return None, "raster_missing" if getattr(exc, "code", "") == "NoSuchKey" else "raster_unreadable"
+        except Exception as exc:  # noqa: BLE001 -- a missing object is evidence. A store error raises.
+            if getattr(exc, "code", "") not in ("NoSuchKey", "NoSuchBucket"):
+                raise
+            return None, "raster_missing"
         try:
             count = _qpdf_show_npages(path, key)
             texts = _pdftotext_pages(path)

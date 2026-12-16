@@ -276,3 +276,20 @@ def test_relabelled_adoptions_resolve_to_the_original_language_set():
     digest = r.text_digest(WORDS)
     assert batch._relabelled("h") == {("tesseract", "deu", 1, digest): "eng+deu",
                                       ("tesseract", "fra", 1, digest): "eng+deu"}
+
+
+@pytest.mark.parametrize("code", ["NoSuchKey", "NoSuchBucket"])
+def test_an_absent_raster_is_evidence(tmp_path, code):
+    class Absent:
+        def fget_object(self, bucket, key, path):
+            raise type("S3Error", (Exception,), {"code": code})()
+    assert a.raster_reader_for(Absent(), str(tmp_path), 1)("bucket", "key", None) == (None, "raster_missing")
+
+
+def test_a_store_error_while_reading_a_raster_raises(tmp_path):
+    class Outage:
+        def fget_object(self, bucket, key, path):
+            raise ConnectionError("injected store outage")
+    # An outage of the object store is not a reason of the file, so it gives no terminal reason.
+    with pytest.raises(ConnectionError):
+        a.raster_reader_for(Outage(), str(tmp_path), 1)("bucket", "key", None)

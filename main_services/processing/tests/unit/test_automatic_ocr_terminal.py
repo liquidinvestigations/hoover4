@@ -66,6 +66,17 @@ def test_a_render_timeout_keeps_the_rows_of_the_earlier_pages(monkeypatch):
     assert [(row["page_id"], row["status"]) for row in rows] == [(1, "rejected"), (2, "rejected")]
 
 
+@pytest.mark.parametrize("returncode,wanted", [(-9, RuntimeError), (1, ocr_detection.NotDetectable)])
+def test_a_render_stopped_by_a_signal_is_retryable(monkeypatch, returncode, wanted):
+    from types import SimpleNamespace
+    from tasks import sandbox
+    monkeypatch.setattr(sandbox, "run", lambda *args, **kwargs: SimpleNamespace(returncode=returncode))
+    with pytest.raises(RuntimeError) as exc:
+        ocr_detection.render_page("/none.pdf", 2)
+    # `NotDetectable` is a `RuntimeError`, so the test compares the exact type.
+    assert type(exc.value) is wanted
+
+
 def test_the_failed_files_selection_names_automatic_ocr_errors():
     from tasks.P_admin.rerun_selection import is_automatic_ocr
     assert is_automatic_ocr("run_automatic_ocr_files") and is_automatic_ocr("automatic_ocr")

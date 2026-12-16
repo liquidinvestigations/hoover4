@@ -204,7 +204,11 @@ def test_the_coordinator_command_compares_the_epoch(monkeypatch, epoch, marks, e
     plan = plan_of(ROWS)
     monkeypatch.setattr(automatic_ocr, "current_applied_plan", lambda client, cd, h: (plan, 9))
     monkeypatch.setattr(ocr_repair_marks, "open_marks", lambda *args: marks)
-    monkeypatch.setattr(automatic_ocr, "verify_current_publication", lambda *args: epoch)
+    monkeypatch.setattr(automatic_ocr, "published_epoch", lambda client, cd, h, digest: epoch)
+
+    def full_comparison(*args):
+        raise AssertionError("the command read the live output again")
+    monkeypatch.setattr(automatic_ocr, "verify_current_publication", full_comparison)
     command = GenerationCommand("c", "h", "reuse_ocr_plan", owner_op="op", manifest=json.dumps(
         dict(dataset="d", plan_digest=plan["plan_digest"], publication_epoch=4)).encode())
     assert automatic_ocr.reuse_automatic_plan(None, command) == expected
@@ -220,11 +224,8 @@ def test_the_coordinator_command_refuses_a_changed_plan_or_publication(monkeypat
     monkeypatch.setattr(automatic_ocr, "current_applied_plan", lambda client, cd, h: None)
     assert automatic_ocr.reuse_automatic_plan(None, command) == 0
     monkeypatch.setattr(automatic_ocr, "current_applied_plan", lambda client, cd, h: (plan, 9))
-
-    def changed(*args):
-        raise ReuseRefused("publication_differs")
-
-    monkeypatch.setattr(automatic_ocr, "verify_current_publication", changed)
+    # The newest `published` receipt names another plan.
+    monkeypatch.setattr(automatic_ocr, "published_epoch", lambda client, cd, h, digest: None)
     assert automatic_ocr.reuse_automatic_plan(None, command) == 0
 
 
