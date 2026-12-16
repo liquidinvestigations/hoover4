@@ -112,6 +112,21 @@ def _delete_removed_pages(client, collection_dataset: str, model: str, hashes) -
 #: there. The activity has to page, and this is the page size.
 SEGMENT_PAGE_ROWS = 200
 
+# The newest text of each page, in keyset pages. The version alias differs from the
+# column name, because argMax(text, version) would otherwise read the aggregate.
+SEGMENT_PAGES_SQL = """
+    SELECT collection_dataset, file_hash, extracted_by, page_id, argMax(text, version) AS text,
+           max(version) AS text_version
+    FROM text_content
+    WHERE collection_dataset = {collection_dataset:String}
+    AND file_hash IN {item_hashes:Array(String)}
+    AND (file_hash, extracted_by, page_id) >
+        ({after_hash:String}, {after_by:String}, {after_page:UInt32})
+    GROUP BY collection_dataset, file_hash, extracted_by, page_id
+    ORDER BY file_hash, extracted_by, page_id
+    LIMIT {page_rows:UInt32}
+"""
+
 
 def _probed_serving() -> tuple[str, int]:
     """The ``(model, dims)`` the GPU tier actually serves, from the startup probe.
@@ -173,18 +188,7 @@ def chunk_embed_for_hashes(params: ChunkEmbedParams) -> ChunkEmbedResult:
         after = ("", "", 0)
         while True:
             with get_collection_client(params.collectionname) as page_client:
-                rows = page_client.query_arrow("""
-                    SELECT collection_dataset, file_hash, extracted_by, page_id, argMax(text, version) AS text,
-                           max(version) AS version
-                    FROM text_content
-                    WHERE collection_dataset = {collection_dataset:String}
-                    AND file_hash IN {item_hashes:Array(String)}
-                    AND (file_hash, extracted_by, page_id) >
-                        ({after_hash:String}, {after_by:String}, {after_page:UInt32})
-                    GROUP BY collection_dataset, file_hash, extracted_by, page_id
-                    ORDER BY file_hash, extracted_by, page_id
-                    LIMIT {page_rows:UInt32}
-                """, {
+                rows = page_client.query_arrow(SEGMENT_PAGES_SQL, {
                     "collection_dataset": collection_dataset,
                     "item_hashes": item_hashes,
                     "after_hash": after[0],
@@ -210,7 +214,7 @@ def chunk_embed_for_hashes(params: ChunkEmbedParams) -> ChunkEmbedResult:
     for text_content in _segment_pages():
         # A page over the work limit gets no vector on purpose. Its receipt keeps the
         # vector update from selecting it again.
-        skipped_pages = {(row["file_hash"], row["extracted_by"], int(row["page_id"]), int(row["version"]))
+        skipped_pages = {(row["file_hash"], row["extracted_by"], int(row["page_id"]), int(row["text_version"]))
                          for row in text_content
                          if (row["file_hash"], row["extracted_by"], int(row["page_id"])) in over_limit}
         text_content = [row for row in text_content if (
@@ -296,12 +300,12 @@ def chunk_embed_for_hashes(params: ChunkEmbedParams) -> ChunkEmbedResult:
             }
             # The second of the newest text of each page. A vector of an earlier second
             # belongs to replaced text.
-            page_seconds = {(r["file_hash"], r["extracted_by"], int(r["page_id"])): int(r["version"]) // 1_000_000_000
+            page_seconds = {(r["file_hash"], r["extracted_by"], int(r["page_id"])): int(r["text_version"]) // 1_000_000_000
                             for r in text_content}
             current = {(c["file_hash"], c["extracted_by"], c["page_id"], c["chunk_index"]) for c in candidates}
             obsolete = {key for key in set(existing) | stored_chunks if key not in current}
             pages_with_chunks = {key[:3] for key in current}
-            empty_pages = {(r["file_hash"], r["extracted_by"], int(r["page_id"]), int(r["version"]))
+            empty_pages = {(r["file_hash"], r["extracted_by"], int(r["page_id"]), int(r["text_version"]))
                            for r in text_content
                            if (r["file_hash"], r["extracted_by"], int(r["page_id"])) not in pages_with_chunks
                            } | skipped_pages

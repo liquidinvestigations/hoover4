@@ -46,7 +46,7 @@ def test_encoded_attachment_has_no_embedding_request(monkeypatch):
 def run_embedding(monkeypatch, text):
     sent, stored = [], {}
     rows = [{"collection_dataset": "sample", "file_hash": "a" * 64,
-             "extracted_by": "text", "page_id": 1, "text": text, "version": 1}]
+             "extracted_by": "text", "page_id": 1, "text": text, "text_version": 1}]
 
     class Client:
         def query_arrow(self, _sql, params):

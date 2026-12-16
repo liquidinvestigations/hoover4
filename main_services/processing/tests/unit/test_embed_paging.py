@@ -33,12 +33,13 @@ def test_the_page_size_is_a_segment_count_not_a_file_count():
 
 def test_text_content_is_read_a_page_at_a_time():
     body = _activity_source()
-    assert "LIMIT {page_rows:UInt32}" in body, (
+    assert "SEGMENT_PAGES_SQL" in body
+    assert "LIMIT {page_rows:UInt32}" in p5.SEGMENT_PAGES_SQL, (
         "the text_content read is unbounded again; one large file will exhaust memory"
     )
     # Keyset, not OFFSET: OFFSET re-reads everything before it, which is quadratic over
     # a multi-million-segment file.
-    assert "(file_hash, extracted_by, page_id) >" in body, (
+    assert "(file_hash, extracted_by, page_id) >" in p5.SEGMENT_PAGES_SQL, (
         "paging must be keyset on the ORDER BY prefix, not OFFSET"
     )
 
