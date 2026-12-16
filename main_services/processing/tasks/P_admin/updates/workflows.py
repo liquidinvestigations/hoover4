@@ -115,6 +115,9 @@ PDF_TEXT_MARKS_PATCH = "pdf-text-repair-marks-v1"
 #: The patch of a `failed_files` step that retries the automatic OCR errors through a scoped
 #: `retry` run of `RerunOcr` (`select_automatic_ocr_retry`), and reopens no plan for them.
 FAILED_FILES_OCR_PATCH = "failed-files-automatic-ocr-v1"
+#: The patch of a `failed_files` step that applies the published automatic OCR plans of the
+#: retried files after their plans ran (`verify_retried_automatic_ocr`).
+FAILED_FILES_OCR_PUBLICATION_PATCH = "failed-files-ocr-publication-v1"
 #: The patch of a `search_terms` step that compares each searchable field in its own
 #: activity (`compare_search_terms_field`). An earlier history compares in the settlement.
 SEARCH_TERMS_FIELDS_PATCH = "search-terms-field-comparison-v1"
@@ -545,6 +548,9 @@ class RunProcessingUpdate:
     async def _failed_files(self, params: RunUpdateParams, step: StepParams) -> str:
         """Retry the selected errors. Behind `FAILED_FILES_OCR_PATCH` the automatic OCR errors run scoped.
 
+        Behind `FAILED_FILES_OCR_PUBLICATION_PATCH`, after the plans ran, the published automatic
+        OCR plans of the retried files are verified and applied.
+
         The scoped `retry` run examines the pages that did not render or that the service
         refused again, and keeps the other detection rows. A source that ends with a
         terminal cause again gets a `retry` disposition, which does not replace the
@@ -580,6 +586,11 @@ class RunProcessingUpdate:
                                  "selection": {"generation_id": retry["generation_id"], "mode": "retry",
                                                "origin_mode": retry["origin_mode"]}},
                     id=f"update-retry-ocr-{params.op_id}", **self._child(params))
+        published = {}
+        if selection.get("plan_hashes") and workflow.patched(FAILED_FILES_OCR_PUBLICATION_PATCH):
+            published = await workflow.execute_activity(
+                "verify_retried_automatic_ocr", scope, start_to_close_timeout=timedelta(hours=6),
+                heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
         reconciliation = await workflow.execute_activity(
             "reconcile_selected_errors",
             {**scope, **({"retry_generation": retry["generation_id"]} if retry.get("rows") else {})},
@@ -587,7 +598,8 @@ class RunProcessingUpdate:
             heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
         extra = {"ocr_files": retry.get("rows", 0), "ocr_terminal_files": ocr.get("terminal_files", 0)} if scoped_ocr else {}
         return json.dumps({"selected_errors": selection.get("selected_errors", 0),
-                           "plans_run": counts.get("plans_run", 0), **reconciliation, **extra}, sort_keys=True)
+                           "plans_run": counts.get("plans_run", 0), **reconciliation, **extra, **published},
+                          sort_keys=True)
 
     async def _ocr(self, params: RunUpdateParams, step: StepParams) -> str:
         """Run the OCR step. A snapshot with a selection generation starts a scoped `base` run over it.

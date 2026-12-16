@@ -52,6 +52,11 @@ Every writer here binds corpus text with `database.manticore.bind_manticore_sql`
 
 The page writer reads and writes one text batch at a time. It keeps no cleaned page text from a prior batch. It places the filename row before the first page of each document and writes filename-only documents last. It binds each row, then sends at most 128 rows or 4 MiB per transaction. A larger row uses its own transaction up to the 127 MiB encoded-row limit. It fails explicitly above that limit. The encoded text rule runs before statement sizing. Each transaction has one `BEGIN`, one multirow `REPLACE`, and one `COMMIT`. A failed statement gets `ROLLBACK` where possible. Retries use the same row IDs. `index_state` records a hash only after its text writer returns after every commit. Entity MVAs (`ner_per/org/loc/misc`) come from `entity_hit` per segment. If a segment has no `nlp_processed` watermark, the stage logs a WARNING and indexes it with empty entity MVAs. A missing entity list does not block search. Deterministic hashes give string term IDs for reuse.
 
+Each text segment needs a signal scan of its current text version before indexing.
+`IndexDatasetPlan` without `fail_on_errors` sets `skip_unscanned` on the text writer. The writer then leaves out each file with a segment without such a scan.
+The file gets no rows, no receipts and no `index_state` entry, and one `P6_IndexTextPages` file error. The failed files step clears its pattern state, so the retry scans the text, then indexes it.
+The other files of the chunk are indexed. A strict caller and a writer without `skip_unscanned` fail the whole chunk.
+
 After all replacements commit, the writer scans indexed IDs for its assigned files.
 It removes IDs absent from current text and filename rows. The scan uses bounded pages.
 A cleanup failure fails the writer, so `index_state` does not mark the file complete.

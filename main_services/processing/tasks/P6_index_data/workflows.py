@@ -143,6 +143,8 @@ class IndexDatasetPlan:
                     shard_name=shard_name,
                     hashes=chunk_hashes,
                     op_id=params.op_id,
+                    # A strict caller fails on any file error, so its chunk fails as one.
+                    skip_unscanned=not params.fail_on_errors,
                 )
                 chunk = ScheduledChunk(
                     shard_name=shard_name,

@@ -31,6 +31,10 @@ class IndexShardParams:
     shard_name: str
     hashes: list[str]
     op_id: str = ""
+    #: True: a file whose text has no signal scan of its current version gets a file
+    #: error and no rows, and the other files are indexed. False: such a file fails the
+    #: whole chunk.
+    skip_unscanned: bool = False
 
 @dataclass
 class BuildVfsNodesParams:

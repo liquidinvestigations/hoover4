@@ -171,7 +171,7 @@ are in [updates/registry.py](updates/registry.py), in run order.
 |---|---|---|---|---|
 | `search_schema` | collection | Search tables that miss a column of the current page schema | `ALTER TABLE ADD COLUMN`. A type difference rebuilds the collection index. | No search table differs from the schema. |
 | `unfinished` | dataset | Unfinished plans and live files without a plan | `ExecutePlans` with every stage | No unfinished plan or file without a plan remains. |
-| `failed_files` | dataset | Files with a current processing error | The historical error selection, `ExecutePlans` on the failed stages, a scoped `retry` run of `RerunOcr` for the automatic OCR errors, then the reconciliation | The reconciliation recorded the outcome of each selected pair. |
+| `failed_files` | dataset | Files with a current processing error | The historical error selection, `ExecutePlans` on the failed stages, a scoped `retry` run of `RerunOcr` for the automatic OCR errors, the verification of the published OCR plans of the retried files, then the reconciliation | The reconciliation recorded the outcome of each selected pair. |
 | `virus_scan` | dataset | With `clamav_enabled` on: live files of at most 500 MiB without a completed scan, except files whose last attempt is `skipped_size` or `incomplete`. Earlier `failed` and `skipped_disabled` attempts are selected. | `UpdateDatasetVirusScan` runs `scan_update_files` for each plan on the ClamAV queue. Then it reads pages of at most 100 plans with a verdict. `stale_virus_plan_hashes` lists the files of one plan whose search rows hold another `virus_hit` than their verdict. `IndexDatasetPlan` writes those rows again. `retire_cached_searches` then changes the search cache epoch. | No selected file remains, and no search row of an infected file has `virus_hit` 0. |
 | `tables` | dataset | Earlier or failed table readings, missing JSON or delimited readings, and published tables without complete matching receipts | `UpdateDatasetTables` resumes parsing, entities, signals, embedding, and both indexes for the published generation | Every selected file has complete matching output receipts. |
 | `archive_members` | dataset | Successful split archives without a current complete manifest receipt | Re-extract, scan, reconcile removed descendants, and finish dependent processing | Current manifest receipts are complete. |
@@ -452,7 +452,7 @@ The settlement first marks `applied` the pending rows whose plan, claimed by a r
 The step settles when the generation has no `pending` row, no live file has more than one text label, result row or part set of one engine and source kind, and no selected file keeps an open repair mark written before the generation.
 A mark written while the step runs changes the input revision, so the coordinator counts the next `ocr` run.
 A file with a `terminal` row keeps its earlier entries and does not block the settlement.
-The message reports the pending files, the files with more than one entry, the files with a searchable PDF that still needs a repair, the files with a terminal error that keep their entries, the files with a terminal error, and the applied files that keep earlier text on a page that cannot be read again. The terminal errors and the retained exceptions are separate counts.
+The message reports the pending files and, apart from them, the pending files with a `P4_ScanRegexEntities` error, the files with more than one entry, the files with a searchable PDF that still needs a repair, the files with a terminal error that keep their entries, the files with a terminal error, and the applied files that keep earlier text on a page that cannot be read again. The terminal errors and the retained exceptions are separate counts.
 
 ### Object check
 
@@ -493,6 +493,14 @@ A run without a selection calls no patch for it and keeps its earlier commands.
 A change of another stage version in the capability digest selects every applied file again.
 Execution then reconciles each file and requests OCR only for pages without a current compatible result.
 The raised `ocr_plan` version also retries files with an `ocr_plan` error once through the failed files step.
+
+### Publication after a pattern scan retry
+
+A file whose OCR text is above the request limit of the pattern scanner keeps its `published` plan, its `pending` selection row and its `P4_ScanRegexEntities` error.
+Behind `workflow.patched("failed-files-ocr-publication-v1")`, after `ExecutePlans` of a `failed_files` step, `verify_retried_automatic_ocr` reads the files of the `selected` error events of the operation.
+For each file whose newest plan is `published`, it runs `verify_automatic_ocr_files` with the owner operation and the claim of the plan, in the separated form (patterns and indexing).
+The verification applies the plan and sets the selection row of the claim to `applied`. A file that fails it keeps its plan and is counted in `ocr_unverified` of the step result.
+The strict publication of an operation without tracks also asks the pattern scan for size failures (`ocr-regex-size-failures-v1`), and does not index or verify those files.
 
 ## Independent entity updates
 

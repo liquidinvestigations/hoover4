@@ -210,6 +210,19 @@ def test_the_settlement_repairs_a_row_whose_plan_was_applied_before_the_row_upda
         assert message.startswith("0 files wait for automatic OCR")
 
 
+def test_the_settlement_names_the_files_that_wait_for_a_pattern_scan_retry(collection):
+    with clickhouse.get_collection_client(collection) as client:
+        pdf(client, "large", ENGLISH)
+        pdf(client, "other", ENGLISH)
+        generation = count(client).detail["generation_id"]
+        insert(client, "processing_errors", [["dataset", "large", "P4_ScanRegexEntities", "too large", "e-1", 1]],
+               ["collection_dataset", "hash", "task_name", "error_logs", "error_identity", "write_version"])
+        settled, message = admin.settle_generation(client, "dataset", generation)
+        assert not settled
+        assert message.startswith("1 files wait for automatic OCR. 1 files have published OCR text that waits "
+                                  "for the failed files step"), message
+
+
 def test_the_settlement_fails_while_a_file_has_two_entries(collection):
     with clickhouse.get_collection_client(collection) as client:
         pdf(client, "dup", ENGLISH)

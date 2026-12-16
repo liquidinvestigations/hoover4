@@ -352,7 +352,7 @@ def log_size_refusal(route, status, body_bytes, batch, reason):
 def scan_batches(items, route, version_field, version, *, spans=False):
     """Scan `(segment key, text)` items. Returns the results by key and the refused keys.
 
-    The client keeps each request body below the scanner limit. A text whose request alone
+    The client keeps each request body at or below the scanner limit. A text whose request alone
     is above the limit is refused without a request. A 413 reply to a request of several
     texts sends each text alone, and a 413 reply to one text refuses that text.
     """

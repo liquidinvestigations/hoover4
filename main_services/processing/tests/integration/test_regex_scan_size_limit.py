@@ -93,3 +93,45 @@ def test_a_413_from_the_scanner_fails_only_the_file_with_the_large_text(temp_col
     with get_collection_client(collection) as client:
         assert _rows(client, dataset, "regex_scanned", "file_hash, page_id") == [("a", 1), ("c", 1)]
         assert _rows(client, dataset, "signal_scanned", "file_hash, page_id") == [("a", 1), ("c", 1)]
+
+
+def test_the_index_writer_skips_a_file_without_a_current_signal_scan(temp_collection, monkeypatch):
+    """Three files in one index chunk. Only the middle file has no signal scan."""
+    from tasks.P6_index_data.activities import index_text_pages_with_receipts
+    from tasks.signal_storage import UNSCANNED_TEXT
+
+    collection = temp_collection
+    dataset = f"{collection}_skip"
+    insert_text_pages(collection, dataset, "a", "raw_text", [(1, FIRST)])
+    insert_text_pages(collection, dataset, "b", "raw_text", [(1, MIDDLE)])
+    insert_text_pages(collection, dataset, "c", "raw_text", [(1, LAST)])
+    assert scan.scan_regex_entities_for_hashes(
+        ScanRegexEntitiesParams(collection, dataset, "plan", ["a", "c"])).failed_hashes == []
+    shard = f"{collection}_1"
+    table = create_shard_tables(collection, 1)
+    monkeypatch.setattr(activities, "document_metadata", lambda params: {
+        h: activities.empty_document_metadata() for h in params.hashes})
+    from tasks.P3_parse_files import pdf_parts
+    monkeypatch.setattr(pdf_parts, "live_hashes", lambda _client, _dataset, hashes: set(hashes))
+
+    # Without the skip, the file fails the whole chunk as before.
+    with pytest.raises(ValueError, match="current signal scan"):
+        index_text_pages_with_receipts(IndexShardParams(collection, dataset, "plan", shard, ["a", "b", "c"]))
+
+    params = IndexShardParams(collection, dataset, "plan", shard, ["a", "b", "c"], op_id="op-skip",
+                              skip_unscanned=True)
+    assert index_text_pages_with_receipts(params) == ["a", "c"]
+    with get_manticore_client() as client:
+        cursor = client.cursor()
+        cursor.execute(f"SELECT file_hash, page_id FROM {table} WHERE collection_dataset = %s "
+                       "AND extracted_by = 'raw_text' ORDER BY file_hash ASC", (dataset,))
+        assert [(h, int(p)) for h, p in cursor.fetchall()] == [("a", 1), ("c", 1)]
+    with get_collection_client(collection) as client:
+        assert _rows(client, dataset, "processing_errors", "hash, task_name, error_logs, op_id") == [
+            ("b", "P6_IndexTextPages", UNSCANNED_TEXT, "op-skip")]
+        assert {h for (h,) in _rows(client, dataset, "signal_cluster", "file_hash")} <= {"a", "c"}
+
+    # After its scan, the file is indexed.
+    assert scan.scan_regex_entities_for_hashes(
+        ScanRegexEntitiesParams(collection, dataset, "plan", ["b"])).failed_hashes == []
+    assert index_text_pages_with_receipts(params) == ["a", "b", "c"]

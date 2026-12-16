@@ -59,7 +59,11 @@ def extract_ner_from_texts(texts: list[str]) -> tuple[list[dict[str, list[str]]]
         raise
     finally:
         if sent:
-            logger.info("%s", request_line((time.monotonic() - started) * 1000.0, texts, status, body))
+            # A failure of the log line must not replace the result or the error of the request.
+            try:
+                logger.info("%s", request_line((time.monotonic() - started) * 1000.0, texts, status, body))
+            except Exception:  # noqa: BLE001
+                logger.warning("The NER request line could not be written", exc_info=True)
     if result.data.get("coverage_version") != 2 or result.data.get("processed_inputs") != len(texts):
         raise RuntimeError("NER service has no complete current input coverage")
     entities_by_text = _group_entities_by_text(result.data["data"], len(texts))

@@ -24,7 +24,8 @@ twice per chunk.
 
 from typing import List
 from time import perf_counter, time_ns
-from tasks.signal_storage import read_signal_pages, page_clusters, write_clusters, remove_old_clusters
+from tasks.signal_storage import (
+    UNSCANNED_TEXT, has_current_scan, read_signal_pages, page_clusters, write_clusters, remove_old_clusters)
 from tasks.red_flags import load_calibration
 from temporalio import activity
 import logging
@@ -495,6 +496,26 @@ def index_text_pages_with_receipts(params: IndexShardParams) -> list[str]:
     return result.committed_hashes
 
 
+def _record_unscanned(params: IndexShardParams, hashes: list[str]) -> None:
+    """Write one `P6_IndexTextPages` file error for each file that the writer skipped."""
+    from tasks.P2_execute_plan.activities import RecordProcessingErrorsParams, record_processing_errors
+    from tasks.P3_parse_files.parse_common import error_identity, source_execution_id
+
+    run_id = activity.info().workflow_run_id if activity.in_activity() else ""
+    source = source_execution_id(run_id or f"index-{params.plan_hash}", "P6.unscanned", 0)
+    log.warning("%s (plan %s): %d files have no current signal scan and are not indexed: %s",
+                params.collection_dataset, params.plan_hash[:8], len(hashes), ", ".join(hashes[:5]))
+    record_processing_errors(RecordProcessingErrorsParams(collectionname=params.collectionname, errors=[{
+        "collection_dataset": params.collection_dataset,
+        "hash": file_hash,
+        "task_name": "P6_IndexTextPages",
+        "error_logs": UNSCANNED_TEXT,
+        "workflow_run_id": run_id,
+        "op_id": params.op_id,
+        "error_identity": error_identity(source, "P6_IndexTextPages", params.collection_dataset, file_hash),
+    } for file_hash in hashes]))
+
+
 def write_text_pages(params: IndexShardParams) -> IndexedTextResult:
     """Index the chunk's documents into the shard's table: text rows and filename rows.
 
@@ -538,7 +559,8 @@ def write_text_pages(params: IndexShardParams) -> IndexedTextResult:
         signal_marks, signal_hits = read_signal_pages(client, collection_dataset, item_hashes)
         # Plan each segment from its latest stored size.
         text_segments = client.query_arrow("""
-            SELECT file_hash, extracted_by, page_id, argMax(text_bytes, version) AS text_bytes
+            SELECT file_hash, extracted_by, page_id, argMax(text_bytes, version) AS text_bytes,
+                   max(version) AS text_version
             FROM text_content
             WHERE collection_dataset = {collection_dataset:String}
             AND file_hash IN {item_hashes:Array(String)}
@@ -547,6 +569,15 @@ def write_text_pages(params: IndexShardParams) -> IndexedTextResult:
             "collection_dataset": collection_dataset,
             "item_hashes": item_hashes
         }).to_pylist()
+        unscanned = sorted({row['file_hash'] for row in text_segments
+                            if not has_current_scan(row, signal_marks)}) if params.skip_unscanned else []
+        if unscanned:
+            # These files get no rows, receipts or index state. Their file error makes the
+            # failed files step scan the text again and index it.
+            item_hashes = [h for h in item_hashes if h not in unscanned]
+            text_segments = [row for row in text_segments if row['file_hash'] not in unscanned]
+            for file_hash in unscanned:
+                metadata.pop(file_hash, None)
         entity_rows = client.query_arrow("""
             SELECT file_hash, extracted_by, page_id, entity_type, entity_values
             FROM entity_hit
@@ -727,8 +758,11 @@ def write_text_pages(params: IndexShardParams) -> IndexedTextResult:
           manticore_client, pages_table, collection_dataset, item_hashes, expected_ids,
       ))
 
-    with get_collection_client(params.collectionname) as client:
-        remove_old_clusters(client, collection_dataset, item_hashes, write_version)
+    if item_hashes:
+        with get_collection_client(params.collectionname) as client:
+            remove_old_clusters(client, collection_dataset, item_hashes, write_version)
+    if unscanned:
+        _record_unscanned(params, unscanned)
 
     log_missing_ner_watermarks(
         collection_dataset, plan_hash, missing_watermarks, len(text_segments),

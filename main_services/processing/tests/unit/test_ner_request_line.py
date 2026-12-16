@@ -82,3 +82,18 @@ def test_no_endpoint_sends_no_request_and_logs_no_line(monkeypatch, caplog):
     with pytest.raises(RemoteNotConfigured):
         client.extract_ner_from_texts(TEXTS)
     assert _lines(caplog) == []
+
+
+@pytest.mark.parametrize("post", [_answer(COMPLETE), _raise(RemoteBusy(5))])
+def test_a_failed_request_line_keeps_the_result_and_the_error(monkeypatch, caplog, post):
+    def broken(*_args):
+        raise TypeError("broken line")
+
+    monkeypatch.setattr(client, "request_line", broken)
+    monkeypatch.setattr(client, "post_json", post)
+    if post.__name__ == "post":
+        with pytest.raises(RemoteBusy):
+            client.extract_ner_from_texts(TEXTS)
+    else:
+        assert client.extract_ner_from_texts(TEXTS)[1] == "ner-gpu-xlmr"
+    assert "The NER request line could not be written" in caplog.text

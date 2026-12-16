@@ -18,6 +18,14 @@ Three sets exist, and each one needs the code of its own revision:
   outcomes, and one source ends with a terminal error. Use the current code, with ``--set terminal``.
 - ``retry``: a `failed_files` step with automatic OCR errors, which starts a scoped `retry`
   run of `RerunOcr`. Use the current code, with ``--set retry``.
+- ``retryreopen``: a `failed_files` step that reopens a plan, from the code before the
+  verification of published OCR plans. Run the script from a checkout of that code, with
+  ``--set retryreopen``.
+- ``retryplans``: the same step with the current code, which verifies the published OCR
+  plans of the retried files after the plans ran, with ``--set retryplans``.
+- ``strictsize``: an `ocr` step of an operation without tracks. Its strict publication asks
+  the pattern scan for size failures, and the file `a2` has one. Use the current code, with
+  ``--set strictsize``.
 - ``termscan``: a `search_terms` step that writes the terms and leaves the whole comparison to
   the settlement. Run the script from a checkout before the field comparison, with
   ``--set termscan``.
@@ -138,7 +146,9 @@ def fake_activity(args: Sequence[RawValue]):
     if name in ("refresh_update_checks",):
         return 0
     if name == "select_historical_errors":
-        return {"selected_errors": 4, "plan_hashes": []}
+        return {"selected_errors": 4, "plan_hashes": ["p1"] if SET["name"] in ("retryreopen", "retryplans") else []}
+    if name == "verify_retried_automatic_ocr":
+        return {"ocr_applied": 1, "ocr_unverified": 0}
     if name == "select_automatic_ocr_retry":
         return {"generation_id": "g-retry", "rows": 4, "origin_mode": "base"}
     if name == "index_entity_terms":
@@ -231,7 +241,7 @@ async def generate(set_name: str) -> dict:
             from tasks.P_admin.updates.workflows import ProcessingUpdates
 
             if set_name not in ("selection", "repair", "terminal", "retry", "termscan", "termfields",
-                                "pagescan", "pagegen"):
+                                "pagescan", "pagegen", "retryreopen", "retryplans", "strictsize"):
                 handle = await client.start_workflow(ProcessingUpdates.run, id=f"coordinator-{uuid.uuid4().hex[:6]}",
                                                      task_queue="processing-common-queue")
                 await env.sleep(timedelta(minutes=5))
@@ -245,7 +255,9 @@ async def generate(set_name: str) -> dict:
             scenarios = ([("update-ocr", ["ocr", "pdf_text"], "ocr"), ("update-ner", ["entities"], "ner"),
                           ("update-vectors", ["vectors"], "vectors")] if set_name == "tracks" else
                          [("update-ocr", ["ocr"], "ocr")] if set_name in ("selection", "terminal") else
-                         [("update-failed", ["failed_files"], "main")] if set_name == "retry" else
+                         [("update-failed", ["failed_files"], "main")]
+                         if set_name in ("retry", "retryreopen", "retryplans") else
+                         [("update-ocr", ["ocr"], "")] if set_name == "strictsize" else
                          [("update-terms", ["search_terms"], "main")] if set_name in ("termscan", "termfields") else
                          [("update-page", ["page_text"], "main")] if set_name in ("pagescan", "pagegen") else
                          [("update-ocr", ["ocr", "pdf_text"], "ocr")] if set_name == "repair" else
@@ -265,7 +277,8 @@ def main() -> None:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser()
     parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair", "terminal", "retry",
-                                                 "termscan", "termfields", "pagescan", "pagegen"), required=True)
+                                                 "termscan", "termfields", "pagescan", "pagegen", "retryreopen",
+                                                 "retryplans", "strictsize"), required=True)
     parser.add_argument("--out", type=Path, default=HERE / "fixtures" / "update_histories.json.gz")
     options = parser.parse_args()
     existing = {}

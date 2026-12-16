@@ -238,7 +238,7 @@ sets its container memory limit.
 
 `regex_scanner_max_body_bytes` (default `10485760`, at least `65536`) is the largest scan
 request body and the largest text in UTF-8 bytes. The scanner refuses a larger request with
-`413`. The worker keeps each request below the limit. A file with a text above the limit gets
+`413`. The worker keeps each request at or below the limit. A file with a text above the limit gets
 no regex or signal output and a `P4_ScanRegexEntities` file error. After you raise the limit,
 retry the failed files. The memory of the scanner grows with the limit. At the default
 limit, 10 parallel requests of 10 MiB used about 3.3 GB of the `4G` default. Raise

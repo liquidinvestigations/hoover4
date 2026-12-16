@@ -452,6 +452,20 @@ def retained_text_files(client, cd: str, generation_id: str) -> list:
         "ORDER BY hash", parameters={"cd": cd, "g": generation_id}).result_rows]
 
 
+def regex_retry_files(client, cd: str, generation_id: str) -> int:
+    """The `pending` rows of the generation whose file has a pattern scan error.
+
+    The text of such a file is above the request limit of the pattern scanner. Its OCR plan
+    stays `published`, and the failed files step scans the text again and applies the plan
+    (`verify_retried_automatic_ocr`).
+    """
+    return int(client.query(
+        "SELECT count() FROM automatic_ocr_selection FINAL WHERE collection_dataset = {cd:String} "
+        "AND generation_id = {g:String} AND state = 'pending' AND hash IN (SELECT hash FROM processing_errors FINAL "
+        "WHERE collection_dataset = {cd:String} AND task_name = 'P4_ScanRegexEntities')",
+        parameters={"cd": cd, "g": generation_id}).result_rows[0][0])
+
+
 def settle_generation(client, cd: str, generation_id: str) -> tuple:
     """The settlement of the `ocr` step: `(settled, message)`.
 
@@ -460,7 +474,8 @@ def settle_generation(client, cd: str, generation_id: str) -> tuple:
     text label, result row or part set of one engine and source kind, and no selected file
     keeps an open repair mark that was written before the generation (`unrepaired_marks`). A
     file with a `terminal` row keeps its earlier entries and is reported apart. The message
-    counts the terminal errors and the retained exceptions separately: the terminal files
+    counts the pending files that wait for a pattern scan retry (`regex_retry_files`) apart from
+    the other pending files. It counts the terminal errors and the retained exceptions separately: the terminal files
     that keep more than one entry, and the applied files that keep earlier text
     (`retained_text_files`).
     """
@@ -475,9 +490,11 @@ def settle_generation(client, cd: str, generation_id: str) -> tuple:
     retained = sorted(h for h in duplicates if h in terminal)
     remaining = sorted(h for h in duplicates if h not in terminal)
     pending = int(states.get("pending", 0))
+    scan_wait = regex_retry_files(client, cd, generation_id) if pending else 0
     marked = unrepaired_marks(client, cd, generation_id)
     kept = retained_text_files(client, cd, generation_id)
-    message = (f"{pending} files wait for automatic OCR, and {len(remaining)} files have more than one OCR "
+    message = (f"{pending - scan_wait} files wait for automatic OCR. {scan_wait} files have published OCR text "
+               f"that waits for the failed files step to scan it for patterns again. {len(remaining)} files have more than one OCR "
                f"entry of one engine. {len(marked)} files have a searchable PDF that still needs a repair. "
                f"{len(retained)} files with a terminal error keep their earlier entries. "
                f"{len(terminal)} files have a terminal error. "
@@ -933,6 +950,58 @@ def verify_automatic_ocr_files(params: AutomaticOcrScope) -> None:
                                          **claim_field(claim))).encode()))
             if params.selection:
                 mark_selection(client, params, h, plan["source_kind"], "applied")
+
+
+@activity.defn
+@with_heartbeat
+def verify_retried_automatic_ocr(params: dict) -> dict:
+    """Apply the published automatic OCR plans of the files that a failed files operation retried.
+
+    `params` holds `op_id`, `collectionname` and `collection_dataset`. The files are those of
+    the `selected` error events of the operation. A file whose newest plan is `published` was
+    not verified, for example because its text was above the pattern scanner request limit.
+    For each such file, `verify_automatic_ocr_files` runs with the owner operation and the
+    claim of the plan. It applies the plan and marks the selection row of the claim `applied`.
+    A file that fails the verification keeps its published plan and is counted in
+    `ocr_unverified`.
+    """
+    from database.clickhouse import get_collection_client
+    from database.operation_ledger import pairs_with_event
+    from temporalio.exceptions import ApplicationError
+    from tasks.P3_parse_files.automatic_ocr import claim_identity
+    from tasks.P_admin.failed_file_retry import chunked
+    cn, cd = params["collectionname"], params["collection_dataset"]
+    hashes = sorted({h for h, _task in pairs_with_event(cn, params["op_id"], cd, "selected") if h})
+    published = []
+    with get_collection_client(cn) as client:
+        for values in chunked(hashes):
+            published += [row for row in client.query(
+                "SELECT hash, argMax(plan_digest, revision), argMax(state, revision), argMax(plan_json, revision) "
+                "FROM automatic_ocr_plans FINAL WHERE collection_dataset = {cd:String} AND hash IN {hashes:Array(String)} "
+                "GROUP BY hash ORDER BY hash", parameters={"cd": cd, "hashes": values}).result_rows
+                if row[2] == "published"]
+    applied = unverified = 0
+    for h, plan_digest, _state, plan_json in published:
+        activity.heartbeat(h)
+        plan = json.loads(plan_json)
+        owner, claim, selection = plan.get("owner_op", ""), plan.get("claim") or "", None
+        if claim:
+            parts = claim.split("/")
+            selection = dict(generation_id=parts[-1], mode=parts[2], origin_mode="") if len(parts) == 5 else None
+            if selection is None or claim_identity(owner, selection, plan["source_kind"]) != claim:
+                log.warning("[updates] automatic OCR plan of %s has an unknown claim %s", h, claim)
+                unverified += 1
+                continue
+        scope = AutomaticOcrScope(cn, cd, owner, hashes=[h], plans={h: plan_digest}, separated=True,
+                                  selection=selection)
+        try:
+            verify_automatic_ocr_files(scope)
+        except (RuntimeError, ApplicationError) as exc:
+            log.warning("[updates] automatic OCR plan of %s stays published: %s", h, exc)
+            unverified += 1
+        else:
+            applied += 1
+    return dict(ocr_applied=applied, ocr_unverified=unverified)
 
 
 @activity.defn

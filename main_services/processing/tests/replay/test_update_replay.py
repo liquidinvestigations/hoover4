@@ -7,7 +7,11 @@ code with tracks: one coordinator run and one operation of each GPU or OCR track
 `selection-` histories hold an `ocr` step whose snapshot names a selection generation. The
 `repair-` histories hold a `pdf_text` step that only marks parts. The `terminal-` histories
 hold a scoped run that asks for terminal outcomes, and the `retry-` histories a
-`failed_files` step that retries automatic OCR errors in a scoped run. The `termscan-`
+`failed_files` step that retries automatic OCR errors in a scoped run. The `retryreopen-`
+histories hold a `failed_files` step that reopens a plan, from the code before the
+verification of published OCR plans, and the `retryplans-` histories the same step with
+that verification. The `strictsize-` histories hold a strict publication without tracks in
+which one file has a pattern scan size failure. The `termscan-`
 histories hold a `search_terms` step before the field comparison, and the `termfields-`
 histories the same step with one comparison activity for each field. The `pagescan-`
 histories hold a `page_text` step before the page text generation, and the `pagegen-`
@@ -148,7 +152,7 @@ def test_a_terminal_history_asks_for_terminal_outcomes():
     assert ocr and any("automatic-ocr-terminal-errors-v1" in _patches(e) for e in ocr)
     inputs = [value for e in ocr for value in _activity_inputs(e, "run_automatic_ocr_files")]
     assert inputs and all(value["terminal"] is True and value["contract"] == 2 for value in inputs)
-    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("terminal-", "retry-"))]:
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("terminal-", "retry"))]:
         assert "automatic-ocr-terminal-errors-v1" not in _patches(entry)
 
 
@@ -159,8 +163,35 @@ def test_a_failed_files_history_retries_automatic_ocr_in_a_scoped_run():
     assert all("select_automatic_ocr_retry" in _text(e) and "update-retry-ocr-" in _text(e) for e in runs)
     ocr = [e for e in retry.values() if e["workflow_type"] == "RerunOcr"]
     assert ocr and _input(ocr[0])["selection"] == {"generation_id": "g-retry", "mode": "retry", "origin_mode": "base"}
-    for entry in [e for k, e in HISTORIES.items() if not k.startswith("retry-")]:
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("retry")]:
         assert "failed-files-automatic-ocr-v1" not in _patches(entry)
+
+
+def test_a_failed_files_history_applies_published_ocr_plans_after_the_plans_ran():
+    """The `retryreopen` history comes from the code before the verification of published plans."""
+    before = [e for k, e in HISTORIES.items() if k.startswith("retryreopen-") and e["workflow_type"] == "RunProcessingUpdate"]
+    after = [e for k, e in HISTORIES.items() if k.startswith("retryplans-") and e["workflow_type"] == "RunProcessingUpdate"]
+    assert before and after
+    for entry in before:
+        assert "update-retry-op-" in _text(entry) and not _activity_inputs(entry, "verify_retried_automatic_ocr")
+    for entry in after:
+        assert "failed-files-ocr-publication-v1" in _patches(entry)
+        (sent,) = _activity_inputs(entry, "verify_retried_automatic_ocr")
+        assert set(sent) == {"op_id", "collectionname", "collection_dataset"}
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("retryplans-")]:
+        assert "failed-files-ocr-publication-v1" not in _patches(entry)
+
+
+def test_a_strict_publication_without_tracks_skips_the_size_failed_file():
+    """The legacy `RerunOcr` history has no marker. The `strictsize` history indexes and verifies only `a1`."""
+    legacy = [e for k, e in HISTORIES.items() if k.startswith("legacy-") and e["workflow_type"] == "RerunOcr"]
+    assert legacy and all("ocr-regex-size-failures-v1" not in _patches(e) for e in legacy)
+    ocr = [e for k, e in HISTORIES.items() if k.startswith("strictsize-") and e["workflow_type"] == "RerunOcr"]
+    assert ocr and any("ocr-regex-size-failures-v1" in _patches(e) for e in ocr)
+    verified = [h for e in ocr for value in _activity_inputs(e, "verify_automatic_ocr_files") for h in value["hashes"]]
+    assert sorted(verified) == ["a1", "a3", "a4"]
+    text = "".join(_text(e) for e in ocr)
+    assert "run-ocr-regex-op-ocr-a2-" in text and "run-ocr-index-op-ocr-a2-" not in text
 
 
 def test_a_terms_history_compares_each_field_behind_the_patch():

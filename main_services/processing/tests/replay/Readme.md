@@ -64,6 +64,9 @@ The `selection-` set holds one `ocr` operation whose snapshot names a selection 
 The `repair-` set holds one `ocr` and `pdf_text` operation. Its `pdf_text` scan reports an earlier tombstone, and the step starts no `RerunOcr` (`pdf-text-repair-marks-v1`). Generate it with `--set repair`.
 The `terminal-` set holds one `ocr` operation whose scoped run asks for terminal outcomes (`automatic-ocr-terminal-errors-v1`). One source ends with a terminal outcome and is not published. Generate it with `--set terminal`.
 The `retry-` set holds one `failed_files` operation with automatic OCR errors. The step starts a scoped `retry` run of `RerunOcr` (`failed-files-automatic-ocr-v1`). Generate it with `--set retry`.
+The `retryreopen-` set holds one `failed_files` operation that reopens a plan, from the code before the verification of published OCR plans. Generate it with `--set retryreopen` from a checkout of that code.
+The `retryplans-` set holds the same operation with the current code. After the plans ran, the step verifies the published OCR plans of the retried files (`failed-files-ocr-publication-v1`). Generate it with `--set retryplans`.
+The `strictsize-` set holds one `ocr` operation without tracks. Its strict publication asks the pattern scan for size failures (`ocr-regex-size-failures-v1`), and the file `a2` has one. Generate it with `--set strictsize`.
 The `termscan-` set holds one `search_terms` operation of the code before the field comparison. The settlement compares the whole dataset. Generate it with `--set termscan` from a checkout of that code.
 The `termfields-` set holds one `search_terms` operation with one `compare_search_terms_field` activity for each searchable field (`search-terms-field-comparison-v1`). Generate it with `--set termfields`.
 The `pagescan-` set holds one `page_text` operation of the code before the page text generation. Its activity and its settlement scan the dataset. Generate it with `--set pagescan` from a checkout of that code.
@@ -78,5 +81,7 @@ It also verifies that the legacy set has no tracks patch marker and that a track
 It verifies that only the `selection-` and `repair-` histories hold the `ocr-selection-generation-v1` marker, and that the `RerunOcr` input of a `selection-` history holds the `base` selection of the generation.
 It verifies that only the `repair-` histories hold the `pdf-text-repair-marks-v1` marker.
 It verifies that each `run_automatic_ocr_files` input of a `terminal-` history asks for terminal outcomes, and that only the `retry-` histories hold the `failed-files-automatic-ocr-v1` marker.
+It verifies that only the `retryplans-` histories hold the `failed-files-ocr-publication-v1` marker and send `verify_retried_automatic_ocr` only the operation and the dataset.
+It verifies that the legacy `RerunOcr` histories have no `ocr-regex-size-failures-v1` marker, and that a `strictsize-` history indexes and verifies every file except `a2`.
 It verifies that only the `termfields-` histories hold the `search-terms-field-comparison-v1` marker, and that their settlement receives one result for each field.
 It verifies that only the `pagegen-` histories hold the `page-text-generation-v1` marker, that their activity input holds the generation id and no keys, and that their settlement receives the activity result.

@@ -220,8 +220,8 @@ AUTOMATIC_OCR_SCOPED_PATCH = "automatic-ocr-scoped-v1"
 AUTOMATIC_OCR_TERMINAL_PATCH = "automatic-ocr-terminal-errors-v1"
 
 
-#: A separated text publication with the marker of this id asks the regex scan for the
-#: files with a text above the scanner request limit. Those files keep their published
+#: A separated or strict text publication with the marker of this id asks the regex scan for
+#: the files with a text above the scanner request limit. Those files keep their published
 #: OCR text and their regex file error, and indexing and verification skip them.
 OCR_REGEX_SIZE_FAILURE_PATCH = "ocr-regex-size-failures-v1"
 
@@ -383,9 +383,14 @@ class RerunOcr:
                                         **_automatic_ocr_run_options(options))
         plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, hashes[0])
         published = workflow.now()
-        await OcrRunPlan()._text_steps(plan, hashes, suffix="-automatic", strict=True)
+        size_failed = await OcrRunPlan()._text_steps(plan, hashes, suffix="-automatic", strict=True) or []
         _log_ocr_phase(params.op_id, hashes, "publication", published, "ok")
-        await workflow.execute_activity("verify_automatic_ocr_files", scope, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
+        if size_failed:
+            # These files keep their published text and their regex file error.
+            scope = dataclasses.replace(scope, hashes=[h for h in hashes if h not in size_failed],
+                                        plans={h: p for h, p in scope.plans.items() if h not in size_failed})
+        if scope.hashes:
+            await workflow.execute_activity("verify_automatic_ocr_files", scope, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
         workflow.continue_as_new(dataclasses.replace(params, after=hashes[-1], plans=params.plans + 1,
                                                        automatic_files=params.automatic_files + len(hashes)))
 
@@ -424,8 +429,8 @@ class RerunOcr:
             if scoped and not pinned.plans:
                 return _terminal(result)
             plan = OcrRunPlanParams(params.collectionname, params.collection_dataset, params.op_id, file_hash)
-            await OcrRunPlan()._text_steps(plan, [file_hash], suffix="-automatic", strict=True)
-            await workflow.execute_activity("verify_automatic_ocr_files", pinned, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
+            if not await OcrRunPlan()._text_steps(plan, [file_hash], suffix="-automatic", strict=True):
+                await workflow.execute_activity("verify_automatic_ocr_files", pinned, heartbeat_timeout=HEARTBEAT_TIMEOUT, **options)
             return _terminal(result) if scoped else 0
         results = await run_with_window([lambda h=h: one(h) for h in hashes], 4)
         failed = []
@@ -1034,12 +1039,13 @@ class OcrRunPlan:
         separated run scans only the regex signals before P6. Its NER and vectors follow
         in their own update tracks, and P6 indexes the text with empty entity values.
         Returns the files with a text above the regex scanner request limit
-        (`OCR_REGEX_SIZE_FAILURE_PATCH`). P6 does not index them.
+        (`OCR_REGEX_SIZE_FAILURE_PATCH`) of a separated or a strict run. P6 does not index them.
         """
         attributes = dataset_search_attributes(params.collection_dataset)
         common = dict(task_queue="processing-common-queue", search_attributes=attributes)
+        # Only legacy operations reach the strict run that is not separated.
+        report = workflow.patched(OCR_REGEX_SIZE_FAILURE_PATCH) if params.separated or strict else False
         if params.separated:
-            report = workflow.patched(OCR_REGEX_SIZE_FAILURE_PATCH)
             scanned = await workflow.execute_child_workflow(
                 ScanRegexEntitiesForPlan.run,
                 ScanRegexEntitiesForPlanParams(
@@ -1072,7 +1078,8 @@ class OcrRunPlan:
                 ScanRegexEntitiesForPlanParams(
                     collectionname=params.collectionname,
                     collection_dataset=params.collection_dataset,
-                    plan_hash=params.plan_hash, op_id=params.op_id, item_hashes=hashes, fail_on_errors=strict),
+                    plan_hash=params.plan_hash, op_id=params.op_id, item_hashes=hashes, fail_on_errors=strict,
+                    report_size_failures=report),
                 id=f"run-ocr-regex-{params.op_id}-{params.plan_hash}{suffix}", **common),
             workflow.execute_child_workflow(
                 ChunkEmbedForPlan.run,
@@ -1086,14 +1093,18 @@ class OcrRunPlan:
         for result in results:
             if isinstance(result, BaseException):
                 raise result
-        await workflow.execute_child_workflow(
-            IndexDatasetPlan.run,
-            IndexDatasetPlanParams(
-                collectionname=params.collectionname,
-                collection_dataset=params.collection_dataset,
-                plan_hash=params.plan_hash, op_id=params.op_id, item_hashes=hashes, fail_on_errors=strict),
-            id=f"run-ocr-index-{params.op_id}-{params.plan_hash}{suffix}", **common)
-        return []
+        scanned = results[1]
+        size_failed = sorted(scanned.get("size_failed_hashes", [])) if report and isinstance(scanned, dict) else []
+        indexed = [h for h in hashes if h not in size_failed]
+        if indexed:
+            await workflow.execute_child_workflow(
+                IndexDatasetPlan.run,
+                IndexDatasetPlanParams(
+                    collectionname=params.collectionname,
+                    collection_dataset=params.collection_dataset,
+                    plan_hash=params.plan_hash, op_id=params.op_id, item_hashes=indexed, fail_on_errors=strict),
+                id=f"run-ocr-index-{params.op_id}-{params.plan_hash}{suffix}", **common)
+        return size_failed
 
 
 @workflow.defn

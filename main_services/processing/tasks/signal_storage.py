@@ -49,12 +49,21 @@ def read_signal_pages(client, dataset, hashes):
     return marks, hits
 
 
+UNSCANNED_TEXT = "The text needs a current signal scan before indexing."
+
+
+def has_current_scan(row, marks) -> bool:
+    """Whether the segment `row` has a signal scan of its text version `text_version`."""
+    mark = marks.get((row["file_hash"], row["extracted_by"], row["page_id"]))
+    return mark is not None and int(mark[2]) == int(row["text_version"])
+
+
 def page_clusters(row, cleaned, marks, hits, write_version):
     key = row["file_hash"], row["extracted_by"], row["page_id"]
     digest = text_digest(cleaned)
     mark = marks.get(key)
-    if mark is None or mark[1] != digest or int(mark[2]) != int(row["text_version"]):
-        raise ValueError("The text needs a current signal scan before indexing.")
+    if not has_current_scan(row, marks) or mark[1] != digest:
+        raise ValueError(UNSCANNED_TEXT)
     calibration = load_calibration()
     common = {name: row[name] for name in ("collection_dataset", "file_hash", "extracted_by", "page_id")}
     common.update(calibration_hash=calibration["hash"], text_digest=digest, write_version=write_version)
