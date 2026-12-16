@@ -27,7 +27,7 @@ from tasks.heartbeat import HeartbeatClock
 
 log = logging.getLogger(__name__)
 
-#: The object keys of one check (D11).
+#: The object keys of one check.
 OBJECT_CHECK_BATCH = 2_000
 
 

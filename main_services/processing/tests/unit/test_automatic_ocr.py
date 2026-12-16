@@ -231,20 +231,20 @@ def test_the_f1_distribution_gives_english():
     assert decision["languages"][0][:3] == ["en", 3750 * 40, 3750]
 
 
-def test_fx1_gives_the_label_that_its_boxes_predict():
-    # FX1 shape: 5 eng pages (one repeated), 1 deu, 1 fra, 1 blank page.
+def test_a_mixed_document_gives_the_label_that_its_boxes_predict():
+    # 5 eng pages (one repeated), 1 deu, 1 fra, 1 blank page.
     rows = pages(("en", 60), ("en", 55), ("en", 70), ("en", 48), ("en", 60), ("de", 52), ("fr", 64), ("blank", 0))
     decision = decide(rows)
     assert decision["share"] == round(293 / (293 + 52 + 64), 6) and decision["share"] >= 0.6
     assert passes(decision) == [("tesseract", "eng")]
 
 
-def test_fx1b_boxes_outweigh_the_page_majority():
+def test_boxes_outweigh_the_page_majority():
     decision = decide(pages(("de", 4), ("de", 5), ("de", 3), ("en", 90)))
     assert passes(decision) == [("tesseract", "eng")] and decision["reason"] == "winner"
 
 
-def test_fx1c_a_weight_change_changes_only_the_decision_identity():
+def test_a_weight_change_changes_only_the_decision_identity():
     from tasks.automatic_ocr import detector_digest, make_plan
     first, second = pages(("de", 50), ("en", 40)), pages(("de", 30), ("en", 60))
     one = make_plan("d", "h", "r", "original", first, LATIN, 1)
@@ -254,19 +254,19 @@ def test_fx1c_a_weight_change_changes_only_the_decision_identity():
     assert one["document_decision"]["decision_identity"] != two["document_decision"]["decision_identity"]
 
 
-def test_fx1d_three_languages_give_the_script_model_until_one_language_has_the_share():
+def test_three_languages_give_the_script_model_until_one_language_has_the_share():
     spread = decide(pages(("de", 45), ("en", 35), ("fr", 20)))
     assert spread["reason"] == "script_model" and passes(spread) == [("tesseract", "Latin")]
     clear = decide(pages(("de", 70), ("en", 20), ("fr", 10)))
     assert clear["reason"] == "winner" and passes(clear) == [("tesseract", "deu")]
 
 
-def test_fx1e_one_page_of_noise_keeps_the_language():
+def test_one_page_of_noise_keeps_the_language():
     decision = decide(pages(("en", 80), ("en", 70), ("pl", 6)))
     assert passes(decision) == [("tesseract", "eng")]
 
 
-def test_fx1f_text_without_a_script_gets_the_latin_fallback():
+def test_text_without_a_script_gets_the_latin_fallback():
     rows = [dict(page_id=1, has_text=1, script="", language="und", detector_version=4, model="", boxes=12),
             dict(page_id=2, has_text=1, script="Unknown", language="und", detector_version=4, model="", boxes=9)]
     decision = decide(rows)

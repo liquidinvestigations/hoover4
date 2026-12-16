@@ -422,12 +422,12 @@ The base reasons:
 | `repair` | An open repair mark (`ocr_repair_marks`), or an `OcrRecoveryUnresolved` error of `run_automatic_ocr_files` newer than the newest applied plan of the file. |
 
 Text storage omits empty and short bodies, so a result row can have no text label. The three counts are made apart, so a file with three result rows and two labels is selected.
-The build fails with the hash when one hash has live OCR output under two source kinds in one dataset, because the result key and the listing cursor hold no source kind.
+One hash with live OCR output under two source kinds in one dataset stops the build before it writes a generation row, because the result key and the listing cursor hold no source kind. The step then counts nothing, is not recorded as applied, and the panel shows the message with the hash.
 The source kind of a row is `image` for an image, `preview` for a PDF preview, and `original` otherwise.
 The accepted capability digests are the current digest and the digests of the earlier `ocr_plan` versions in `COMPATIBLE_PLAN_VERSIONS` (1 and 2).
 `ocr_plan` version 2 adds the reconciliation record, and version 3 adds the document decision.
 
-The target key of the step holds `input`: the newest detection row time of the dataset and the revision of the newest repair mark written `open`. A resolution of a mark does not change it.
+The target key of the step holds `input`: the newest detection row time of the dataset and the revision of the newest repair mark whose newest row is `open`. A merge of the mark table does not change it. A resolution of the newest open mark lowers it and starts one more count, which selects no repaired mark.
 A new detection, an upload with OCR content or a new repair mark changes the fingerprint, and the step counts again.
 The generation key joins `input` with the input revision of the dataset.
 The check detail holds `generation_id`. A snapshot with a `generation_id` makes the step start a scoped `base` run over that generation, behind `workflow.patched("ocr-selection-generation-v1")`.

@@ -817,7 +817,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = קריאת טבלאות, ישויות, אותות, הטמעה ושני האינדקסים
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = קבצים שדורשים OCR אוטומטי: { $count }. טקסט OCR קודם בשפה שזוהתה נשמר ללא OCR חדש. שאר העמודים מקבלים OCR עם המודל המותקן של השפה שזוהתה. גרסאות קודמות מוסרות כשההחלפה מלאה.
+processing-update-ocr-explanation = קבצים שדורשים OCR, שיש להם יותר מגרסת OCR אחת, שיש להם החלטת שפה חדשה, או שיש להם PDF ניתן לחיפוש לתיקון: { $count }. OCR קורא כל מסמך בשפה של רוב הטקסט שלו. כשאף שפה אינה ברורה, OCR משתמש במודל של הכתב. טקסט OCR קודם בשפה הזו נשמר. גרסאות OCR אחרות מוסרות כשהטקסט החדש מלא.
 processing-update-ocr-runs = OCR וקובצי PDF הניתנים לחיפוש, ואחריהם אותות ואינדוקס של הטקסט החדש. אחר כך מתבצעים חילוץ ישויות והטמעה של הטקסט החדש.
 processing-update-ocr_detection-title = זיהוי OCR
 processing-update-ocr_detection-explanation = קבצים ללא זיהוי עדכני של טקסט, כתב או שפה: { $count }. כל תמונה ועמוד PDF מתאימים נבדקים בקבוצות מוגבלות.
@@ -827,8 +827,8 @@ processing-update-pdf_text-explanation = { $files ->
     [one] לקובץ אחד יש קובצי PDF ניתנים לחיפוש עם שכבת טקסט קודמת.
     [two] לשני קבצים יש קובצי PDF ניתנים לחיפוש עם שכבת טקסט קודמת.
    *[other] ל-{ $count } קבצים יש קובצי PDF ניתנים לחיפוש עם שכבת טקסט קודמת.
-} השכבה הזו העתיקה כל אות שמחוץ לאלפביתים של מערב אירופה כריבוע שחור. קובצי PDF של שפות עם אותיות של מערב אירופה בלבד נשמרים. קובצי ה-PDF האחרים נקראים, והחלקים עם ריבועים שחורים נוצרים מחדש. PDF של תמונה משתמש במילות ה-OCR השמורות. עמוד PDF מקבל בקשת OCR חדשה.
-processing-update-pdf_text-runs = חלקים של קובצי PDF ניתנים לחיפוש, ואז אינדוקס טקסט ה-OCR של קובצי ה-PDF שנוצרו מחדש
+} השכבה הזו העתיקה כל אות שמחוץ לאלפביתים של מערב אירופה כריבוע שחור. השלב הזה מסמן כל חלק PDF עם ריבועים שחורים או בלי הקובץ שלו. שלב ה-OCR מחליף את החלקים המסומנים. עד אז, קובץ ה-PDF הקודם נשאר זמין.
+processing-update-pdf_text-runs = בדיקה של החלקים של קובצי PDF ניתנים לחיפוש. שלב ה-OCR מתקן את החלקים המסומנים.
 processing-update-page_text-title = טקסט עמודים באינדקס
 processing-update-page_text-explanation = קבצים עם טקסט חיפוש חלקי: { $count }. תו בקרה בעמוד קטע את הטקסט שלו באינדקס. הטקסט המלא נוסף לאינדקס.
 processing-update-page_text-runs = טקסט אינדקס החיפוש של עמודים אלה
@@ -890,7 +890,7 @@ automatic-ocr-models = מודלי OCR
 automatic-ocr-reason = סיבה
 automatic-ocr-truncated = רשימת האבחון אינה מלאה.
 automatic-ocr-presence = כולל טקסט OCR שפורסם
-automatic-ocr-policy = OCR בוחר מודלים מותקנים לפי הכתב והשפה שזוהו בכל עמוד מתאים. Tesseract פועל תחילה, ו-EasyOCR מטפל בכתבים שאינם מכוסים.
+automatic-ocr-policy = OCR קורא כל מסמך בשפה שזוהתה של רוב הטקסט שלו. כשאף שפה אינה ברורה, OCR משתמש במודל של הכתב. Tesseract פועל תחילה, ו-EasyOCR מטפל בכתבים שאינם מכוסים.
 automatic-ocr-unknown = לא נרשם פרסום נוכחי. זיהוי חסר ועיבוד שנכשל אינם מוכיחים היעדר.
 automatic-ocr-retry = השתמשו בעדכוני עיבוד כדי לנסות שוב עבודה חסרה או כושלת לאחר תיקון הסיבה. כיסוי לא נתמך דורש מודלים מותקנים תואמים.
 automatic-ocr-state = { $state ->

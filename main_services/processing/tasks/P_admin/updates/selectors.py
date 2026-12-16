@@ -23,6 +23,8 @@ Selector contracts, one for each step:
   upload or mark counts again. An engine that does not answer keeps the target with
   its stored observation. While a configured engine has no stored observation and does
   not answer, the step selects nothing and its detail names the engine in `waits_for`.
+  A file with live OCR output under two source kinds stops the selection. The step then
+  selects nothing, its detail holds the message in `check_error`, and the panel shows it.
   An applied plan of a compatible earlier `ocr_plan` version and policy stays current.
   Settlement: the generation has no `pending` row, no live file has more than one entry of
   one engine, except files with a `terminal` row, and no selected file keeps an open
@@ -320,8 +322,14 @@ def select_ocr(client, ctx: ScopeContext, target: Optional[dict] = None) -> Sele
         sql = hash_sql()
         files, size = _count(client, sql, parameters, ctx.scope_id)
         return Selection(files, size, files, sql if files else "", parameters, selected)
-    from tasks.P_admin.automatic_ocr import pending_sql, select_generation
-    generation = select_generation(client, ctx.scope_id, selected, "|".join([selected["input"], ctx.input_revision]))
+    from tasks.P_admin.automatic_ocr import SourceKindConflict, pending_sql, select_generation
+    try:
+        generation = select_generation(client, ctx.scope_id, selected,
+                                       "|".join([selected["input"], ctx.input_revision]))
+    except SourceKindConflict as exc:
+        # The step shows the message and counts nothing. It is not recorded as applied.
+        log.warning("[updates] the ocr step of %s cannot select: %s", ctx.scope_id, exc)
+        return Selection(detail=dict(selected, check_error=str(exc)))
     parameters = {"cd": ctx.scope_id, "g": generation["generation_id"]}
     sql = pending_sql()
     files, size = _count(client, sql, parameters, ctx.scope_id)

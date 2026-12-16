@@ -74,6 +74,10 @@ pub struct UpdateStepView {
     /// `easyocr` before its first answer. Empty when the step does not wait.
     #[serde(default)]
     pub waits_for: Vec<String>,
+    /// The message of a check that could not count the files of the step, for example a
+    /// file with OCR output of two source kinds. Empty when the check counted.
+    #[serde(default)]
+    pub check_error: String,
 }
 
 /// The execution profile of an update operation that runs one track. It mirrors

@@ -112,7 +112,7 @@ def test_duplicates_of_accepted_policy_2_plans_are_counted(collection):
             "dup": ("original", ["duplicate_labels"], "pending")}
 
 
-def test_fx8_shapes_and_an_empty_result_are_counted_apart(collection):
+def test_label_and_result_shapes_and_an_empty_result_are_counted_apart(collection):
     with clickhouse.get_collection_client(collection) as client:
         for h, results, labels in (("one-label", ["eng", "Latin"], ["eng"]), ("no-label", ["eng", "Latin", "spa"], []),
                                    ("two-labels", ["Cyrillic", "Latin", "eng"], ["Latin", "eng"]),
@@ -164,7 +164,7 @@ def test_a_changed_target_or_input_builds_a_new_generation(collection):
             INSTALLED["tesseract"].remove("fra")
 
 
-def test_fx1c_a_weight_change_of_a_policy_3_plan_is_selected_after_settlement(collection):
+def test_a_weight_change_of_a_policy_3_plan_is_selected_after_settlement(collection):
     with clickhouse.get_collection_client(collection) as client:
         pages = [("de", 50), ("en", 40)]
         pdf(client, "weights", pages)
@@ -238,7 +238,7 @@ def test_a_deleted_file_is_dropped_at_execution(collection):
         assert reasons(client, generation)["gone"][2] == "dropped"
 
 
-def test_a_hash_under_two_source_kinds_fails_loudly(collection):
+def test_a_hash_under_two_source_kinds_is_shown_and_writes_no_generation(collection):
     with clickhouse.get_collection_client(collection) as client:
         pdf(client, "both-kinds", ENGLISH)
         result(client, "both-kinds", "eng")
@@ -248,7 +248,10 @@ def test_a_hash_under_two_source_kinds_fails_loudly(collection):
         write_row(client, "pdf_ocr_parts", dict(collection_dataset="dataset", hash="both-kinds", source_kind="preview",
             engine="tesseract", languages="eng", segmentation=1, part_index=1, first_page=1, last_page=1, blob_key="k",
             size_bytes=1, page_numbers=[1], page_texts=["a"], borrows_source=0, text_layer=2))
-        with pytest.raises(RuntimeError, match="both-kinds has live OCR output under two source kinds in pdf_ocr_parts"):
-            count(client)
-        assert json.dumps(client.query("SELECT state FROM automatic_ocr_selection_generations FINAL").result_rows) == \
-            json.dumps([["building"]])
+        # The step counts nothing and shows the message. Two checks write no generation row.
+        for _ in range(2):
+            selection = count(client)
+            assert selection.count == 0 and selection.automatic == 0
+            assert "File both-kinds has OCR output of the original file and of its preview in pdf_ocr_parts" in \
+                selection.detail["check_error"]
+        assert client.query("SELECT count() FROM automatic_ocr_selection_generations").result_rows == [(0,)]

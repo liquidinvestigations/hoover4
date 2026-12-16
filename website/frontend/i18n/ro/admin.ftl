@@ -817,7 +817,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Citirea tabelelor, entități, semnale, vectorizare și ambele indexuri
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Fișiere care necesită OCR automat: { $count }. Textul OCR anterior în limba detectată se păstrează fără un OCR nou. Celelalte pagini primesc OCR cu modelul instalat al limbii detectate. Variantele anterioare se elimină când înlocuirea este completă.
+processing-update-ocr-explanation = Fișiere care necesită OCR, au mai multe versiuni OCR, au o nouă decizie de limbă sau au un PDF căutabil de reparat: { $count }. OCR citește fiecare document în limba celei mai mari părți a textului său. Când nicio limbă nu este clară, OCR folosește modelul scrierii. Textul OCR anterior în acea limbă se păstrează. Celelalte versiuni OCR se elimină când textul nou este complet.
 processing-update-ocr-runs = OCR și PDF-uri cu text căutabil, apoi semnalele și indexarea textului nou. Urmează extragerea de entități și embedding pentru textul nou.
 processing-update-ocr_detection-title = Detectare OCR
 processing-update-ocr_detection-explanation = Fișiere fără detectare curentă de text, scriere sau limbă: { $count }. Fiecare imagine și pagină PDF eligibilă este examinată în loturi limitate.
@@ -827,8 +827,8 @@ processing-update-pdf_text-explanation = { $files ->
     [one] { $count } fișier are PDF-uri căutabile cu un strat de text anterior.
     [few] { $count } fișiere au PDF-uri căutabile cu un strat de text anterior.
    *[other] { $count } de fișiere au PDF-uri căutabile cu un strat de text anterior.
-} Acel strat copia fiecare literă din afara alfabetelor vest-europene ca un pătrat negru. PDF-urile limbilor care au doar litere vest-europene rămân neschimbate. Celelalte PDF-uri sunt citite, iar părțile cu pătrate negre sunt create din nou. Un PDF de imagine folosește cuvintele OCR salvate. O pagină PDF primește o nouă cerere OCR.
-processing-update-pdf_text-runs = Părți ale PDF-urilor căutabile, apoi indexarea textului OCR al PDF-urilor recreate
+} Acel strat copia fiecare literă din afara alfabetelor vest-europene ca un pătrat negru. Acest pas marchează fiecare parte de PDF cu pătrate negre sau fără fișierul său. Pasul OCR înlocuiește părțile marcate. Până atunci, PDF-ul anterior rămâne disponibil.
+processing-update-pdf_text-runs = O verificare a părților PDF-urilor căutabile. Pasul OCR repară părțile marcate.
 processing-update-page_text-title = Text indexat al paginilor
 processing-update-page_text-explanation = Fișiere cu text de căutare incomplet: { $count }. Un caracter de control dintr-o pagină i-a încheiat textul indexat. Textul complet este indexat.
 processing-update-page_text-runs = Textul indexului de căutare pentru aceste pagini
@@ -890,7 +890,7 @@ automatic-ocr-models = Modele OCR
 automatic-ocr-reason = Motiv
 automatic-ocr-truncated = Lista de diagnostic este incompletă.
 automatic-ocr-presence = Are text OCR publicat
-automatic-ocr-policy = OCR selectează modelele instalate după scrierea și limba detectate pe fiecare pagină eligibilă. Tesseract rulează primul, iar EasyOCR acoperă scrierile rămase compatibile.
+automatic-ocr-policy = OCR citește fiecare document în limba detectată a celei mai mari părți a textului său. Când nicio limbă nu este clară, OCR folosește modelul scrierii. Tesseract rulează primul, iar EasyOCR acoperă scrierile rămase compatibile.
 automatic-ocr-unknown = Nu există o publicare curentă înregistrată. Lipsa detectării și procesarea eșuată nu dovedesc absența textului.
 automatic-ocr-retry = Folosește actualizările de procesare pentru a relua lucrările incomplete sau eșuate după corectarea cauzei. Acoperirea neacceptată necesită modele instalate compatibile.
 automatic-ocr-state = { $state ->

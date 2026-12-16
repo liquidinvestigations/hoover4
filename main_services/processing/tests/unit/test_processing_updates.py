@@ -156,6 +156,34 @@ def test_a_step_that_waits_for_a_service_is_not_recorded_as_applied(monkeypatch)
     assert written == [] and applied == {}
 
 
+def test_a_step_whose_check_failed_is_not_recorded_as_applied(monkeypatch):
+    written = []
+    monkeypatch.setattr(state, "write_applied", lambda *args, **kwargs: written.append(args))
+    rows = {"ocr": {"desired_fingerprint": "E", "automatic_files": 0,
+                    "detail": '{"check_error": "File h has OCR output of the original file and of its preview"}'}}
+    applied = {}
+    activities._record_zero_work(_ctx(), rows, applied)
+    assert written == [] and applied == {}
+
+
+def test_a_source_kind_conflict_is_shown_and_writes_no_generation(monkeypatch):
+    from tasks.P_admin import automatic_ocr as admin
+    written = []
+    monkeypatch.setattr(admin, "complete_generation", lambda *args: "")
+    monkeypatch.setattr(admin, "capability_view", lambda: {})
+    monkeypatch.setattr(admin, "installed_models", lambda view: {})
+    monkeypatch.setattr(admin, "write_generation", lambda *args: written.append(args))
+
+    def conflict(reader, cd):
+        raise admin.SourceKindConflict("File h has OCR output of the original file and of its preview in pdf_ocr_parts.")
+    monkeypatch.setattr(admin, "require_one_source_kind", conflict)
+    ctx = selectors.ScopeContext("dataset", "c_ds", "c", "rev")
+    for _ in range(2):
+        selection = selectors.select_ocr(None, ctx, {"caps": ["x"], "input": "i"})
+        assert selection.count == 0 and selection.detail["check_error"].startswith("File h has OCR output")
+    assert written == []
+
+
 # ---- the snapshot of a request --------------------------------------------------------------
 
 @pytest.fixture
@@ -305,8 +333,8 @@ def test_pdf_text_layer_promotes_windows_1252_text_without_a_read():
 def test_pdf_text_layer_reads_other_text_and_marks_the_part():
     from tasks.P_admin.updates.pdf_text_layer import part_result
 
-    # FX3d: an `eng` part whose stored text holds one Cyrillic word.
-    fx3d = _part(["The report says Привет"])
-    assert part_result(fx3d, lambda key: "squares") == "text_layer_defective"
-    assert part_result(fx3d, lambda key: "kept") == "current"
-    assert part_result(fx3d, lambda key: "missing") == "object_missing"
+    # An `eng` part whose stored text holds one Cyrillic word.
+    mixed = _part(["The report says Привет"])
+    assert part_result(mixed, lambda key: "squares") == "text_layer_defective"
+    assert part_result(mixed, lambda key: "kept") == "current"
+    assert part_result(mixed, lambda key: "missing") == "object_missing"

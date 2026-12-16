@@ -799,7 +799,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = 표 읽기, 엔터티, 신호, 임베딩 및 두 인덱스
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = 자동 OCR이 필요한 파일 수: { $count }. 감지된 언어의 이전 OCR 텍스트는 새 OCR 없이 유지됩니다. 나머지 페이지는 감지된 언어의 설치된 모델로 OCR됩니다. 대체가 완료되면 이전 변형이 제거됩니다.
+processing-update-ocr-explanation = OCR이 필요하거나, OCR 버전이 둘 이상이거나, 새 언어 결정이 있거나, 복구할 검색 가능한 PDF가 있는 파일 수: { $count }. OCR은 각 문서를 텍스트 대부분의 언어로 읽습니다. 분명한 언어가 없으면 OCR은 문자 체계의 모델을 사용합니다. 그 언어의 이전 OCR 텍스트는 유지됩니다. 새 텍스트가 완성되면 다른 OCR 버전은 제거됩니다.
 processing-update-ocr-runs = OCR 및 검색 가능한 PDF, 이후 새 텍스트의 신호와 색인. 그다음 새 텍스트의 개체 추출과 임베딩이 이어집니다.
 processing-update-ocr_detection-title = OCR 감지
 processing-update-ocr_detection-explanation = 현재 텍스트, 문자 체계 또는 언어 감지가 없는 파일 수: { $count }. 모든 대상 이미지와 PDF 페이지를 제한된 배치로 검사합니다.
@@ -807,8 +807,8 @@ processing-update-ocr_detection-runs = 감지, 이후 해당 파일의 검색 �
 processing-update-pdf_text-title = 검색 가능한 PDF 텍스트
 processing-update-pdf_text-explanation = { $files ->
    *[other] { $count }개 파일의 검색 가능한 PDF에 이전 텍스트 레이어가 있습니다.
-} 그 레이어는 서유럽 알파벳 밖의 모든 글자를 검은 사각형으로 복사했습니다. 서유럽 글자만 쓰는 언어의 PDF는 그대로 둡니다. 다른 PDF는 읽고, 검은 사각형이 있는 부분은 다시 만듭니다. 이미지 PDF는 저장된 OCR 단어를 사용합니다. PDF 페이지는 새 OCR 요청을 받습니다.
-processing-update-pdf_text-runs = 검색 가능한 PDF 부분, 그다음 다시 만든 PDF의 OCR 텍스트 색인
+} 그 레이어는 서유럽 알파벳 밖의 모든 글자를 검은 사각형으로 복사했습니다. 이 단계는 검은 사각형이 있거나 파일이 없는 각 PDF 부분을 표시합니다. OCR 단계가 표시된 부분을 교체합니다. 그때까지 이전 PDF는 계속 사용할 수 있습니다.
+processing-update-pdf_text-runs = 검색 가능한 PDF 부분 확인. OCR 단계가 표시된 부분을 복구합니다.
 processing-update-page_text-title = 색인된 페이지 텍스트
 processing-update-page_text-explanation = 검색 텍스트가 불완전한 파일 수: { $count }. 페이지의 제어 문자에서 색인된 텍스트가 끝났습니다. 전체 텍스트를 색인합니다.
 processing-update-page_text-runs = 이 페이지의 검색 색인 텍스트
@@ -860,7 +860,7 @@ automatic-ocr-models = OCR 모델
 automatic-ocr-reason = 이유
 automatic-ocr-truncated = 진단 목록이 불완전합니다.
 automatic-ocr-presence = 게시된 OCR 텍스트 있음
-automatic-ocr-policy = OCR은 각 대상 페이지에서 감지한 문자 체계와 언어에 따라 설치된 모델을 선택합니다. Tesseract를 먼저 사용하고 나머지 지원 문자 체계에는 EasyOCR을 사용합니다.
+automatic-ocr-policy = OCR은 각 문서를 텍스트 대부분에서 감지된 언어로 읽습니다. 분명한 언어가 없으면 OCR은 문자 체계의 모델을 사용합니다. Tesseract를 먼저 사용하고 나머지 지원 문자 체계에는 EasyOCR을 사용합니다.
 automatic-ocr-unknown = 현재 게시 결과가 기록되지 않았습니다. 감지 누락과 처리 실패는 텍스트 부재를 입증하지 않습니다.
 automatic-ocr-retry = 원인을 수정한 후 처리 업데이트로 불완전하거나 실패한 작업을 다시 시도하세요. 지원되지 않는 범위에는 호환되는 설치 모델이 필요합니다.
 automatic-ocr-state = { $state ->

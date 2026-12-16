@@ -244,7 +244,9 @@ pub fn ProcessingUpdatesPanel(
                                                     {tr!("processing-updates-panel-waits-for-service", services: step.waits_for.join(", "))}
                                                 }
                                             }
-                                            if !step.last_error.is_empty() && matches!(step.state, UpdateStepState::Failed) {
+                                            if !step.check_error.is_empty() {
+                                                div { style: "{HELP_TEXT} white-space: pre-wrap;", "{step.check_error}" }
+                                            } else if !step.last_error.is_empty() && matches!(step.state, UpdateStepState::Failed) {
                                                 div { style: "{HELP_TEXT} white-space: pre-wrap;", "{step.last_error}" }
                                             }
                                         }

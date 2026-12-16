@@ -808,7 +808,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Tabellavlesning, entiteter, signaler, innbygginger og begge indekser
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Filer som trenger automatisk OCR: { $count }. Tidligere OCR-tekst på det oppdagede språket beholdes uten ny OCR. De andre sidene får OCR med den installerte modellen for det oppdagede språket. Tidligere varianter fjernes når erstatningen er fullstendig.
+processing-update-ocr-explanation = Filer som trenger OCR, har mer enn én OCR-versjon, har en ny språkbeslutning eller har en søkbar PDF som skal repareres: { $count }. OCR leser hvert dokument på språket for det meste av teksten. Når ikke noe språk er tydelig, bruker OCR modellen for skriftsystemet. Tidligere OCR-tekst på det språket beholdes. Andre OCR-versjoner fjernes når den nye teksten er fullstendig.
 processing-update-ocr-runs = OCR og søkbare PDF-er, deretter signaler og indeksering av den nye teksten. Uthenting av entiteter og embedding av den nye teksten følger.
 processing-update-ocr_detection-title = OCR-gjenkjenning
 processing-update-ocr_detection-explanation = Filer uten gjeldende deteksjon av tekst, skriftsystem eller språk: { $count }. Hvert egnet bilde og hver PDF-side undersøkes i avgrensede grupper.
@@ -817,8 +817,8 @@ processing-update-pdf_text-title = Tekst i søkbare PDF-er
 processing-update-pdf_text-explanation = { $files ->
     [one] { $count } fil har søkbare PDF-er med et tidligere tekstlag.
    *[other] { $count } filer har søkbare PDF-er med et tidligere tekstlag.
-} Det laget kopierte hver bokstav utenfor de vesteuropeiske alfabetene som en svart firkant. PDF-er på språk med bare vesteuropeiske bokstaver beholdes. De andre PDF-ene leses, og delene med svarte firkanter lages på nytt. En bilde-PDF bruker de lagrede OCR-ordene. En PDF-side får en ny OCR-forespørsel.
-processing-update-pdf_text-runs = Deler av søkbare PDF-er, deretter indeksering av OCR-teksten i de gjenskapte PDF-ene
+} Det laget kopierte hver bokstav utenfor de vesteuropeiske alfabetene som en svart firkant. Dette trinnet merker hver PDF-del med svarte firkanter eller uten sin fil. OCR-trinnet erstatter de merkede delene. Fram til da er den tidligere PDF-en fortsatt tilgjengelig.
+processing-update-pdf_text-runs = En kontroll av delene av søkbare PDF-er. OCR-trinnet reparerer de merkede delene.
 processing-update-page_text-title = Indeksert sidetekst
 processing-update-page_text-explanation = Filer med ufullstendig søketekst: { $count }. Et kontrolltegn på en side avsluttet den indekserte teksten. Hele teksten blir indeksert.
 processing-update-page_text-runs = Søkeindekstekst for disse sidene
@@ -875,7 +875,7 @@ automatic-ocr-models = OCR-modeller
 automatic-ocr-reason = Årsak
 automatic-ocr-truncated = Diagnoselisten er ufullstendig.
 automatic-ocr-presence = Har publisert OCR-tekst
-automatic-ocr-policy = OCR velger installerte modeller ut fra oppdaget skriftsystem og språk på hver egnet side. Tesseract brukes først, EasyOCR dekker andre støttede skriftsystemer.
+automatic-ocr-policy = OCR leser hvert dokument på det oppdagede språket for det meste av teksten. Når ikke noe språk er tydelig, bruker OCR modellen for skriftsystemet. Tesseract brukes først, EasyOCR dekker andre støttede skriftsystemer.
 automatic-ocr-unknown = Ingen gjeldende publisering er registrert. Manglende deteksjon og mislykket behandling beviser ikke fravær.
 automatic-ocr-retry = Bruk behandlingsoppdateringer for å gjenta ufullstendig eller mislykket arbeid etter retting. Ikke-støttet dekning krever kompatible installerte modeller.
 automatic-ocr-state = { $state ->

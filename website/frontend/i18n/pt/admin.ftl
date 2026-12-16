@@ -808,7 +808,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Leitura de tabelas, entidades, sinais, vetores e ambos os índices
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Ficheiros que precisam de OCR automático: { $count }. O texto OCR anterior no idioma detetado é mantido sem novo OCR. As outras páginas recebem OCR com o modelo instalado do idioma detetado. As variantes anteriores são removidas quando a substituição está completa.
+processing-update-ocr-explanation = Ficheiros que precisam de OCR, têm mais de uma versão de OCR, têm uma nova decisão de idioma ou têm um PDF pesquisável a reparar: { $count }. O OCR lê cada documento no idioma da maior parte do seu texto. Quando nenhum idioma é claro, o OCR usa o modelo da escrita. O texto OCR anterior nesse idioma é mantido. As outras versões de OCR são removidas quando o novo texto está completo.
 processing-update-ocr-runs = OCR e PDF pesquisáveis, depois os sinais e a indexação do texto novo. Seguem-se a extração de entidades e a incorporação do texto novo.
 processing-update-ocr_detection-title = Deteção de OCR
 processing-update-ocr_detection-explanation = Ficheiros sem deteção atual de texto, escrita ou idioma: { $count }. Cada imagem e página PDF elegível é examinada em lotes limitados.
@@ -817,8 +817,8 @@ processing-update-pdf_text-title = Texto dos PDF pesquisáveis
 processing-update-pdf_text-explanation = { $files ->
     [one] { $count } ficheiro tem PDF pesquisáveis com uma camada de texto anterior.
    *[other] { $count } ficheiros têm PDF pesquisáveis com uma camada de texto anterior.
-} Essa camada copiava cada letra fora dos alfabetos da Europa Ocidental como um quadrado preto. Os PDF de línguas que só têm letras da Europa Ocidental mantêm-se. Os outros PDF são lidos, e as partes com quadrados pretos são criadas de novo. Um PDF de imagem usa as palavras de OCR guardadas. Uma página de PDF recebe um novo pedido de OCR.
-processing-update-pdf_text-runs = Partes dos PDF pesquisáveis, depois a indexação do texto OCR dos PDF recriados
+} Essa camada copiava cada letra fora dos alfabetos da Europa Ocidental como um quadrado preto. Este passo marca cada parte de PDF com quadrados pretos ou sem o seu ficheiro. O passo de OCR substitui as partes marcadas. Até lá, o PDF anterior continua disponível.
+processing-update-pdf_text-runs = Uma verificação das partes dos PDF pesquisáveis. O passo de OCR repara as partes marcadas.
 processing-update-page_text-title = Texto indexado das páginas
 processing-update-page_text-explanation = Ficheiros com texto de pesquisa incompleto: { $count }. Um carácter de controlo numa página terminou o texto indexado. O texto completo é indexado.
 processing-update-page_text-runs = Texto do índice de pesquisa destas páginas
@@ -875,7 +875,7 @@ automatic-ocr-models = Modelos de OCR
 automatic-ocr-reason = Motivo
 automatic-ocr-truncated = A lista de diagnóstico está incompleta.
 automatic-ocr-presence = Tem texto OCR publicado
-automatic-ocr-policy = O OCR seleciona modelos instalados pela escrita e pelo idioma detetados de cada página elegível. O Tesseract é usado primeiro, com EasyOCR para escritas não cobertas.
+automatic-ocr-policy = O OCR lê cada documento no idioma detetado da maior parte do seu texto. Quando nenhum idioma é claro, o OCR usa o modelo da escrita. O Tesseract é usado primeiro, com EasyOCR para escritas não cobertas.
 automatic-ocr-unknown = Não existe publicação atual registada. A deteção em falta e o processamento falhado não comprovam ausência.
 automatic-ocr-retry = Use atualizações de processamento para repetir trabalho incompleto ou falhado após corrigir a causa. A cobertura não suportada exige modelos instalados compatíveis.
 automatic-ocr-state = { $state ->

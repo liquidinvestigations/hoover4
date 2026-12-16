@@ -264,7 +264,7 @@ def _execute_file(params, file, total, selection=None):
                 except ocr_detection.NotDetectable as error:
                     if kind == "image" or not error.pages:
                         raise
-                    # D6: a page that does not render keeps its earlier text, or fails the file.
+                    # A page that does not render keeps its earlier text, or fails the file.
                     render_failed = sorted(error.pages)
         if kind == "image":
             expected = [1]
@@ -893,7 +893,7 @@ def artifact_rows(source_kind, values):
 def part_waivers(source_kind, values) -> dict:
     """The waived pages of each part of one `(engine, languages)` pair, by part index.
 
-    A waived page holds retained text and keeps the source page of the part (D6 rule 6).
+    A waived page holds retained text and keeps the source page of the part.
     """
     waivers = {}
     for value in values:

@@ -23,7 +23,7 @@ The plan of `ocr_plan` version 2 has these additions.
   so the same output decisions give the same plan identity after other history changes.
 * `output_contract` records the stage versions of the stored output without the
   installed models. A later stage change makes the output of this plan stale.
-* A page with retained earlier text (D6) has a `retained` list in place of `adopted`. Each
+* A page with retained earlier text has a `retained` list in place of `adopted`. Each
   entry names the published pass and holds `retained`: the original engine, languages,
   candidate, page and text digest. Retained text is not a recognition result of the pass.
 * `repair` names the open repair marks of the file and the epoch of the failed publication
@@ -69,7 +69,7 @@ SOURCE_CHANGED = "source_changed"
 STAGE_CONTRACT_CHANGED = "stage_contract_changed"
 #: The `unresolved` reasons for which `apply_decision` raises `OcrRecoveryUnresolved`. Each one
 #: says that the page identity or the source of the earlier text cannot be verified, so the
-#: previous publication stays (D6 rule 7). A defective or missing searchable page gets new OCR
+#: previous publication stays. A defective or missing searchable page gets new OCR
 #: and is not in this list. An `unresolved` reason of the planner (`planner_*`) does not raise.
 UNRESOLVED_REASONS = (
     "raw_json_unreadable", "engine_identity_mismatch", "raster_not_read", "raster_without_object", "raster_missing",
@@ -255,7 +255,7 @@ def apply_decision(plan: dict, decision: recovery.FileDecision, evidence: recove
             diagnostics[str(item.page_id)] = notes
         retained = [accepted for accepted in item.accepted if accepted.retained]
         if retained:
-            # D6: earlier text of a page without usable detection. The page keeps its status.
+            # Earlier text of a page without usable detection. The page keeps its status.
             page["retained"] = [dict(
                 candidate_id=accepted.candidate_id, form=accepted.form, engine=accepted.engine,
                 original_languages=accepted.original_languages, languages=accepted.canonical_languages,

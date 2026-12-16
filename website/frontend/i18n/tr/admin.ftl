@@ -807,7 +807,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Tablo okuma, varlıklar, sinyaller, gömme ve her iki dizin
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Otomatik OCR gereken dosyalar: { $count }. Algılanan dildeki önceki OCR metni yeni OCR yapılmadan korunur. Diğer sayfalar, algılanan dilin kurulu modeliyle OCR edilir. Değiştirme tamamlandığında önceki sürümler kaldırılır.
+processing-update-ocr-explanation = OCR gereken, birden fazla OCR sürümü olan, yeni bir dil kararı olan veya onarılacak aranabilir PDF'si olan dosyalar: { $count }. OCR her belgeyi, metninin çoğunun dilinde okur. Hiçbir dil açık değilse OCR, yazı sisteminin modelini kullanır. O dildeki önceki OCR metni korunur. Yeni metin tamamlandığında diğer OCR sürümleri kaldırılır.
 processing-update-ocr-runs = OCR ve aranabilir PDF'ler, ardından yeni metnin sinyalleri ve dizinlemesi. Yeni metnin varlık çıkarma ve gömme işlemleri bunu izler.
 processing-update-ocr_detection-title = OCR algılaması
 processing-update-ocr_detection-explanation = Güncel metin, yazı sistemi veya dil algılaması olmayan dosyalar: { $count }. Her uygun görüntü ve PDF sayfası sınırlı gruplarla incelenir.
@@ -816,8 +816,8 @@ processing-update-pdf_text-title = Aranabilir PDF metni
 processing-update-pdf_text-explanation = { $files ->
     [one] { $count } dosyanın önceki bir metin katmanına sahip aranabilir PDF'leri var.
    *[other] { $count } dosyanın önceki bir metin katmanına sahip aranabilir PDF'leri var.
-} Bu katman, Batı Avrupa alfabeleri dışındaki her harfi siyah bir kare olarak kopyalıyordu. Yalnızca Batı Avrupa harfleri olan dillerin PDF'leri korunur. Diğer PDF'ler okunur ve siyah kare içeren parçalar yeniden oluşturulur. Bir görüntü PDF'si kayıtlı OCR sözcüklerini kullanır. Bir PDF sayfası yeni bir OCR isteği alır.
-processing-update-pdf_text-runs = Aranabilir PDF parçaları, ardından yeniden oluşturulan PDF'lerin OCR metninin dizinlenmesi
+} Bu katman, Batı Avrupa alfabeleri dışındaki her harfi siyah bir kare olarak kopyalıyordu. Bu adım, siyah kare içeren veya dosyası olmayan her PDF parçasını işaretler. OCR adımı işaretli parçaları değiştirir. O zamana kadar önceki PDF kullanılabilir kalır.
+processing-update-pdf_text-runs = Aranabilir PDF parçalarının denetimi. OCR adımı işaretli parçaları onarır.
 processing-update-page_text-title = Dizine eklenen sayfa metni
 processing-update-page_text-explanation = Arama metni eksik dosyalar: { $count }. Bir sayfadaki denetim karakteri dizine eklenen metni sonlandırdı. Metnin tamamı dizine eklenir.
 processing-update-page_text-runs = Bu sayfaların arama dizini metni
@@ -874,7 +874,7 @@ automatic-ocr-models = OCR modelleri
 automatic-ocr-reason = Neden
 automatic-ocr-truncated = Tanı listesi eksik.
 automatic-ocr-presence = Yayımlanmış OCR metni var
-automatic-ocr-policy = OCR, her uygun sayfanın algılanan yazı sistemi ve diline göre kurulu modelleri seçer. Önce Tesseract, kapsayamadığı yazı sistemleri için EasyOCR kullanılır.
+automatic-ocr-policy = OCR her belgeyi, metninin çoğunun algılanan dilinde okur. Hiçbir dil açık değilse OCR, yazı sisteminin modelini kullanır. Önce Tesseract, kapsayamadığı yazı sistemleri için EasyOCR kullanılır.
 automatic-ocr-unknown = Geçerli bir yayım kaydedilmemiş. Eksik algılama ve başarısız işleme, yokluğu kanıtlamaz.
 automatic-ocr-retry = Neden düzeltildikten sonra eksik veya başarısız işi işleme güncellemeleriyle yeniden deneyin. Desteklenmeyen kapsam, uyumlu kurulu modeller gerektirir.
 automatic-ocr-state = { $state ->

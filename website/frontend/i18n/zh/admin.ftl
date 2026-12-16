@@ -791,7 +791,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = 表格读取、实体、信号、嵌入和两个索引
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = 需要自动 OCR 的文件数：{ $count }。检测到的语言中已有的 OCR 文本会保留，不再重新 OCR。其他页面使用检测到的语言的已安装模型进行 OCR。替换完成后，被取代的版本会被移除。
+processing-update-ocr-explanation = 需要 OCR、有多个 OCR 版本、有新的语言决定或有需要修复的可搜索 PDF 的文件数：{ $count }。OCR 按文档大部分文本的语言读取每个文档。没有明确的语言时，OCR 使用文字体系的模型。该语言中已有的 OCR 文本会保留。新文本完整后，其他 OCR 版本会被移除。
 processing-update-ocr-runs = OCR 和可搜索 PDF，然后是新文本的信号和索引。之后进行新文本的实体提取和嵌入。
 processing-update-ocr_detection-title = OCR 检测
 processing-update-ocr_detection-explanation = 缺少当前文本、文字体系或语言检测的文件数：{ $count }。每个符合条件的图像和 PDF 页面都以有界批次检查。
@@ -799,8 +799,8 @@ processing-update-ocr_detection-runs = 检测，然后是这些文件的搜索�
 processing-update-pdf_text-title = 可搜索 PDF 的文本
 processing-update-pdf_text-explanation = { $files ->
    *[other] { $count } 个文件的可搜索 PDF 使用旧的文本层。
-} 该文本层把西欧字母表以外的每个字母复制为黑色方块。只含西欧字母的语言的 PDF 保持不变。其他 PDF 会被读取，含黑色方块的部分会重新生成。图片 PDF 使用已保存的 OCR 单词。PDF 页面会发出新的 OCR 请求。
-processing-update-pdf_text-runs = 可搜索 PDF 的部分，然后为重新生成的 PDF 的 OCR 文本建立索引
+} 该文本层把西欧字母表以外的每个字母复制为黑色方块。此步骤标记每个含黑色方块或缺少文件的 PDF 部分。OCR 步骤替换已标记的部分。在此之前，之前的 PDF 仍可使用。
+processing-update-pdf_text-runs = 检查可搜索 PDF 的部分。OCR 步骤修复已标记的部分。
 processing-update-page_text-title = 已索引页面文本
 processing-update-page_text-explanation = 搜索文本不完整的文件数：{ $count }。页面中的控制字符截断了已索引文本。系统将索引完整文本。
 processing-update-page_text-runs = 这些页面的搜索索引文本
@@ -852,7 +852,7 @@ automatic-ocr-models = OCR 模型
 automatic-ocr-reason = 原因
 automatic-ocr-truncated = 诊断列表不完整。
 automatic-ocr-presence = 具有已发布的 OCR 文本
-automatic-ocr-policy = OCR 根据每个符合条件页面检测到的文字体系和语言选择已安装的模型。优先使用 Tesseract，其无法覆盖的文字体系由 EasyOCR 处理。
+automatic-ocr-policy = OCR 按文档大部分文本检测到的语言读取每个文档。没有明确的语言时，OCR 使用文字体系的模型。优先使用 Tesseract，其无法覆盖的文字体系由 EasyOCR 处理。
 automatic-ocr-unknown = 尚未记录当前发布结果。缺少检测或处理失败不代表没有文本。
 automatic-ocr-retry = 修正原因后，使用处理更新重试不完整或失败的工作。不支持的覆盖情况需要兼容的已安装模型。
 automatic-ocr-state = { $state ->

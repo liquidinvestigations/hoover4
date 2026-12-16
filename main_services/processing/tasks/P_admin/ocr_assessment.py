@@ -493,6 +493,11 @@ class Batch:
             candidates = [replace(item, ancestry=tuple(sorted(
                 ancestry[(item.engine, item.languages, page.page_id, page.digest)] for page in item.pages
                 if (item.engine, item.languages, page.page_id, page.digest) in ancestry))) for item in candidates]
+        relabelled = self._relabelled(h)
+        if relabelled:
+            candidates = [replace(item, relabelled=tuple(sorted(
+                (page.page_id, relabelled[(item.engine, item.languages, page.page_id, page.digest)]) for page in item.pages
+                if (item.engine, item.languages, page.page_id, page.digest) in relabelled))) for item in candidates]
         evidence = recovery.FileEvidence(self.cd, h, kind, revision, eligible, tuple(detections), tuple(candidates),
                                          applied, tuple(sorted(self.published.get(h, ()))), ranges,
                                          marks=tuple(mark for mark in self.marks.get(h, [])
@@ -527,6 +532,34 @@ class Batch:
                         found[(entry["engine"], entry["languages"], int(page["page_id"]), origin["text_digest"])] = (
                             int(page["page_id"]), origin["engine"], origin["languages"], origin["candidate_id"],
                             origin["text_digest"])
+        return found
+
+
+    def _relabelled(self, h: str) -> dict:
+        """The original language set of adopted text stored under another set, by `(engine, languages, page_id, text_digest)`.
+
+        Recovery policy 1 adopted a candidate under the detected language, so `eng+deu` text
+        has `deu` output, parts and results. The `adopted` entries of the stored outputs keep
+        `original_languages`. A chain of such adoptions resolves to the first set.
+        """
+        found = {}
+        for plan in self.plans.get(h, []):
+            for _, output in self.outputs.get((h, plan["plan_digest"]), []):
+                if "engine" not in output or "languages" not in output:
+                    continue
+                texts = {int(number): text for number, text in output.get("pages") or []}
+                for entry in output.get("adopted") or []:
+                    original, page = entry.get("original_languages") or "", int(entry.get("page") or 0)
+                    if not original or page not in texts or \
+                            recovery.language_set(original) == recovery.language_set(output["languages"]):
+                        continue
+                    found[(output["engine"], output["languages"], page, recovery.text_digest(texts[page]))] = original
+        for key in found:
+            engine, _, page, text = key
+            seen = {key}
+            while (engine, found[key], page, text) in found and (engine, found[key], page, text) not in seen:
+                seen.add((engine, found[key], page, text))
+                found[key] = found[(engine, found[key], page, text)]
         return found
 
 

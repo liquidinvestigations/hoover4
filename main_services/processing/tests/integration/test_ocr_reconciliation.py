@@ -175,7 +175,7 @@ def test_an_equal_image_result_keeps_its_text_without_ocr(collection, tmp_path, 
         assert client.query("SELECT count() FROM raw_ocr_results").result_rows[0][0] == 1
 
 
-def test_fx4_a_legacy_result_of_two_languages_is_replaced_by_one_label(collection, tmp_path, monkeypatch):
+def test_a_legacy_result_of_two_languages_is_replaced_by_one_label(collection, tmp_path, monkeypatch):
     services = Services(monkeypatch, {1: "de"})
     with clickhouse.get_collection_client(collection) as client:
         seed_image(client, [("tesseract", "eng+deu", GERMAN, [])], [(ocr_extracted_by("tesseract", "eng+deu"), GERMAN)])
@@ -294,7 +294,7 @@ def test_image_pdf_is_rebuilt_from_word_boxes_without_ocr(collection, bucket, tm
 
 @pytest.mark.parametrize("problem", ["missing", "truncated", "wrong_owner"])
 def test_an_unusable_artifact_gets_new_ocr(collection, bucket, tmp_path, monkeypatch, problem):
-    """D1: an earlier result whose searchable image PDF cannot be kept or built again gets new OCR."""
+    """An earlier result whose searchable image PDF cannot be kept or built again gets new OCR."""
     from tasks.P3_parse_files.pdf_parts import write_row
     services = Services(monkeypatch, {1: "en"}, searchable=True)
     key = "derived/ocr-pdf/dataset/image/tesseract+eng.pdf" if problem != "wrong_owner" else "derived/ocr-pdf/other/x.pdf"

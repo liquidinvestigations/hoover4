@@ -145,7 +145,7 @@ def test_preview_parts_cannot_supply_the_original(boundaries):
 def test_missing_artifact_is_reported_without_repair(boundaries):
     objects = FakeObjects({})
     report = run(FakeClient(), objects, check_objects=10)
-    # A missing searchable page gets new OCR (D1). It is reported as a repair.
+    # A missing searchable page gets new OCR. It is reported as a repair.
     assert report["missing_evidence"] == {} and report["repairs"] == {"artifact_missing": 2}
     assert "unresolved" not in report["files"]["by_action"]
 
@@ -263,3 +263,16 @@ def test_retained_ancestry_comes_from_the_stored_plans():
     plan = dict(plan=dict(pages=[dict(page_id=2, retained=[dict(engine="tesseract", languages="eng", retained=origin)])]))
     batch = _batch(plans={"h": [plan]})
     assert batch._ancestry("h") == {("tesseract", "eng", 2, "d"): (2, "tesseract", "deu", "first", "d")}
+
+
+def test_relabelled_adoptions_resolve_to_the_original_language_set():
+    # Policy 1 adopted `eng+deu` text of page 1 under `deu`. Page 2 is a true `deu` adoption.
+    output = dict(engine="tesseract", languages="deu", pages=[[1, WORDS], [2, "Andere Seite"]],
+                  adopted=[dict(page=1, original_languages="eng+deu"), dict(page=2, original_languages="deu")])
+    # A later relabelling of the same text from `deu` to `fra` resolves to the first set.
+    later = dict(engine="tesseract", languages="fra", pages=[[1, WORDS]], adopted=[dict(page=1, original_languages="deu")])
+    batch = _batch(plans={"h": [dict(plan_digest="p1"), dict(plan_digest="p2")]},
+                   outputs={("h", "p1"): [("o1", output)], ("h", "p2"): [("o2", later)]})
+    digest = r.text_digest(WORDS)
+    assert batch._relabelled("h") == {("tesseract", "deu", 1, digest): "eng+deu",
+                                      ("tesseract", "fra", 1, digest): "eng+deu"}

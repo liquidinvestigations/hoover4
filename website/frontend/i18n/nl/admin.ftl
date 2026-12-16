@@ -808,7 +808,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Tabellen lezen, entiteiten, signalen, inbeddingen en beide indexen
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Bestanden die automatische OCR nodig hebben: { $count }. Eerdere OCR-tekst in de gedetecteerde taal blijft behouden zonder nieuwe OCR. De andere pagina’s krijgen OCR met het geïnstalleerde model van de gedetecteerde taal. Oude varianten worden verwijderd wanneer de vervanging volledig is.
+processing-update-ocr-explanation = Bestanden die OCR nodig hebben, meer dan één OCR-versie hebben, een nieuwe taalbeslissing hebben of een doorzoekbare pdf hebben om te herstellen: { $count }. OCR leest elk document in de taal van het grootste deel van de tekst. Als geen taal duidelijk is, gebruikt OCR het model van het schrift. Eerdere OCR-tekst in die taal blijft behouden. Andere OCR-versies worden verwijderd wanneer de nieuwe tekst volledig is.
 processing-update-ocr-runs = OCR en doorzoekbare PDF's, daarna signalen en indexering van de nieuwe tekst. Entiteitsextractie en embedding van de nieuwe tekst volgen.
 processing-update-ocr_detection-title = OCR-detectie
 processing-update-ocr_detection-explanation = Bestanden zonder huidige tekst-, schrift- of taaldetectie: { $count }. Elke geschikte afbeelding en PDF-pagina wordt in begrensde batches onderzocht.
@@ -817,8 +817,8 @@ processing-update-pdf_text-title = Tekst van doorzoekbare pdf's
 processing-update-pdf_text-explanation = { $files ->
     [one] { $count } bestand heeft doorzoekbare pdf's met een eerdere tekstlaag.
    *[other] { $count } bestanden hebben doorzoekbare pdf's met een eerdere tekstlaag.
-} Die laag kopieerde elke letter buiten de West-Europese alfabetten als een zwart vierkant. Pdf's van talen met alleen West-Europese letters blijven ongewijzigd. De andere pdf's worden gelezen, en de delen met zwarte vierkanten worden opnieuw gemaakt. Een afbeeldings-pdf gebruikt de opgeslagen OCR-woorden. Een pdf-pagina krijgt een nieuw OCR-verzoek.
-processing-update-pdf_text-runs = Delen van doorzoekbare pdf's, daarna de indexering van de OCR-tekst van de opnieuw gemaakte pdf's
+} Die laag kopieerde elke letter buiten de West-Europese alfabetten als een zwart vierkant. Deze stap markeert elk pdf-deel met zwarte vierkanten of zonder zijn bestand. De OCR-stap vervangt de gemarkeerde delen. Tot dan blijft de eerdere pdf beschikbaar.
+processing-update-pdf_text-runs = Een controle van de delen van doorzoekbare pdf's. De OCR-stap herstelt de gemarkeerde delen.
 processing-update-page_text-title = Geïndexeerde paginatekst
 processing-update-page_text-explanation = Bestanden met onvolledige zoektekst: { $count }. Een besturingsteken op een pagina beëindigde de geïndexeerde tekst. De volledige tekst wordt geïndexeerd.
 processing-update-page_text-runs = Zoekindextekst van deze pagina's
@@ -875,7 +875,7 @@ automatic-ocr-models = OCR-modellen
 automatic-ocr-reason = Reden
 automatic-ocr-truncated = De diagnoselijst is onvolledig.
 automatic-ocr-presence = Heeft gepubliceerde OCR-tekst
-automatic-ocr-policy = OCR kiest geïnstalleerde modellen op basis van het gedetecteerde schrift en de taal van elke geschikte pagina. Tesseract komt eerst, EasyOCR dekt overige ondersteunde schriften.
+automatic-ocr-policy = OCR leest elk document in de gedetecteerde taal van het grootste deel van de tekst. Als geen taal duidelijk is, gebruikt OCR het model van het schrift. Tesseract komt eerst, EasyOCR dekt overige ondersteunde schriften.
 automatic-ocr-unknown = Er is geen huidige publicatie vastgelegd. Ontbrekende detectie en mislukte verwerking bewijzen geen afwezigheid.
 automatic-ocr-retry = Gebruik verwerkingsupdates om onvolledig of mislukt werk opnieuw uit te voeren nadat de oorzaak is verholpen. Niet-ondersteunde dekking vereist geschikte geïnstalleerde modellen.
 automatic-ocr-state = { $state ->

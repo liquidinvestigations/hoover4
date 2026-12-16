@@ -1,9 +1,7 @@
-"""Repair of searchable PDF parts and earlier text under D6, with real collection storage.
+"""Repair of searchable PDF parts, and earlier text of pages without usable detection, with real collection storage.
 
 The OCR clients are substituted and count every request (see `test_ocr_reconciliation`).
 """
-
-from pathlib import Path
 
 import pytest
 
@@ -13,12 +11,13 @@ from tasks.text_sources import pdf_ocr_extracted_by
 from .test_ocr_reconciliation import (GERMAN, Services, bucket, pdf_scope, published_plan, seed_pdf,  # noqa: F401
                                       text_rows)
 from .test_table_publication_receipts import collection  # noqa: F401 -- pytest fixture
+from .text_layer_pdfs import layer1_pdf, layer2_pdf
 
 pytestmark = pytest.mark.integration
 
 ENGLISH = "The quick brown fox jumps over the lazy dog"
-#: The FX3 PDFs of plan 110 (`tmp/fx3/build.sh`), copied into the read-only test data of the worker.
-FX3 = Path("/testdata/generated/p110/w3/objects")
+#: The text of the Russian test page: Cyrillic words and one Latin word.
+RUSSIAN = ["Привет мир", "hello"]
 
 
 def _parts(client):
@@ -26,7 +25,7 @@ def _parts(client):
                         "WHERE hash = 'pdf' AND is_deleted = 0 ORDER BY languages").result_rows
 
 
-def test_fx5a_a_page_that_does_not_render_keeps_its_earlier_text(collection, bucket, tmp_path, monkeypatch):
+def test_a_page_that_does_not_render_keeps_its_earlier_text(collection, bucket, tmp_path, monkeypatch):
     services = Services(monkeypatch, {1: "en", 2: "en"}, searchable=True)
     rendered = ocr_detection.render_page
 
@@ -55,7 +54,7 @@ def test_fx5a_a_page_that_does_not_render_keeps_its_earlier_text(collection, buc
         assert client.query("SELECT count() FROM ocr_detection WHERE hash = 'pdf' AND page_id = 1").result_rows[0][0] == 1
 
 
-def test_fx5a_a_page_that_does_not_render_without_earlier_text_fails_and_keeps_the_output(
+def test_a_page_that_does_not_render_without_earlier_text_fails_and_keeps_the_output(
         collection, bucket, tmp_path, monkeypatch):
     from temporalio.exceptions import ApplicationError
     Services(monkeypatch, {1: "en", 2: "en"}, searchable=True)
@@ -75,7 +74,7 @@ def test_fx5a_a_page_that_does_not_render_without_earlier_text_fails_and_keeps_t
         assert text_rows(client, "pdf") == before
 
 
-def test_fx5b_an_undecodable_page_without_a_valid_layer_is_waived(collection, bucket, tmp_path, monkeypatch):
+def test_an_undecodable_page_without_a_valid_layer_is_waived(collection, bucket, tmp_path, monkeypatch):
     from database.s3 import get_s3_client
     services = Services(monkeypatch, {1: "en", 2: "en"}, searchable=True)
     detect = services.detect
@@ -120,24 +119,25 @@ def test_a_marked_part_gets_new_ocr_and_its_mark_is_repaired(collection, bucket,
 
 
 def test_the_pdf_text_scan_marks_defective_parts_and_settles(collection, bucket, tmp_path, monkeypatch):
-    """FX3: a layer 1 part with black squares is marked. The control is promoted. A tombstone is marked."""
+    """A layer 1 part with black squares is marked. The layer 2 control is promoted. A tombstone is marked."""
     from database.s3 import get_s3_client
     from tasks.P3_parse_files.pdf_parts import write_row
     from tasks.P_admin.updates import pdf_text_layer
-    if not (FX3 / "fx3-layer1.pdf").exists():
-        pytest.skip("the FX3 PDFs are absent")
+    pdfs = {"layer1.pdf": layer1_pdf(RUSSIAN), "layer2.pdf": layer2_pdf(RUSSIAN)}
+    for name, data in pdfs.items():
+        (tmp_path / name).write_bytes(data)
     target = {"image_pairs": [], "pdf_pairs": ["tesseract|rus"]}
     storage = get_s3_client()
     with clickhouse.get_collection_client(collection) as client:
-        for h, name, texts in (("fx3", "fx3-layer1.pdf", ["Привет мир"]), ("control", "fx3-control-layer2.pdf", ["Привет"]),
-                               ("western", "fx3-layer1.pdf", ["hello"]), ("tomb", "fx3-layer1.pdf", ["Привет"])):
+        for h, name, texts in (("defective", "layer1.pdf", ["Привет мир"]), ("control", "layer2.pdf", ["Привет"]),
+                               ("western", "layer1.pdf", ["hello"]), ("tomb", "layer1.pdf", ["Привет"])):
             client.insert("vfs_files", [["dataset", "", f"/{h}.pdf", h]],
                           column_names=["collection_dataset", "container_hash", "path", "hash"])
             key = f"derived/ocr-pdf/dataset/{h}/tesseract+rus.pdf"
-            storage.fput_object(bucket, key, str(FX3 / name), content_type="application/pdf")
+            storage.fput_object(bucket, key, str(tmp_path / name), content_type="application/pdf")
             write_row(client, "pdf_ocr_parts", dict(collection_dataset="dataset", hash=h, source_kind="original",
                 engine="tesseract", languages="rus", segmentation=1, part_index=1, first_page=1, last_page=1,
-                blob_key=key, size_bytes=(FX3 / name).stat().st_size, page_numbers=[1], page_texts=texts,
+                blob_key=key, size_bytes=len(pdfs[name]), page_numbers=[1], page_texts=texts,
                 borrows_source=0, text_layer=1, is_deleted=int(h == "tomb")))
         # An earlier version of the step left a tombstone (`text_layer = 0`).
         client.command("INSERT INTO pdf_ocr_parts SELECT * REPLACE (1 AS is_deleted, 0 AS text_layer, "
@@ -151,12 +151,12 @@ def test_the_pdf_text_scan_marks_defective_parts_and_settles(collection, bucket,
             return pdf_text_layer.read_layer(bucket, key)
         counts = pdf_text_layer.scan_parts(client, collection, "dataset", target, read=read)
         assert counts["marked_parts"] == 1 and counts["kept_parts"] == 2 and counts["marked_tombstones"] == 1
-        assert sorted(key.split("/")[3] for key in reads) == ["control", "fx3"]
+        assert sorted(key.split("/")[3] for key in reads) == ["control", "defective"]
         marks = client.query("SELECT hash, reason, state FROM ocr_repair_marks FINAL ORDER BY hash").result_rows
-        assert marks == [("fx3", "text_layer_defective", "open"), ("tomb", "text_layer_defective", "open")]
+        assert marks == [("defective", "text_layer_defective", "open"), ("tomb", "text_layer_defective", "open")]
         assert pdf_text_layer.unmarked_parts(client, "dataset", target) == {"old_parts": 0, "unmarked_tombstones": 0}
         # The marked part stays live with its old layer, so its download stays available.
-        assert client.query("SELECT text_layer FROM pdf_ocr_parts FINAL WHERE hash = 'fx3' AND is_deleted = 0"
+        assert client.query("SELECT text_layer FROM pdf_ocr_parts FINAL WHERE hash = 'defective' AND is_deleted = 0"
                             ).result_rows == [(1,)]
         # A second scan reads nothing and writes no mark.
         assert pdf_text_layer.scan_parts(client, collection, "dataset", target, read=read)["files"] == 0
@@ -165,3 +165,25 @@ def test_the_pdf_text_scan_marks_defective_parts_and_settles(collection, bucket,
         assert admin.repair_revision(client, "dataset")
         reader = admin._Reader(client)
         assert admin.repair_rows(reader, "dataset") == []  # no row: the files are no OCR sources here
+
+
+def test_the_repair_revision_reads_the_newest_row_of_each_mark(collection):
+    from tasks.ocr_repair_marks import REPAIRED, write_marks
+    from tasks.P_admin import automatic_ocr as admin
+    first, second = (dict(collection_dataset="dataset", hash=h, source_kind="original", engine="tesseract",
+                          languages="eng", segmentation=1, part_index=1, blob_key=f"derived/{h}.pdf", size_bytes=1,
+                          publication_epoch=1, reason="object_missing") for h in ("first", "second"))
+    with clickhouse.get_collection_client(collection) as client:
+        write_marks(client, [first])
+        older = admin.repair_revision(client, "dataset")
+        write_marks(client, [second])
+        newer = admin.repair_revision(client, "dataset")
+        assert older and newer > older
+        # The newest open mark is repaired: the value is the revision of the mark that stays open.
+        write_marks(client, [second], state=REPAIRED)
+        assert admin.repair_revision(client, "dataset") == older
+        # A merge leaves the value unchanged.
+        client.command("OPTIMIZE TABLE ocr_repair_marks FINAL")
+        assert admin.repair_revision(client, "dataset") == older
+        write_marks(client, [first], state=REPAIRED)
+        assert admin.repair_revision(client, "dataset") == ""

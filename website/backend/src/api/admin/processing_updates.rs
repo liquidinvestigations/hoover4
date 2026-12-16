@@ -102,6 +102,11 @@ fn step_state(
     if check.pending_files > 0 { UpdateStepState::Waiting } else { UpdateStepState::UpToDate }
 }
 
+/// A check that could not count shows as failed, with its message, until a check counts.
+fn with_check_error(state: UpdateStepState, check_error: &str) -> UpdateStepState {
+    if !check_error.is_empty() && state != UpdateStepState::Running { UpdateStepState::Failed } else { state }
+}
+
 /// The stored state of one scope.
 pub async fn read_view(scope_kind: &str, scope_id: &str, collectionname: &str) -> anyhow::Result<ProcessingUpdatesView> {
     let client = get_global_client();
@@ -185,7 +190,8 @@ pub async fn read_view(scope_kind: &str, scope_id: &str, collectionname: &str) -
         let detail: serde_json::Value = serde_json::from_str(&check.detail).unwrap_or_default();
         let text = |key: &str| detail.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         let attempt = newest.get(&check.step_id).copied();
-        let state = step_state(&check.step_id, check, applied.get(&check.step_id), attempt);
+        let check_error = text("check_error");
+        let state = with_check_error(step_state(&check.step_id, check, applied.get(&check.step_id), attempt), &check_error);
         ordered.push((
             detail.get("order").and_then(|v| v.as_i64()).unwrap_or(99),
             UpdateStepView {
@@ -208,6 +214,7 @@ pub async fn read_view(scope_kind: &str, scope_id: &str, collectionname: &str) -
                     .and_then(|v| v.as_array())
                     .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                     .unwrap_or_default(),
+                check_error,
             },
         ));
     }
@@ -386,6 +393,13 @@ mod tests {
         assert_eq!(step_state("ocr", &check("F", 4), None, Some(&cancelled)), UpdateStepState::Cancelled);
         let failed_old = attempt("OLD", "failed", "errored");
         assert_eq!(step_state("ocr", &check("F", 4), None, Some(&failed_old)), UpdateStepState::Waiting);
+    }
+
+    #[test]
+    fn a_check_that_could_not_count_shows_as_failed() {
+        assert_eq!(with_check_error(UpdateStepState::UpToDate, "File h has OCR output"), UpdateStepState::Failed);
+        assert_eq!(with_check_error(UpdateStepState::Running, "File h has OCR output"), UpdateStepState::Running);
+        assert_eq!(with_check_error(UpdateStepState::UpToDate, ""), UpdateStepState::UpToDate);
     }
 
     #[test]

@@ -799,7 +799,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = テーブルの読み取り、エンティティ、シグナル、埋め込み、両方のインデックス
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = 自動 OCR が必要なファイル数：{ $count }。検出された言語の既存の OCR テキストは、新しい OCR なしで保持されます。その他のページは、検出された言語のインストール済みモデルで OCR されます。置換が完了すると、旧版は削除されます。
+processing-update-ocr-explanation = OCR が必要なファイル、OCR の版が複数あるファイル、言語の判定が新しくなったファイル、修復が必要な検索可能な PDF があるファイルの数：{ $count }。OCR は各文書を、テキストの大部分の言語で読み取ります。言語が明確でない場合、OCR は文字体系のモデルを使います。その言語の既存の OCR テキストは保持されます。新しいテキストが完成すると、ほかの OCR の版は削除されます。
 processing-update-ocr-runs = OCRと検索可能なPDF、続いて新しいテキストのシグナルとインデックス作成。その後、新しいテキストのエンティティの抽出と埋め込みが続きます。
 processing-update-ocr_detection-title = OCR検出
 processing-update-ocr_detection-explanation = 現在のテキスト、文字体系、言語の検出がないファイル数：{ $count }。対象の全画像と PDF ページを上限のあるバッチで調べます。
@@ -807,8 +807,8 @@ processing-update-ocr_detection-runs = 検出、続いてこれらのファイ�
 processing-update-pdf_text-title = 検索可能な PDF のテキスト
 processing-update-pdf_text-explanation = { $files ->
    *[other] 以前のテキストレイヤーを持つ検索可能な PDF のファイルが { $count } 個あります。
-} そのレイヤーは、西ヨーロッパのアルファベット以外の文字をすべて黒い四角としてコピーしていました。西ヨーロッパの文字だけを使う言語の PDF はそのまま残ります。ほかの PDF は読み込まれ、黒い四角がある部分は作り直されます。画像の PDF は保存された OCR の単語を使います。PDF のページには新しい OCR 要求が送られます。
-processing-update-pdf_text-runs = 検索可能な PDF の部分、その後作り直した PDF の OCR テキストのインデックス作成
+} そのレイヤーは、西ヨーロッパのアルファベット以外の文字をすべて黒い四角としてコピーしていました。このステップは、黒い四角がある PDF の部分と、ファイルがない PDF の部分に印を付けます。OCR のステップが印の付いた部分を置き換えます。それまでは、以前の PDF を引き続き利用できます。
+processing-update-pdf_text-runs = 検索可能な PDF の部分の確認。OCR のステップが印の付いた部分を修復します。
 processing-update-page_text-title = インデックス済みのページテキスト
 processing-update-page_text-explanation = 検索テキストが不完全なファイル数：{ $count }。ページ内の制御文字でインデックス済みテキストが途切れています。全文をインデックスします。
 processing-update-page_text-runs = これらのページの検索インデックステキスト
@@ -860,7 +860,7 @@ automatic-ocr-models = OCR モデル
 automatic-ocr-reason = 理由
 automatic-ocr-truncated = 診断一覧は不完全です。
 automatic-ocr-presence = 公開済み OCR テキストがある
-automatic-ocr-policy = OCR は対象ページごとに検出した文字体系と言語からインストール済みモデルを選びます。Tesseract を優先し、未対応の文字体系には EasyOCR を使います。
+automatic-ocr-policy = OCR は各文書を、テキストの大部分で検出された言語で読み取ります。言語が明確でない場合、OCR は文字体系のモデルを使います。Tesseract を優先し、未対応の文字体系には EasyOCR を使います。
 automatic-ocr-unknown = 現在の公開結果は記録されていません。検出の欠落や処理失敗はテキストの不在を示しません。
 automatic-ocr-retry = 原因を修正した後、処理更新で不完全または失敗した作業を再試行してください。未対応の処理範囲には互換性のあるインストール済みモデルが必要です。
 automatic-ocr-state = { $state ->

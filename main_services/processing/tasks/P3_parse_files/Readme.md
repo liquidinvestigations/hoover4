@@ -173,6 +173,7 @@ It reads the stored OCR output of the file with the reader of `assess-ocr-recove
 The classifier computes the decision of the file once. Its passes are the required passes of every page with text.
 A page keeps earlier text only when the engine and the sorted language set of the result equal a required pass.
 Adoption never relabels a result. A legacy `eng+deu` result, or a `deu` result for a required `eng` pass, is replaced with new OCR.
+The language set of a page is its original set through its adoption ancestry. Recovery policy 1 stored adopted `eng+deu` text as `deu`, and the `adopted` entries of its outputs keep `original_languages`. Such text does not match a `deu` pass and gets new OCR.
 The plan records the original engine and language set, the reason, and the candidate content digest.
 Each required pass is decided alone. An adopted pass leaves the other required passes of the page in `passes`.
 Successful detection without text replaces earlier OCR text with an empty result.
@@ -188,15 +189,15 @@ A stored part whose OCR pages differ, for example after a page is no longer elig
 The artifact of a part of an automatic output is the assembled output, else the recognition output, as in publication.
 Automatic publication deletes no object, so a referenced object stays.
 
-An accepted page whose searchable page is missing, truncated, of another owner, marked for a repair, waived, or a text layer 1 page with a character outside Windows-1252 gets new OCR for that pass (D1).
+An accepted page whose searchable page is missing, truncated, of another owner, marked for a repair, waived, or a text layer 1 page with a character outside Windows-1252 gets new OCR for that pass.
 The plan diagnostics list such a candidate in `defective` with its reason.
 
 ### Earlier text of a page that cannot be read again
 
-A page whose current detection is undecodable (`model = undecodable`), or that does not render for detection, keeps usable earlier text of the same source revision, source kind and physical page (D6).
+A page whose current detection is undecodable (`model = undecodable`), or that does not render for detection, keeps usable earlier text of the same source revision, source kind and physical page.
 Detection stores the rows of the pages that render and raises `NotDetectable` with the other pages, and execution plans those pages without text.
 The classifier chooses an exact match of the required pass first, then a candidate whose label is published now, then the candidate rank and identity.
-A document with a voted pass publishes the text in its base pass. A document without votes keeps the identity of the earlier text.
+A ready file decision publishes the text in its base pass, also the `Latin` fallback of a document without votes. Only a file decision without a pass keeps the identity of the earlier text.
 The plan page holds the entry in `retained`, with the original engine, languages, candidate, page and text digest. A later adoption keeps that origin.
 Retained text is not a recognition result, so a later page with current detection never adopts retained text of another identity.
 A valid searchable page of the earlier text is kept. Without one, the part keeps the source page and `pdf_ocr_parts.waived_pages` lists the page. An image keeps no searchable PDF.

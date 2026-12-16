@@ -219,8 +219,8 @@ def test_a_windows_1252_page_with_layer_1_is_kept_and_another_character_is_repai
     control = pdf({1: "The quick brown fox jumps"}, languages="eng", artifacts=(layer1,))
     item = page(r.classify_file(evidence([control], found, kind="original"), CONTRACT))
     assert item.action == r.REUSE_TEXT and not item.defective
-    fx3d = pdf({1: "The quick brown fox Привет"}, languages="eng", artifacts=(layer1,))
-    item = page(r.classify_file(evidence([fx3d], found, kind="original"), CONTRACT))
+    mixed = pdf({1: "The quick brown fox Привет"}, languages="eng", artifacts=(layer1,))
+    item = page(r.classify_file(evidence([mixed], found, kind="original"), CONTRACT))
     assert item.action == r.NEW_OCR and item.reason == "text_layer_defective"
 
 
@@ -289,7 +289,7 @@ def test_undecodable_image_keeps_earlier_text_with_its_provenance():
     item = page(r.classify_file(evidence([candidate], [detect(**UNDECODABLE)]), CONTRACT))
     assert item.action == r.REUSE_TEXT and item.reason == "retained_undecodable"
     accepted = item.accepted[0]
-    # No vote: the text keeps its own identity (D6 rule 5).
+    # An undecodable image has no pass, so the text keeps its own identity.
     assert (accepted.engine, accepted.canonical_languages, accepted.extracted_by) == (
         "tesseract", "deu", "ocr_tesseract_deu")
     assert accepted.retained == dict(engine="tesseract", languages="deu", candidate_id=candidate.candidate_id,
@@ -356,6 +356,33 @@ def test_a_document_without_votes_keeps_the_identity_of_the_earlier_text():
     candidate = pdf({1: WORDS}, languages="deu")
     item = page(r.classify_file(evidence([candidate], [detect(1, **UNDECODABLE)], kind="original"), CONTRACT))
     assert item.accepted[0].extracted_by == "pdfocr_tesseract_deu"
+
+
+def test_a_document_without_votes_puts_earlier_text_into_the_latin_fallback():
+    # Page 1 has text without a resolved script, so the decision is the `Latin` fallback.
+    found = [detect(1, language="und", script="", model="", boxes=0), detect(2, **UNDECODABLE)]
+    candidate = pdf({2: WORDS}, languages="deu")
+    result = r.classify_file(evidence([candidate], found, kind="original", eligible=(1, 2), ranges=((1, 2),)), CONTRACT)
+    assert page(result, 1).planned == [dict(engine="tesseract", languages="Latin")]
+    accepted = page(result, 2).accepted[0]
+    # One Tesseract label for the file: the retained text goes into the fallback pass.
+    assert accepted.extracted_by == "pdfocr_tesseract_Latin" and accepted.retained["languages"] == "deu"
+
+
+def test_text_that_policy_1_relabelled_does_not_match_its_stored_language():
+    # Policy 1 adopted `eng+deu` text under `deu`. Its original set is `eng+deu`.
+    artifact = r.Artifact("b", "derived/ocr-pdf/c_ds/h/x.pdf", 1, 1, 10, r.ARTIFACT_PRESENT, 2)
+    relabelled = replace(pdf({1: WORDS}, languages="deu", artifacts=(artifact,)), relabelled=((1, "eng+deu"),))
+    item = page(r.classify_file(evidence([relabelled], kind="original"), CONTRACT))
+    assert item.action == r.NEW_OCR and item.replaced == [relabelled.candidate_id] and not item.accepted
+    assert item.planned == [dict(engine="tesseract", languages="deu")]
+    # A true `deu` recognition still matches.
+    recognized = pdf({1: WORDS}, languages="deu", artifacts=(artifact,))
+    item = page(r.classify_file(evidence([recognized], kind="original"), CONTRACT))
+    assert item.action == r.REUSE_TEXT and item.accepted[0].candidate_id == recognized.candidate_id
+    # Retained under another cause, the provenance names the original set.
+    retained = page(r.classify_file(evidence([relabelled], [detect(**UNDECODABLE)], kind="original"), CONTRACT))
+    assert retained.accepted[0].retained["languages"] == "eng+deu"
 
 
 def test_a_later_successful_detection_replaces_retained_text():

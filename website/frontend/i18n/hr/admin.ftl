@@ -817,7 +817,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Čitanje tablica, entiteti, signali, ugrađivanja i oba indeksa
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Datoteke koje trebaju automatski OCR: { $count }. Prethodni OCR tekst na otkrivenom jeziku zadržava se bez novog OCR-a. Ostale stranice dobivaju OCR s instaliranim modelom otkrivenog jezika. Prethodne inačice uklanjaju se kada je zamjena potpuna.
+processing-update-ocr-explanation = Datoteke kojima treba OCR, koje imaju više od jedne OCR inačice, koje imaju novu odluku o jeziku ili koje imaju pretraživi PDF za popravak: { $count }. OCR čita svaki dokument na jeziku većine njegova teksta. Kada nijedan jezik nije jasan, OCR koristi model pisma. Prethodni OCR tekst na tom jeziku se zadržava. Ostale OCR inačice uklanjaju se kada je novi tekst potpun.
 processing-update-ocr-runs = OCR i PDF-ovi s mogućnošću pretraživanja, zatim signali i indeksiranje novog teksta. Slijede izdvajanje entiteta i ugrađivanje novog teksta.
 processing-update-ocr_detection-title = OCR otkrivanje
 processing-update-ocr_detection-explanation = Datoteke bez trenutačnog otkrivanja teksta, pisma ili jezika: { $count }. Svaka prikladna slika i PDF stranica pregledava se u ograničenim skupinama.
@@ -827,8 +827,8 @@ processing-update-pdf_text-explanation = { $files ->
     [one] { $count } datoteka ima pretražive PDF-ove s ranijim slojem teksta.
     [few] { $count } datoteke imaju pretražive PDF-ove s ranijim slojem teksta.
    *[other] { $count } datoteka ima pretražive PDF-ove s ranijim slojem teksta.
-} Taj je sloj kopirao svako slovo izvan zapadnoeuropskih abeceda kao crni kvadrat. PDF-ovi jezika sa samo zapadnoeuropskim slovima ostaju nepromijenjeni. Ostali PDF-ovi se čitaju, a dijelovi s crnim kvadratima izrađuju se ponovno. PDF slike koristi spremljene OCR riječi. Stranica PDF-a dobiva novi OCR zahtjev.
-processing-update-pdf_text-runs = Dijelovi pretraživih PDF-ova, zatim indeksiranje OCR teksta ponovno izrađenih PDF-ova
+} Taj je sloj kopirao svako slovo izvan zapadnoeuropskih abeceda kao crni kvadrat. Ovaj korak označava svaki dio PDF-a s crnim kvadratima ili bez njegove datoteke. OCR korak zamjenjuje označene dijelove. Do tada prethodni PDF ostaje dostupan.
+processing-update-pdf_text-runs = Provjera dijelova pretraživih PDF-ova. OCR korak popravlja označene dijelove.
 processing-update-page_text-title = Indeksirani tekst stranica
 processing-update-page_text-explanation = Datoteke s nepotpunim tekstom za pretraživanje: { $count }. Kontrolni znak na stranici prekinuo je njezin indeksirani tekst. Indeksira se cijeli tekst.
 processing-update-page_text-runs = Tekst indeksa pretraživanja za ove stranice
@@ -890,7 +890,7 @@ automatic-ocr-models = OCR modeli
 automatic-ocr-reason = Razlog
 automatic-ocr-truncated = Dijagnostički popis nije potpun.
 automatic-ocr-presence = Ima objavljen OCR tekst
-automatic-ocr-policy = OCR odabire instalirane modele prema otkrivenom pismu i jeziku svake prikladne stranice. Prvo radi Tesseract, a EasyOCR pokriva preostala podržana pisma.
+automatic-ocr-policy = OCR čita svaki dokument na otkrivenom jeziku većine njegova teksta. Kada nijedan jezik nije jasan, OCR koristi model pisma. Prvo radi Tesseract, a EasyOCR pokriva preostala podržana pisma.
 automatic-ocr-unknown = Nema zabilježene trenutačne objave. Nedostatak otkrivanja i neuspjela obrada ne dokazuju odsutnost.
 automatic-ocr-retry = Nakon ispravka uzroka upotrijebite ažuriranja obrade za ponavljanje nepotpunog ili neuspjelog rada. Nepodržana pokrivenost zahtijeva kompatibilne instalirane modele.
 automatic-ocr-state = { $state ->

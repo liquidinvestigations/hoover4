@@ -806,7 +806,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Table reading, entities, signals, embedding, and both indexes
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = Files needing automatic OCR: { $count }. Earlier OCR text in the detected language is kept without new OCR. The other pages get OCR with the installed model of the detected language. Superseded variants are removed when the replacement is complete.
+processing-update-ocr-explanation = Files that need OCR, have more than one OCR version, have a new language decision, or have a searchable PDF to repair: { $count }. OCR reads each document in the language of most of its text. When no language is clear, OCR uses the model of the script. Earlier OCR text in that language is kept. Other OCR versions are removed when the new text is complete.
 processing-update-ocr-runs = OCR and searchable PDFs, then signals and indexing of the new text. Entity extraction and embedding of the new text follow.
 processing-update-ocr_detection-title = OCR detection
 processing-update-ocr_detection-explanation = Files without current text, script, or language detection: { $count }. Every eligible image and PDF page is examined in bounded batches.
@@ -815,8 +815,8 @@ processing-update-pdf_text-title = Searchable PDF text
 processing-update-pdf_text-explanation = { $files ->
     [one] { $count } file has searchable PDFs with an earlier text layer.
    *[other] { $count } files have searchable PDFs with an earlier text layer.
-} That layer copied each letter outside the Western European alphabets as a black square. PDFs of languages with only Western European letters are kept. The other PDFs are read, and the parts with black squares are built again. An image PDF uses the stored OCR words. A PDF page gets a new OCR request.
-processing-update-pdf_text-runs = Searchable PDF parts, then OCR text indexing of the rebuilt PDFs
+} That layer copied each letter outside the Western European alphabets as a black square. This step marks each PDF part with black squares or without its file. The OCR step replaces the marked parts. Until then, the earlier PDF stays available.
+processing-update-pdf_text-runs = A check of the searchable PDF parts. The OCR step repairs the marked parts.
 processing-update-page_text-title = Indexed page text
 processing-update-page_text-explanation = Files with incomplete search text: { $count }. A control character in a page ended its indexed text. The complete text is indexed.
 processing-update-page_text-runs = Search index text of these pages
@@ -873,7 +873,7 @@ automatic-ocr-models = OCR models
 automatic-ocr-reason = Reason
 automatic-ocr-truncated = The diagnostic list is incomplete.
 automatic-ocr-presence = Has published OCR text
-automatic-ocr-policy = OCR selects installed models from each eligible page’s detected script and language. Tesseract runs first, with EasyOCR for scripts it cannot cover.
+automatic-ocr-policy = OCR reads each document in the detected language of most of its text. When no language is clear, OCR uses the model of the script. Tesseract runs first, with EasyOCR for scripts it cannot cover.
 automatic-ocr-unknown = No current publication is recorded. Missing detection and failed processing do not establish absence.
 automatic-ocr-retry = Use processing updates to retry incomplete or failed work after its cause is corrected. Unsupported coverage requires compatible installed models.
 automatic-ocr-state = { $state ->

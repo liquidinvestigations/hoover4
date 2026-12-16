@@ -119,12 +119,13 @@ REPAIR = "repair"
 
 
 def repair_revision(client, cd: str) -> str:
-    """The revision of the newest repair mark written `open` in the dataset, or an empty string.
+    """The revision of the newest repair mark whose newest row is `open`, or an empty string.
 
-    A resolution writes another state and does not change it, so a repaired mark starts no
-    new count.
+    The newest row of each mark is resolved first (FINAL), so a merge of the table does not
+    change the value. A new mark raises it. A resolution of the newest open mark lowers it,
+    which starts one more count of the `ocr` step. That count selects no repaired mark.
     """
-    rows = client.query("SELECT max(revision) FROM ocr_repair_marks WHERE collection_dataset = {cd:String} "
+    rows = client.query("SELECT max(revision) FROM ocr_repair_marks FINAL WHERE collection_dataset = {cd:String} "
                         "AND state = 'open'", parameters={"cd": cd}).result_rows
     return str(rows[0][0]) if rows and rows[0][0] else ""
 
@@ -189,19 +190,23 @@ def duplicate_hashes(reader, cd: str) -> dict:
     return found
 
 
+class SourceKindConflict(RuntimeError):
+    """A file has live OCR output under two source kinds, so the OCR selection cannot select it."""
+
+
 def require_one_source_kind(reader, cd: str) -> None:
-    """Raise on the first hash with live OCR output under two source kinds in the dataset.
+    """Raise `SourceKindConflict` on the first hash with live OCR output under two source kinds in the dataset.
 
     The result key and the listing cursor hold no source kind, so such a hash cannot be
-    selected correctly.
+    selected correctly. `build_generation` checks this before it writes a generation row.
     """
     for table, column, live in (("pdf_ocr_results", "pdf_hash", "AND is_deleted = 0 "),
                                 ("pdf_ocr_parts", "hash", "AND is_deleted = 0 "), ("ocr_detection", "hash", "")):
         rows = reader.rows(f"SELECT {column} FROM {table} FINAL WHERE collection_dataset = {{cd:String}} {live}"
                            f"GROUP BY {column} HAVING uniqExact(source_kind) > 1 ORDER BY {column} LIMIT 1", {"cd": cd})
         if rows:
-            raise RuntimeError(f"File {rows[0][0]} has live OCR output under two source kinds in {table} of "
-                               f"{cd}. The OCR selection cannot select it.")
+            raise SourceKindConflict(f"File {rows[0][0]} has OCR output of the original file and of its preview "
+                                     f"in {table}. The OCR step cannot select the files of this dataset.")
 
 
 def _applied_plans(reader, cd: str, wanted: dict) -> list:
@@ -273,7 +278,6 @@ def selection_reasons(reader, cd: str, wanted: dict, installed: dict) -> dict:
 
     The source kind is the OCR source kind of the hash (`SOURCE_KIND_SQL`).
     """
-    require_one_source_kind(reader, cd)
     parameters = {"cd": cd, "caps": list(wanted["caps"])}
     reasons = {}
     for h, kind in reader.rows(f"SELECT hash, {SOURCE_KIND_SQL} FROM ({hash_sql()})", parameters):
@@ -317,15 +321,17 @@ def build_generation(client, cd: str, wanted: dict, revision: str, installed: di
     """Write a base generation: `building`, then one row for each source, then `complete`.
 
     Returns `{generation_id, rows, read_bytes, reasons}`. `reasons` counts the rows of each
-    reason.
+    reason. A file with output under two source kinds raises `SourceKindConflict` before the
+    `building` row, so a repeated check of the same failure writes no generation row.
     """
     from datetime import datetime, timezone
     from database.clickhouse import insert_durable
     target = target_digest(wanted)
     created = datetime.now(timezone.utc).replace(tzinfo=None)
     generation_id = f"{digest([cd, 'base', target, revision])[:16]}-{_now_us()}"
-    write_generation(client, cd, generation_id, "base", target, revision, "building", 0, created)
     reader = _Reader(client)
+    require_one_source_kind(reader, cd)
+    write_generation(client, cd, generation_id, "base", target, revision, "building", 0, created)
     reasons = selection_reasons(reader, cd, wanted, installed)
     rows = [[cd, generation_id, h, kind, sorted(found), "pending", _now_us()]
             for (h, kind), found in sorted(reasons.items())]

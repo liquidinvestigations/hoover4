@@ -808,7 +808,7 @@ processing-update-tables-explanation = { $files ->
 
 processing-update-tables-runs = Lettura delle tabelle, entità, segnali, vettori ed entrambi gli indici
 processing-update-ocr-title = OCR
-processing-update-ocr-explanation = File che richiedono OCR automatico: { $count }. Il testo OCR precedente nella lingua rilevata viene mantenuto senza un nuovo OCR. Le altre pagine ricevono l'OCR con il modello installato della lingua rilevata. Le varianti precedenti vengono rimosse quando la sostituzione è completa.
+processing-update-ocr-explanation = File che richiedono OCR, hanno più di una versione OCR, hanno una nuova decisione sulla lingua o hanno un PDF ricercabile da riparare: { $count }. L’OCR legge ogni documento nella lingua della maggior parte del suo testo. Quando nessuna lingua è chiara, l’OCR usa il modello della scrittura. Il testo OCR precedente in quella lingua viene mantenuto. Le altre versioni OCR vengono rimosse quando il nuovo testo è completo.
 processing-update-ocr-runs = OCR e PDF ricercabili, poi segnali e indicizzazione del nuovo testo. Seguono l'estrazione delle entità e l'embedding del nuovo testo.
 processing-update-ocr_detection-title = Rilevamento OCR
 processing-update-ocr_detection-explanation = File senza rilevamento corrente di testo, scrittura o lingua: { $count }. Ogni immagine e pagina PDF idonea viene esaminata in lotti limitati.
@@ -817,8 +817,8 @@ processing-update-pdf_text-title = Testo dei PDF ricercabili
 processing-update-pdf_text-explanation = { $files ->
     [one] { $count } file ha PDF ricercabili con un livello di testo precedente.
    *[other] { $count } file hanno PDF ricercabili con un livello di testo precedente.
-} Quel livello copiava ogni lettera fuori dagli alfabeti dell’Europa occidentale come un quadrato nero. I PDF delle lingue con sole lettere dell’Europa occidentale restano invariati. Gli altri PDF vengono letti e le parti con quadrati neri vengono create di nuovo. Un PDF di immagine usa le parole OCR salvate. Una pagina PDF riceve una nuova richiesta OCR.
-processing-update-pdf_text-runs = Parti dei PDF ricercabili, poi l’indicizzazione del testo OCR dei PDF ricreati
+} Quel livello copiava ogni lettera fuori dagli alfabeti dell’Europa occidentale come un quadrato nero. Questo passaggio contrassegna ogni parte di PDF con quadrati neri o senza il suo file. Il passaggio OCR sostituisce le parti contrassegnate. Fino ad allora, il PDF precedente resta disponibile.
+processing-update-pdf_text-runs = Un controllo delle parti dei PDF ricercabili. Il passaggio OCR ripara le parti contrassegnate.
 processing-update-page_text-title = Testo indicizzato delle pagine
 processing-update-page_text-explanation = File con testo di ricerca incompleto: { $count }. Un carattere di controllo in una pagina ha interrotto il testo indicizzato. Viene indicizzato il testo completo.
 processing-update-page_text-runs = Testo dell’indice di ricerca di queste pagine
@@ -875,7 +875,7 @@ automatic-ocr-models = Modelli OCR
 automatic-ocr-reason = Motivo
 automatic-ocr-truncated = L’elenco diagnostico è incompleto.
 automatic-ocr-presence = Contiene testo OCR pubblicato
-automatic-ocr-policy = L’OCR seleziona i modelli installati dalla scrittura e dalla lingua rilevate di ogni pagina idonea. Tesseract viene usato prima, EasyOCR per le scritture non coperte.
+automatic-ocr-policy = L’OCR legge ogni documento nella lingua rilevata della maggior parte del suo testo. Quando nessuna lingua è chiara, l’OCR usa il modello della scrittura. Tesseract viene usato prima, EasyOCR per le scritture non coperte.
 automatic-ocr-unknown = Non è registrata alcuna pubblicazione corrente. Il rilevamento mancante e l’elaborazione non riuscita non dimostrano assenza.
 automatic-ocr-retry = Usare gli aggiornamenti di elaborazione per riprovare il lavoro incompleto o fallito dopo la correzione. La copertura non supportata richiede modelli installati compatibili.
 automatic-ocr-state = { $state ->
