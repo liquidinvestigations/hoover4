@@ -41,6 +41,24 @@ check("no time", col.parse_ts("no time here"), None)
 check("pipe table", col.mysql_rows("+---+\n| a | rt |\n| b | rt |\n+---+"), [["a", "rt"], ["b", "rt"]])
 check("tabs", col.mysql_rows("a\trt\nb\trt\n"), [["a", "rt"], ["b", "rt"]])
 
+# collect_cp1252_parts needs no OCR constant of the worker. It reads every pass, because the
+# stored page texts decide the shortcut of the `pdf_text` step, not the language of the pass.
+with tempfile.TemporaryDirectory() as tmp:
+    r = col.Report(tmp, redact=True, default_timeout=10)
+    r.ocr_constants = {}
+    sent = []
+    col.missing_schema = lambda report, needs: None
+    col.ch = lambda report, name, query, timeout=None: sent.append((name, query))
+    col.collect_cp1252_parts(r, "c_db", "clickhouse/collections/c/")
+    check("cp1252 parts query runs without the worker list", [name for name, _ in sent],
+          ["clickhouse/collections/c/ocr-cp1252-parts.tsv"])
+    check("cp1252 parts query groups by languages",
+          "GROUP BY collection_dataset, engine, languages, text_layer" in sent[0][1], True)
+    check("cp1252 parts query has no language filter", "hasAll" in sent[0][1], False)
+    check("cp1252 parts columns", r.expected["clickhouse/collections/c/ocr-cp1252-parts.tsv"][:4],
+          ["collection_dataset", "engine", "languages", "text_layer"])
+spec.loader.exec_module(col)
+
 # collect_oom_kills over the production journal, converted to the ISO form the new script asks
 # journalctl for. Journal times on that host are UTC+2.
 root = pathlib.Path(sys.argv[1])

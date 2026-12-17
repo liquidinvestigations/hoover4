@@ -189,6 +189,8 @@ def test_an_applied_publication_is_reused_without_a_plan_or_a_claim(search_colle
         before = counts(client)
         second = {"generation_id": "g-second", "mode": "base", "origin_mode": ""}
         generation(client, second, [("image", "image", "pending")])
+        # Without a base publication record, the reuse command writes it from the stored output.
+        client.command("TRUNCATE TABLE automatic_ocr_base_publications")
     # A second scoped run: the publication is reused, the row is `reused`, and nothing is written.
     result = run_automatic_ocr_files(AutomaticOcrScope(name, "dataset", "operation-2", hashes=["image"],
                                                        selection=second, contract=2))
@@ -197,6 +199,12 @@ def test_an_applied_publication_is_reused_without_a_plan_or_a_claim(search_colle
     with clickhouse.get_collection_client(name) as client:
         assert counts(client) == before
         assert selection_states(client, "g-second") == [("image", "image", "reused")]
+        content, pages = automatic.base_publication_content(client, automatic.current_applied_plan(
+            client, "dataset", "image")[0])
+        assert pages and client.query(
+            "SELECT base_plan_digest, base_epoch, base_content_digest, page_digests "
+            "FROM automatic_ocr_base_publications").result_rows == [(entry["digest"], 1, content,
+                                                                    [tuple(item) for item in pages])]
         assert client.query("SELECT state FROM automatic_ocr_plans FINAL").result_rows == [("applied",)]
     # The ingestion path reuses too, and writes no prepared receipt.
     scope3, file = image_scope(name, tmp_path)

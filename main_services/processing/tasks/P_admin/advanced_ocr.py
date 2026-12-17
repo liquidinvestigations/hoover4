@@ -38,6 +38,9 @@ INCOMPATIBLE_STATE = "incompatible"
 SELECTION_BATCH = 500
 #: Plans that one `record_base_publications` command records.
 INIT_BATCH = 50
+#: Pages that one `record_base_publications` command reads from stored output. A plan with
+#: more pages goes in a command of its own.
+INIT_PAGES = 20_000
 #: Records that one selection build writes at most. Each written record raises the dependency
 #: revision of the target, so the next coordinator pass counts again and writes the next records.
 INIT_LIMIT = 500
@@ -151,7 +154,9 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
     Each such plan is verified first: its live labels, text, parts and result rows must be
     its publication (`verify_current_publication`). A plan that does not verify gets no
     record, and the `ocr` step settles it. No OCR request runs. The records go through the
-    metadata coordinator in commands of `INIT_BATCH` plans. One build sends at most
+    metadata coordinator in commands of at most `INIT_BATCH` plans and `INIT_PAGES` pages. The
+    command reads the page digests from the stored output, so the size of a command does not
+    depend on the pages, and the pages bound its time on the coordinator. One build sends at most
     `INIT_LIMIT` records, so a coordinator pass stays short on a large dataset. Returns the
     count of written records.
     """
@@ -162,15 +167,15 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
     params = SimpleNamespace(collectionname=collectionname, collection_dataset=cd)
     missing = [source for source in sources if not source["advanced"]
                and (records.get((source["hash"], source["kind"])) or {}).get("base_plan_digest") != source["plan_digest"]]
-    entries, written, refused, sent = [], 0, 0, 0
+    entries, written, refused, sent, pages_in_batch = [], 0, 0, 0, 0
 
     def send():
-        nonlocal written, entries
+        nonlocal written, entries, pages_in_batch
         if entries:
             written += send_command(GenerationCommand(
                 collectionname, f"base-publications-{cd}", "record_base_publications",
                 manifest=json.dumps(dict(dataset=cd, entries=entries)).encode()))
-        entries = []
+        entries, pages_in_batch = [], 0
 
     for source in missing:
         if sent >= INIT_LIMIT:
@@ -185,10 +190,13 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
             log.info("[updates] the base publication of %s is not verified: %s", source["hash"], exc)
             continue
         content, pages = base_publication_content(client, plan)
+        if entries and pages_in_batch + len(pages) > INIT_PAGES:
+            send()
         entries.append(dict(hash=source["hash"], source_kind=source["kind"], plan_digest=source["plan_digest"],
-                            epoch=epoch, content=content, page_digests=pages))
+                            epoch=epoch, content=content))
+        pages_in_batch += len(pages)
         sent += 1
-        if len(entries) >= INIT_BATCH:
+        if len(entries) >= INIT_BATCH or pages_in_batch >= INIT_PAGES:
             send()
     send()
     if missing:

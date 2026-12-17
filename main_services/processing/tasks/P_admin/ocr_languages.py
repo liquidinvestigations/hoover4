@@ -394,6 +394,9 @@ def purge_dropped_ocr_variants(params: PurgeVariantsParams) -> Dict[str, int]:
 #: Key prefixes of source copies. The sweep never removes an object under them, because
 #: several variants and later plans read the same source copy.
 SOURCE_PREFIXES = ("derived/pdf-parts/", "derived/pdf-preview/", "derived/automatic-ocr-source/")
+#: Object keys that one `remove_retired_ocr_objects` command names. A file with more keys
+#: sends several commands, so the size of a command does not depend on the parts of the file.
+REMOVAL_KEYS = 200
 
 
 def _retirement_time(client, values: dict) -> int:
@@ -568,7 +571,8 @@ def delete_orphaned_derived_pdfs(params: PurgeVariantsParams) -> int:
     Objects before rows, the reverse of the write path and for the same reason: the row
     is the sole index of the object, so a row deleted first leaves bytes nothing knows
     about. The metadata coordinator of each file removes only the objects that no other
-    row, source, claim or staged output names (`owned_keys`). The files go in slices of
+    row, source, claim or staged output names (`owned_keys`), in commands of at most
+    `REMOVAL_KEYS` keys. The files go in slices of
     `HASHES_PER_PARAMETER`, and the rows of a slice are deleted after its objects. A run after
     a crash finds the tombstones of the slices that are not done, and an object that is already
     gone counts as removed, so it converges.
@@ -594,10 +598,12 @@ def delete_orphaned_derived_pdfs(params: PurgeVariantsParams) -> int:
                 tombstone_retired_parts(client, values, files)
                 objects = retired_objects(client, values, files)
             for pdf_hash, keys in sorted(objects.items()):
-                heartbeat.beat(f"delete {engine}+{languages}")
-                removed += send_command(GenerationCommand(
-                    params.collectionname, pdf_hash, "remove_retired_ocr_objects",
-                    manifest=json.dumps(dict(bucket=bucket, keys=sorted(keys))).encode()))
+                keys = sorted(keys)
+                for start in range(0, len(keys), REMOVAL_KEYS):
+                    heartbeat.beat(f"delete {engine}+{languages}")
+                    removed += send_command(GenerationCommand(
+                        params.collectionname, pdf_hash, "remove_retired_ocr_objects",
+                        manifest=json.dumps(dict(bucket=bucket, keys=keys[start:start + REMOVAL_KEYS])).encode()))
             # The rows of each slice go after its objects, so a retry starts at the next slice.
             with get_collection_client(params.collectionname) as client:
                 delete_retired_rows(client, values, files)

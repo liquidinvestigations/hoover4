@@ -13,6 +13,11 @@ The coordinator starts no automatic NER or vector operation unless its capabilit
 `ready`. A `ready` answer does not prove that a later request succeeds, so the activities
 of that work also wait for outages (`tasks/remote_busy_retry.py`). The probe does not send
 the GPU key, because `/health` needs none, and no error text names a key.
+
+The endpoint variables name the API root of the AI server, `http://<host>:<port>/v1`. The
+AI server answers `/health` at the server root without the key, and `/v1/health` needs the
+key, so the probe removes a trailing `/v1` segment before it appends `/health`
+(`health_url`).
 """
 
 import logging
@@ -40,6 +45,14 @@ CAPABILITIES = {
 HEALTH_READ_TIMEOUT = 10.0
 
 
+def health_url(base: str) -> str:
+    """The `/health` URL of the server of an endpoint, without a trailing `/v1` path segment."""
+    base = base.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-len("/v1")]
+    return f"{base}/health"
+
+
 def capability_readiness(name: str, session=None) -> str:
     """The state of one capability. See the module docstring."""
     from tasks.remote import CONNECT_TIMEOUT
@@ -54,7 +67,7 @@ def capability_readiness(name: str, session=None) -> str:
         if not get_server_setting("embeddings_serving_model") or not get_server_setting("embeddings_serving_dim"):
             return MISCONFIGURED
     try:
-        response = (session or requests).get(f"{base}/health",
+        response = (session or requests).get(health_url(base),
                                              timeout=(CONNECT_TIMEOUT, HEALTH_READ_TIMEOUT))
     except (requests.ConnectionError, requests.Timeout) as exc:
         log.info("capability %s is unavailable: %s", name, type(exc).__name__)

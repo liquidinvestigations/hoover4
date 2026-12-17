@@ -824,8 +824,11 @@ def reuse_publication(client, params, h, kind, expected, revision, view, selecti
         from tasks.advanced_ocr import is_advanced
         base = {}
         if not is_advanced(plan):
-            content, pages = base_publication_content(client, plan)
-            base = dict(base_content=dict(digest=content, pages=pages))
+            # Only the content digest goes into the manifest. The command reads the page
+            # digests from the stored output, so the payload size does not depend on the pages.
+            # A coordinator of the earlier code ignores the field and writes no record.
+            content, _ = base_publication_content(client, plan)
+            base = dict(base_content_digest=content)
         done = send_command(GenerationCommand(params.collectionname, h, "reuse_ocr_plan", owner_op=params.op_id,
             manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"],
                                      publication_epoch=epoch, **base)).encode()))
@@ -844,8 +847,11 @@ def reuse_automatic_plan(client, command) -> int:
     the epoch of the manifest. A competing OCR publication changes the plan row or the epoch,
     so the command does not read the live output again. The activity compared it before the
     command (`verify_current_publication`). A reuse of a base plan writes its base publication
-    record when the newest record differs (`base_publications.write_record`). The command
-    writes nothing else.
+    record when the newest record differs (`base_publications.write_stored_record`). The
+    manifest holds the content digest only (`base_content_digest`). The command reads the
+    page digests from the stored output of the plan, and refuses the reuse when that output
+    gives another content digest. A manifest of an earlier activity holds `base_content`
+    with the page digests, and the command uses them. The command writes nothing else.
     """
     from tasks.ocr_repair_marks import open_marks
     values = json.loads(command.manifest)
@@ -862,6 +868,10 @@ def reuse_automatic_plan(client, command) -> int:
         from tasks.P3_parse_files.base_publications import write_record
         write_record(client, cd, command.file_hash, found[0]["source_kind"], values["plan_digest"], epoch,
                      values["base_content"]["digest"], values["base_content"]["pages"])
+    elif values.get("base_content_digest"):
+        from tasks.P3_parse_files.base_publications import write_stored_record
+        if write_stored_record(client, found[0], epoch, values["base_content_digest"]) is None:
+            return 0
     return 1
 
 

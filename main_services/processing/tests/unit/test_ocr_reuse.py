@@ -197,9 +197,10 @@ def test_a_competing_publication_before_the_command_refuses_the_reuse(monkeypatc
     total = ocr_phases.PhaseRecord()
     assert automatic_ocr.reuse_publication(None, params, "h", "original", [], "", {}, None, total) is None
     assert [command.action for command in sent] == ["reuse_ocr_plan"]
-    # A base plan sends its base content, for the base publication record of a verified reuse.
+    # A base plan sends the digest of its base content, for the base publication record of a
+    # verified reuse. The command reads the page digests itself.
     assert json.loads(sent[0].manifest) == dict(dataset="d", plan_digest=plan["plan_digest"], publication_epoch=4,
-                                                base_content=dict(digest="content", pages=[["l", 1, "d"]]))
+                                                base_content_digest="content")
     assert lines[-1][0] == "reuse" and lines[-1][1]["result"] == "refused"
     assert lines[-1][1]["reason"] == "publication_changed"
     monkeypatch.setattr(table_generations, "send_command", lambda command: 1)
@@ -223,6 +224,95 @@ def test_the_coordinator_command_compares_the_epoch(monkeypatch, epoch, marks, e
     command = GenerationCommand("c", "h", "reuse_ocr_plan", owner_op="op", manifest=json.dumps(
         dict(dataset="d", plan_digest=plan["plan_digest"], publication_epoch=4)).encode())
     assert automatic_ocr.reuse_automatic_plan(None, command) == expected
+
+
+def large_plan(pages=4124, parts=129):
+    """A base plan of a PDF with `pages` pages in `parts` source parts, as the F1 file of the demo."""
+    rows = [row(page, "en", 100) for page in range(1, pages + 1)]
+    size = -(-pages // parts)
+    source_parts = [dict(part_index=index, first_page=first, last_page=min(first + size - 1, pages),
+                         s3_path=f"s3://bucket/derived/automatic-ocr-source/d/h/revision/{first}.pdf")
+                    for index, first in enumerate(range(1, pages + 1, size))]
+    return plan_of(rows, source_parts=source_parts, claim_version=4)
+
+
+def test_the_reuse_command_of_a_large_file_stays_small(monkeypatch):
+    """The payload of the command does not grow with the pages or parts of the file (Temporal limit 512 KiB)."""
+    from temporalio.converter import default
+    from tasks import ocr_phases
+    from tasks.advanced_ocr import base_content
+    from tasks.P3_parse_files import table_generations
+    from tasks.payload_guard import payload_size
+    plan = large_plan()
+    assert len(plan["source_parts"]) == 129 and len(plan["pages"]) == 4124
+    sources = {"pdfocr_tesseract_eng": [(page, f"text of page {page} " * 40) for page in range(1, 4125)],
+               "pdftotext": [(page, f"layer of page {page} " * 40) for page in range(1, 4125)]}
+    monkeypatch.setattr(automatic_ocr, "compare_publication", lambda *args: (plan, 4))
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda client, found: base_content(sources))
+    monkeypatch.setattr(ocr_phases, "emit", lambda *args, **kwargs: None)
+    sent = []
+    monkeypatch.setattr(table_generations, "send_command", lambda command: sent.append(command) or 1)
+    params = SimpleNamespace(collection_dataset="d", collectionname="c", op_id="op")
+    assert automatic_ocr.reuse_publication(None, params, "h", "original", [], "", {}, None, ocr_phases.PhaseRecord())
+    size = payload_size(default().payload_converter.to_payloads([sent[0]])[0])
+    assert size < 4096
+    # The page digests alone, as the earlier manifest held them, pass the limit of one payload.
+    earlier = table_generations.GenerationCommand("c", "h", "reuse_ocr_plan", owner_op="op", manifest=json.dumps(
+        dict(json.loads(sent[0].manifest), base_content=dict(zip(("digest", "pages"), base_content(sources))))).encode())
+    assert payload_size(default().payload_converter.to_payloads([earlier])[0]) > 512 * 1024
+
+
+def base_command(**base):
+    from tasks.P3_parse_files.table_generations import GenerationCommand
+    plan = plan_of(ROWS)
+    return plan, GenerationCommand("c", "h", "reuse_ocr_plan", owner_op="op", manifest=json.dumps(
+        dict(dataset="d", plan_digest=plan["plan_digest"], publication_epoch=4, **base)).encode())
+
+
+@pytest.mark.parametrize("stored,written", [("content", [("content", [["l", 1, "d"]])]), ("other", [])])
+def test_the_command_reads_the_page_digests_of_the_record(monkeypatch, stored, written):
+    from tasks import ocr_repair_marks
+    from tasks.P3_parse_files import base_publications
+    plan, command = base_command(base_content_digest="content")
+    monkeypatch.setattr(automatic_ocr, "current_applied_plan", lambda client, cd, h: (plan, 9))
+    monkeypatch.setattr(ocr_repair_marks, "open_marks", lambda *args: [])
+    monkeypatch.setattr(automatic_ocr, "published_epoch", lambda client, cd, h, digest: 4)
+    monkeypatch.setattr(base_publications, "newest_records", lambda client, cd, hashes: {})
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda client, found: (stored, [["l", 1, "d"]]))
+    writes = []
+    monkeypatch.setattr(base_publications, "write_record", lambda client, cd, h, kind, digest, epoch, content, pages:
+                        writes.append((content, pages)) or 1)
+    # Stored output with another content digest refuses the reuse and writes no record.
+    assert automatic_ocr.reuse_automatic_plan(None, command) == (1 if written else 0)
+    assert writes == written
+
+
+def test_the_command_reads_no_output_when_the_record_is_equal(monkeypatch):
+    from tasks import ocr_repair_marks
+    from tasks.P3_parse_files import base_publications
+    plan, command = base_command(base_content_digest="content")
+    monkeypatch.setattr(automatic_ocr, "current_applied_plan", lambda client, cd, h: (plan, 9))
+    monkeypatch.setattr(ocr_repair_marks, "open_marks", lambda *args: [])
+    monkeypatch.setattr(automatic_ocr, "published_epoch", lambda client, cd, h, digest: 4)
+    monkeypatch.setattr(base_publications, "newest_records", lambda client, cd, hashes: {("h", "original"): dict(
+        base_plan_digest=plan["plan_digest"], base_epoch=4, base_content_digest="content")})
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda *args: pytest.fail("the output was read"))
+    assert automatic_ocr.reuse_automatic_plan(None, command) == 1
+
+
+def test_an_earlier_manifest_with_page_digests_is_written(monkeypatch):
+    from tasks import ocr_repair_marks
+    from tasks.P3_parse_files import base_publications
+    plan, command = base_command(base_content=dict(digest="content", pages=[["l", 1, "d"]]))
+    monkeypatch.setattr(automatic_ocr, "current_applied_plan", lambda client, cd, h: (plan, 9))
+    monkeypatch.setattr(ocr_repair_marks, "open_marks", lambda *args: [])
+    monkeypatch.setattr(automatic_ocr, "published_epoch", lambda client, cd, h, digest: 4)
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda *args: pytest.fail("the output was read"))
+    writes = []
+    monkeypatch.setattr(base_publications, "write_record", lambda client, cd, h, kind, digest, epoch, content, pages:
+                        writes.append((content, pages)) or 1)
+    assert automatic_ocr.reuse_automatic_plan(None, command) == 1
+    assert writes == [("content", [["l", 1, "d"]])]
 
 
 def test_the_coordinator_command_refuses_a_changed_plan_or_publication(monkeypatch):

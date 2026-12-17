@@ -222,7 +222,8 @@ def test_readiness_states(monkeypatch):
     monkeypatch.setenv("NER_URL", "http://ai.test/v1/")
     ready = _Session(_Response({"ner_model_loaded": True}))
     assert service_readiness.capability_readiness("ner", ready) == service_readiness.READY
-    assert ready.urls == ["http://ai.test/v1/health"]
+    # The AI server opens `/health` at its root without the key. `/v1/health` answers 401.
+    assert ready.urls == ["http://ai.test/health"]
     unloaded = _Session(_Response({"ner_model_loaded": False}))
     assert service_readiness.capability_readiness("ner", unloaded) == service_readiness.UNAVAILABLE
     refused = _Session(error=requests.ConnectionError("refused"))
@@ -241,3 +242,15 @@ def test_embedding_readiness_needs_the_probed_model(monkeypatch):
     assert service_readiness.capability_readiness("embeddings", ready) == service_readiness.MISCONFIGURED
     settings.update(embeddings_serving_model="model", embeddings_serving_dim="1024")
     assert service_readiness.capability_readiness("embeddings", ready) == service_readiness.READY
+    assert ready.urls[-1] == "http://ai.test/health"
+
+
+@pytest.mark.parametrize("base,expected", [
+    ("http://ai.test:21962/v1", "http://ai.test:21962/health"),
+    ("http://ai.test:21962/v1/", "http://ai.test:21962/health"),
+    ("http://ai.test:21962", "http://ai.test:21962/health"),
+    ("http://ai.test:21962/gpu/v1", "http://ai.test:21962/gpu/health"),
+    ("http://ai.test:21962/v10", "http://ai.test:21962/v10/health"),
+])
+def test_the_health_url_is_at_the_server_root(base, expected):
+    assert service_readiness.health_url(base) == expected

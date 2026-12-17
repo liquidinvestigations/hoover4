@@ -322,8 +322,9 @@ engine apart, so they count files that an update selects:
   contains `capabilit`.
 - `text-size.tsv` and `text-largest-rows.tsv` give the largest stored texts and their size as
   escaped JSON, which is the size in a regex scanner request.
-- `ocr-cp1252-parts.tsv` counts live parts of Windows-1252 language passes whose page text has
-  another character, for each text layer version.
+- `ocr-cp1252-parts.tsv` counts the live parts whose stored page text has a character outside
+  Windows-1252, for each engine, languages and text layer version. The `pdf_text` step reads
+  the PDF of each such part of layer 1.
 
 ### Worker measurement lines
 

@@ -175,10 +175,10 @@ The publication is reused only when all of these match:
 - The passes and page sets. The pairs of the recognition passes and adopted entries of the plan equal the required passes of the current decision, and each pair has exactly the pages with text. A plan without `document_decision`, whose pages hold only adopted entries, gives its engines through these entries. Retained text is allowed only on pages without text.
 - The publication. The newest `published` receipt names the plan, its staged outputs cover the plan, the live OCR labels are labels of the plan with the stored text, the live part and result rows are the rows of the plan, and no other pair has a live result or part. The object of each live part exists with its size. An absent object refuses the reuse, and another store error raises.
 
-The `reuse_ocr_plan` command of the metadata coordinator then compares again only what a competing OCR publication changes: the newest plan row, the open marks and the publication epoch. It does not read the live output again, and it writes nothing.
+The `reuse_ocr_plan` command of the metadata coordinator then compares again only what a competing OCR publication changes: the newest plan row, the open marks and the publication epoch. It does not compare the live output again.
 A publication between the comparison and the command changes the epoch, so the command refuses the reuse and the source is planned as before.
 A verified reuse returns the outcome `reused` with the publication epoch. It writes no plan, no claim, no staged output and no `prepared` receipt.
-The command of a reused base plan writes its base publication record when the newest record differs (see "Advanced OCR" below).
+The command of a reused base plan writes its base publication record when the newest record differs (see "Advanced OCR" below). Its manifest holds identities and the content digest only, so its size does not depend on the pages or parts of the file. The command reads the page digests from the stored output of the plan, and refuses the reuse when that output gives another content digest.
 The ingestion verification therefore does not apply the plan again, and a scoped run sends no `apply_ocr_plan` for it.
 In a scoped run the selection row becomes `reused`.
 The `origin` of a scoped plan is the selection mode.

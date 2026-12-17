@@ -277,3 +277,54 @@ def test_one_build_writes_at_most_the_record_limit(monkeypatch):
     assert selection.initialize_records(None, None, "c", "d", sources, records) == 120
     assert commands == [50, 50, 20]
     assert max(verified[len(first):]) > max(first)
+
+
+def test_record_commands_hold_no_page_digests_and_a_bounded_count_of_pages(monkeypatch):
+    """A record command names identities and content digests, and its plans have at most `INIT_PAGES` pages."""
+    import json
+    from tasks.P_admin import advanced_ocr as selection
+    from tasks.P3_parse_files import automatic_ocr, table_generations
+    pages = {"h0": 4124, "h1": 10, "h2": 15000, "h3": 5000, "h4": 20}
+    monkeypatch.setattr(automatic_ocr, "load_plan", lambda client, cd, h, digest: {"plan_digest": digest, "h": h})
+    monkeypatch.setattr(automatic_ocr, "verify_current_publication", lambda *args: 1)
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda client, plan: (
+        "content", [["pdfocr_tesseract_eng", page, "0123456789abcdef"] for page in range(pages[plan["h"]])]))
+    commands = []
+
+    def send(command, **kwargs):
+        commands.append(json.loads(command.manifest)["entries"])
+        return len(commands[-1])
+
+    monkeypatch.setattr(table_generations, "send_command", send)
+    sources = [dict(hash=h, kind="original", plan_digest=f"p{h}", advanced=False) for h in pages]
+    assert selection.initialize_records(None, None, "c", "d", sources, {}) == 5
+    assert [[entry["hash"] for entry in entries] for entries in commands] == [["h0", "h1", "h2"], ["h3", "h4"]]
+    assert all(set(entry) == {"hash", "source_kind", "plan_digest", "epoch", "content"}
+               for entries in commands for entry in entries)
+    assert all(sum(pages[entry["hash"]] for entry in entries) <= selection.INIT_PAGES for entries in commands)
+
+
+@pytest.mark.parametrize("stored", ["content", "other"])
+def test_the_record_command_reads_the_page_digests_from_stored_output(monkeypatch, stored):
+    import json
+    from tasks.P3_parse_files import automatic_ocr, base_publications
+    from tasks.P3_parse_files.table_generations import GenerationCommand
+    monkeypatch.setattr(automatic_ocr, "current_applied_plan_digest", lambda client, cd, h: f"p{h}")
+    monkeypatch.setattr(automatic_ocr, "published_epoch", lambda client, cd, h, digest: 3)
+    monkeypatch.setattr(automatic_ocr, "load_plan", lambda client, cd, h, digest: dict(
+        dataset=cd, file_hash=h, source_kind="original", plan_digest=digest))
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda client, plan: (stored, [["l", 1, "d"]]))
+    monkeypatch.setattr(base_publications, "newest_records", lambda client, cd, hashes: {})
+    writes = []
+    monkeypatch.setattr(base_publications, "write_record", lambda client, cd, h, kind, digest, epoch, content, pages:
+                        writes.append((h, digest, epoch, content, pages)) or 1)
+    entries = [dict(hash="a", source_kind="original", plan_digest="pa", epoch=3, content="content"),
+               # An entry of an earlier activity holds its page digests.
+               dict(hash="b", source_kind="original", plan_digest="pb", epoch=3, content="old", page_digests=[["x", 2, "e"]])]
+    command = GenerationCommand("c", "base-publications-d", "record_base_publications",
+                                manifest=json.dumps(dict(dataset="d", entries=entries)).encode())
+    expected = [("b", "pb", 3, "old", [["x", 2, "e"]])]
+    if stored == "content":
+        expected.insert(0, ("a", "pa", 3, "content", [["l", 1, "d"]]))
+    assert base_publications.record_base_publications(None, command) == len(expected)
+    assert writes == expected

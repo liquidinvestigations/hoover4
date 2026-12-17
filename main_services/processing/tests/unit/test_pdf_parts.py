@@ -395,6 +395,30 @@ def test_owned_object_removal_runs_in_the_coordinator_before_row_deletion(fails,
                                {"bucket":"bucket","keys":["derived/part.pdf","derived/whole.pdf"]})
 
 
+def test_object_removal_commands_hold_a_bounded_count_of_keys(monkeypatch):
+    from tasks.P_admin import ocr_languages as language
+    from tasks.P3_parse_files import table_generations
+    from database import clickhouse,s3
+    @contextmanager
+    def client(name):yield SimpleNamespace()
+    keys={f"derived/automatic-ocr/cd/doc/P/{index}.pdf" for index in range(1548)}
+    monkeypatch.setattr(clickhouse,"get_collection_client",client)
+    monkeypatch.setattr(s3,"collection_bucket",lambda name:"bucket")
+    monkeypatch.setattr(language,"retired_results",lambda db,values:{"doc":("",7)})
+    monkeypatch.setattr(language,"tombstone_retired_parts",lambda db,values,retired:None)
+    monkeypatch.setattr(language,"retired_objects",lambda db,values,retired:{"doc":set(keys)})
+    monkeypatch.setattr(language,"delete_retired_rows",lambda db,values,retired:None)
+    sent=[]
+    def send(command):
+        sent.append(json.loads(command.manifest)["keys"])
+        return len(sent[-1])
+    monkeypatch.setattr(table_generations,"send_command",send)
+    params=language.PurgeVariantsParams(COLLECTION,CD,["ocr_tesseract_eng"],[["tesseract","eng"]])
+    assert language.delete_orphaned_derived_pdfs(params)==1548
+    assert max(len(item) for item in sent)==language.REMOVAL_KEYS and len(sent)==8
+    assert sorted(key for item in sent for key in item)==sorted(keys)
+
+
 def test_owned_keys_keep_sources_live_rows_claims_and_staged_output():
     from tasks.P_admin import ocr_languages as language
     plan=dict(source_parts=[dict(s3_path="s3://bucket/derived/pdf-copy/1.pdf")],

@@ -2011,31 +2011,25 @@ def collect_text_size(r, db, d):
 
 
 def collect_cp1252_parts(r, db, d):
-    """Live OCR parts of Windows-1252 language passes whose page text has another character.
+    """Live OCR parts whose stored page text has a character outside Windows-1252.
 
-    Text layer version 1 wrote a black square for each such character. A part of layer 1
-    with such a character cannot be promoted without a read of its text.
+    Text layer version 1 wrote a black square for each such character. The `pdf_text` step
+    promotes a part of layer 1 without a read of its PDF only when every stored page text
+    encodes in Windows-1252 (`pdf_text_layer.cp1252_texts`). The language of the pass does
+    not decide it, so the query reads every pass and groups by engine, languages and layer.
     """
     name = d + "ocr-cp1252-parts.tsv"
-    head = ["collection_dataset", "engine", "text_layer", "parts", "parts_with_other_char",
+    head = ["collection_dataset", "engine", "languages", "text_layer", "parts", "parts_with_other_char",
             "files_with_other_char", "parts_with_black_square"]
-    languages = (r.ocr_constants or {}).get("windows_1252_languages")
-    if not languages:
-        r.expected[name] = head
-        write_unavailable(r, name, "the worker did not give the Windows-1252 language list "
-                          "(shared/ocr-constants.json)")
-        return
-    passes = " OR ".join("(engine = %s AND hasAll(%s, splitByChar('+', languages)))" % (
-        _sql_literal(engine), _sql_array(codes)) for engine, codes in sorted(languages.items()))
     chq(r, name,
-        "SELECT collection_dataset, engine, text_layer, count() parts, countIf(o) "
+        "SELECT collection_dataset, engine, languages, text_layer, count() parts, countIf(o) "
         "parts_with_other_char, uniqExactIf(hash, o) files_with_other_char, countIf(b) "
-        "parts_with_black_square FROM (SELECT collection_dataset, hash, engine, text_layer, "
+        "parts_with_black_square FROM (SELECT collection_dataset, hash, engine, languages, text_layer, "
         "arrayExists(t -> match(t, '%s'), page_texts) o, "
         "arrayExists(t -> position(t, '■') > 0, page_texts) b FROM %s.pdf_ocr_parts FINAL "
         "WHERE is_deleted = 0 AND borrows_source = 0 AND blob_key != '' "
-        "AND length(page_texts) > 0 AND (%s)) GROUP BY collection_dataset, engine, text_layer "
-        "ORDER BY collection_dataset, engine, text_layer" % (NOT_CP1252, db, passes),
+        "AND length(page_texts) > 0) GROUP BY collection_dataset, engine, languages, text_layer "
+        "ORDER BY collection_dataset, engine, languages, text_layer" % (NOT_CP1252, db),
         head, [(db, "pdf_ocr_parts", ["collection_dataset", "hash", "engine", "languages",
                                       "text_layer", "page_texts", "borrows_source", "blob_key",
                                       "is_deleted"])])
@@ -2678,11 +2672,6 @@ try:
     out["detector_version"] = OCR_DETECTION_VERSION
 except Exception as exc:
     out["errors"]["ocr_detection"] = type(exc).__name__ + ": " + str(exc)[:200]
-try:
-    from tasks.P_admin.updates.pdf_text_layer import WINDOWS_1252_LANGUAGES
-    out["windows_1252_languages"] = {k: sorted(v) for k, v in WINDOWS_1252_LANGUAGES.items()}
-except Exception as exc:
-    out["errors"]["pdf_text_layer"] = type(exc).__name__ + ": " + str(exc)[:200]
 url = (os.environ.get("OCR_TESSERACT_URL") or "").strip()
 if url:
     root = url[:-4] if url.endswith("/ocr") else url.rstrip("/")
@@ -3897,7 +3886,7 @@ def verdict_shared_and_ocr(r, add):
 
     rows, missing = _collection_rows(r, complete, "ocr-cp1252-parts.tsv")
     layer1 = [x for x in rows if x.get("text_layer") == "1"]
-    add("text layer 1 parts of Windows-1252 passes with another character",
+    add("text layer 1 parts with a character outside Windows-1252",
         _status_with_evidence("INFO", missing),
         "%d of %d layer 1 parts, in %d files; parts with a black square: %d%s" % (
             sum(_int(x.get("parts_with_other_char")) for x in layer1),

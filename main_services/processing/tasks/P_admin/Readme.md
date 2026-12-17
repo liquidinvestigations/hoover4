@@ -27,7 +27,8 @@ singleton, rather than as part of ingestion.
   is that tombstone. The metadata coordinator of each file removes an object only when no
   live result or part row of any pair, no source copy (`pdf_parts`, `pdf_previews`,
   `derived/automatic-ocr-source/`), no open repair mark, no plan claim and no staged
-  automatic OCR output names its key (`remove_retired_ocr_objects`). The sweep handles the
+  automatic OCR output names its key (`remove_retired_ocr_objects`, at most 200 keys in one
+  command). The sweep handles the
   files in slices of 500. After the objects of a slice, it deletes the rows of the retired
   generation of that slice only, so a pair published again after the tombstone keeps its
   rows. A sweep after a crash or a timeout finds the tombstones of the slices that are not
@@ -485,7 +486,7 @@ The `advanced_ocr` step ([advanced_ocr.py](advanced_ocr.py)) runs when the colle
 Its target holds the gate (`tasks/advanced_ocr.gate_identity`), the loadable EasyOCR codes (`languages_available`) and the dependency revision: the newest `dataset_revision` of `automatic_ocr_base_publications` of the dataset. A new base publication, a later ingestion included, makes the step count again. While EasyOCR has no observation and does not answer, the target names it in `waits_for`.
 The count builds an `advanced` selection generation, which reuses the tables of the `ocr` step:
 
-1. It writes the base publication records of the applied base plans without a record of their plan (`initialize_records`). Each plan is verified first with `verify_current_publication`, and the records go through the `record_base_publications` command in batches of 50. One count writes at most 500 records (`INIT_LIMIT`). The written records raise the dependency revision, so the next coordinator pass counts again and continues. No OCR request runs. A plan that does not verify gets no record and no row.
+1. It writes the base publication records of the applied base plans without a record of their plan (`initialize_records`). Each plan is verified first with `verify_current_publication`, and the records go through the `record_base_publications` command in batches of at most 50 plans and 20,000 pages. A command holds the content digest of each record, and the coordinator reads the page digests from the stored output. One count writes at most 500 records (`INIT_LIMIT`). The written records raise the dependency revision, so the next coordinator pass counts again and continues. No OCR request runs. A plan that does not verify gets no record and no row.
 2. For each live OCR source with an accepted applied plan and a current record, it computes the pass (`advanced_ocr.advanced_pass`) and, for a pass with a loadable code, the gate-eligible pages with the SQL form of the gate (`gate_pages`), in batches of 500 sources.
 3. A source whose desired coverage differs from the coverage of its applied plan gets a `pending` row with the reason `advanced_missing`, `advanced_stale` or `advanced_extra`, and `pages:<count>`. A source with a valid `advanced` disposition gets `terminal`. A source whose language has no loadable code gets the state `incompatible` with `language:<code>`. When that source has stored EasyOCR output, it gets a `pending` row with `advanced_extra` instead, and the run removes the output.
 
