@@ -483,4 +483,4 @@ Earlier completion defaults to stage version 1 and remains selectable for replac
 Provider identities remain separate.
 The `entities` processing update stores verified search publication in `processing_output_receipts`.
 Its identity includes provider, extractor, page, source version, and digest.
-The collection readiness sentinel is `page_text_selection_ready`.
+The collection readiness sentinel is `automatic_ocr_base_publications_ready`.
