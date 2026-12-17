@@ -324,7 +324,7 @@ def test_large_stored_word_list_uses_file_child_contract(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["timeout", "signal", "invalid", "transient"])
-def test_child_failures_keep_status_and_clean_options(tmp_path, monkeypatch, failure):
+def test_child_failures_keep_status_and_clean_options(tmp_path, monkeypatch, caplog, failure):
     def run(*args, **kwargs):
         if failure == "timeout":
             raise subprocess.TimeoutExpired(args[0], 1)
@@ -332,8 +332,8 @@ def test_child_failures_keep_status_and_clean_options(tmp_path, monkeypatch, fai
             return SimpleNamespace(returncode=-9, stdout="")
         if failure == "invalid":
             return SimpleNamespace(returncode=1, stdout="")
-        return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": False, "status": 503,
-                               "detail": "busy", "headers": {"Retry-After": "17"}}))
+        return SimpleNamespace(returncode=0, stderr="x" * 3000 + "Traceback: child error", stdout=json.dumps(
+            {"ok": False, "status": 503, "detail": "busy", "headers": {"Retry-After": "17"}}))
     monkeypatch.setattr(ocr_pdf.subprocess, "run", run)
     destination = str(tmp_path / "out.pdf")
     with pytest.raises(HTTPException) as exc:
@@ -344,6 +344,10 @@ def test_child_failures_keep_status_and_clean_options(tmp_path, monkeypatch, fai
                                              "invalid": "renderer_without_result"}[failure]
     if failure == "transient":
         assert exc.value.headers == {"Retry-After": "17"}
+        # The log keeps the end of the child error output, at most 2,000 characters.
+        logged = [r.getMessage() for r in caplog.records if "renderer error output" in r.getMessage()]
+        assert len(logged) == 1 and logged[0].endswith("Traceback: child error")
+        assert len(logged[0]) < 2100
     assert not Path(destination + ".request.json").exists()
 
 
@@ -400,7 +404,7 @@ def test_actual_timeout_kills_child_and_cleans_request(tmp_path, monkeypatch):
     assert not Path(destination + ".request.json").exists()
 
 
-def test_renderer_failure_cleans_server_temporary_files(monkeypatch):
+def test_renderer_failure_cleans_server_temporary_files(monkeypatch, caplog):
     store = FakeStore(native_pdf())
     monkeypatch.setattr(ocr_pdf, "_s3", lambda: store)
     def fail(*args):
@@ -410,6 +414,7 @@ def test_renderer_failure_cleans_server_temporary_files(monkeypatch):
         ocr_pdf.ocr_pdf(ocr_pdf.OcrPdfRequest(source_key="input", dest_key="derived/out.pdf"), Response())
     assert exc.value.status_code == 503
     assert exc.value.headers == {"Retry-After": "12"}
+    assert "[ocr-pdf] derived/out.pdf failed with 503: busy" in caplog.text
     assert store.uploaded is None
     assert all(not Path(path).exists() for path in store.paths)
 
@@ -617,11 +622,12 @@ class TierAnswer:
                       "message": "x"}}, 500, "reader_unavailable"),
     (422, {"detail": "tesseract failed (1): bad data"}, 422, "unknown"),
     (401, {"detail": "This request needs the GPU key"}, 500, "key_refused"),
-    (502, None, 500, "unknown"),
+    (502, None, 503, "tier_unreachable"),
 ])
 def test_a_tier_failure_keeps_its_status_cause_and_page(monkeypatch, status, body, wanted_status, wanted_cause):
     import requests
     monkeypatch.setitem(render_worker.OCR_ENDPOINTS, "tesseract", "http://cpu.test/ocr")
+    monkeypatch.setattr(render_worker.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(requests, "post", lambda url, **kwargs: TierAnswer(status, body, "Bad Gateway"))
     with pytest.raises(HTTPException) as exc:
         render_worker._ocr_page("tesseract", "eng", b"x", 7)
@@ -631,6 +637,53 @@ def test_a_tier_failure_keeps_its_status_cause_and_page(monkeypatch, status, bod
         wanted_cause, status, 7, "ocr")
     if wanted_cause == "image_too_large":
         assert detail["limit"] == "image_bytes=10"
+
+
+def _page_with_answers(monkeypatch, answers):
+    """Run `_ocr_page` against a tier that gives `answers` in order. Return the waits."""
+    import requests
+    monkeypatch.setitem(render_worker.OCR_ENDPOINTS, "easyocr", "http://gpu.test/ocr")
+    waits = []
+    monkeypatch.setattr(render_worker.time, "sleep", waits.append)
+    remaining = iter(answers)
+
+    def post(url, **kwargs):
+        answer = next(remaining)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(requests, "post", post)
+    return waits
+
+
+def test_a_page_after_one_502_answer_gets_its_text(monkeypatch):
+    waits = _page_with_answers(monkeypatch, [TierAnswer(502, None, "Bad Gateway"),
+                                             TierAnswer(200, {"text": "page text"})])
+    assert render_worker._ocr_page("easyocr", "en", b"x", 3) == {"text": "page text"}
+    assert waits == [1]
+
+
+@pytest.mark.parametrize("make_failure", [
+    lambda: TierAnswer(502, None, "Bad Gateway"),
+    lambda: __import__("requests").ConnectionError("connection reset"),
+])
+def test_three_failed_page_requests_answer_503_tier_unreachable(monkeypatch, make_failure):
+    waits = _page_with_answers(monkeypatch, [make_failure() for _ in range(3)])
+    with pytest.raises(HTTPException) as exc:
+        render_worker._ocr_page("easyocr", "en", b"x", 3)
+    assert exc.value.status_code == 503
+    assert exc.value.headers == {"Retry-After": "10"}
+    assert (exc.value.detail["cause"], exc.value.detail["page"]) == ("tier_unreachable", 3)
+    assert waits == [1, 3]
+
+
+def test_a_read_timeout_is_not_sent_again(monkeypatch):
+    import requests
+    waits = _page_with_answers(monkeypatch, [requests.ReadTimeout("read timed out")])
+    with pytest.raises(HTTPException) as exc:
+        render_worker._ocr_page("easyocr", "en", b"x", 3)
+    assert (exc.value.status_code, exc.value.detail["cause"]) == (503, "tier_unreachable")
+    assert waits == []
 
 
 def test_the_answer_reports_the_engine_and_languages_that_ran(tmp_path, monkeypatch):

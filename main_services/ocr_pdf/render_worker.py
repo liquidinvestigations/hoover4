@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import time
 import unicodedata
 
 import requests
@@ -66,18 +67,41 @@ def upstream_failure(response, page):
     return HTTPException(status if status in RELAYED_STATUSES else 500, found)
 
 
+#: The waits in seconds before the second and the third request of a page. A closed
+#: connection or a 502 answer of the GPU proxy starts these requests.
+PAGE_RETRY_WAITS = (1, 3)
+
+
+def _unreachable(message, page, upstream_status=None):
+    """The 503 answer for an OCR tier that did not answer. The caller tries again later."""
+    return HTTPException(503, dict(stage="ocr", upstream_status=upstream_status, cause="tier_unreachable",
+                                   page=page, message=message), headers={"Retry-After": "10"})
+
+
 def _ocr_page(engine, languages, image_bytes, page=None):
     url = OCR_ENDPOINTS.get(engine, "")
     if not url:
         raise failure(501, "engine_not_configured", "OCR engine %r has no endpoint configured" % engine, "ocr", page)
-    try:
-        # EasyOCR is a GPU service and checks the GPU key. Tesseract runs beside this service.
-        response = requests.post(url, json={
-            "image_b64": base64.b64encode(image_bytes).decode("ascii"),
-            "languages": languages,
-        }, headers=gpu_headers() if engine == "easyocr" else None, timeout=(5, OCR_READ_TIMEOUT))
-    except requests.RequestException as exc:
-        raise failure(503, "tier_unreachable", "OCR tier unreachable: %s" % exc, "ocr", page)
+    body = {"image_b64": base64.b64encode(image_bytes).decode("ascii"), "languages": languages}
+    for wait in PAGE_RETRY_WAITS + (None,):
+        try:
+            # EasyOCR is a GPU service and checks the GPU key. Tesseract runs beside this service.
+            response = requests.post(url, json=body, headers=gpu_headers() if engine == "easyocr" else None,
+                                     timeout=(5, OCR_READ_TIMEOUT))
+        except requests.ConnectionError as exc:
+            # A closed or refused connection. The tier did not run the page.
+            if wait is None:
+                raise _unreachable("OCR tier unreachable: %s" % exc, page)
+            time.sleep(wait)
+            continue
+        except requests.RequestException as exc:
+            raise _unreachable("OCR tier unreachable: %s" % exc, page)
+        if response.status_code != 502:
+            break
+        # The GPU proxy answers 502 when a backend closes the connection before it answers.
+        if wait is None:
+            raise _unreachable("OCR tier said 502: %s" % response.text[:300], page, 502)
+        time.sleep(wait)
     if response.status_code == 503:
         raise HTTPException(503, dict(stage="ocr", upstream_status=503, cause="busy", page=page,
                                       message="OCR tier queue is full"),

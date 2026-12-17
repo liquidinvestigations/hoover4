@@ -2670,6 +2670,17 @@ def test_the_proxy_has_one_server_for_each_target(tmp_path, targets, addresses):
         "easyocr": ["%s:21964 max_fails=1 fail_timeout=10s" % a for a in addresses],
     }
     assert "listen 10.0.0.5:21961;" in conf and "listen 10.0.0.5:21962;" in conf
+    # Each upstream keeps idle connections and closes them before the 5 s limit of uvicorn.
+    bodies = dict(re.findall(r"upstream (\w+) \{(.*?)\}", conf, re.DOTALL))
+    for body in bodies.values():
+        assert "keepalive 16;" in body and "keepalive_timeout 4s;" in body
+    locations = re.findall(r"location / \{(.*?)\}", conf, re.DOTALL)
+    assert len(locations) == 2
+    for location in locations:
+        assert 'proxy_set_header Connection "";' in location
+    for line in ("proxy_next_upstream error timeout non_idempotent;",
+                 "proxy_next_upstream_tries 2;", "proxy_next_upstream_timeout 15s;"):
+        assert line in conf
 
 
 @pytest.mark.parametrize(("targets", "expected"), [
@@ -2716,15 +2727,16 @@ def test_the_proxy_passes_requests_through_and_logs_no_header_or_body(tmp_path):
     conf = deploy.ai_balancer_conf(deploy.Config(_balancer_cfg(tmp_path, "10.0.0.5")))
     for line in ("client_max_body_size 0;", "proxy_read_timeout 900s;",
                  "proxy_send_timeout 900s;", "proxy_connect_timeout 5s;",
-                 "proxy_next_upstream error timeout;", "access_log /dev/stdout balancer;"):
+                 "access_log /dev/stdout balancer;"):
         assert line in conf
     log_format = re.search(r"log_format balancer (.*?);", conf, re.DOTALL).group(1)
     for variable in ("$upstream_addr", "$status", "$request_time"):
         assert variable in log_format
     assert not re.search(r"\$(http_|request_body|request\b|request_uri|args)", log_format)
-    # Status codes and headers pass unchanged: no interception and no header change.
-    assert "proxy_intercept_errors" not in conf and "proxy_set_header" not in conf
-    assert "non_idempotent" not in conf
+    # Status codes and headers pass unchanged. The only header change clears the
+    # hop-by-hop Connection header, so nginx can keep the upstream connection open.
+    assert "proxy_intercept_errors" not in conf
+    assert re.findall(r"proxy_set_header .*;", conf) == ['proxy_set_header Connection "";'] * 2
     # One location for each service, so /health reaches a workload as every other route.
     assert conf.count("location / {") == 2
 

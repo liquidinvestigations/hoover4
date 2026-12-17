@@ -217,9 +217,12 @@ other GPU host. An empty value serves the containers of the host itself, on `bin
 a repeated address and `0.0.0.0`. The four ports must differ.
 
 A target that refuses a connection, or does not connect within 5 s, gets no request for 10 s.
-The proxy then sends the request to the next target. The proxy does not send a `POST` to a
-second target after the first target received it, so no OCR, embedding, reranking or entity
-request runs twice. Status codes such as 503 with `Retry-After`, and the `Authorization`
+The proxy then sends the request to the next target. The proxy keeps up to 16 idle
+connections to each service and closes an idle connection after 4 s. When a target closes
+the connection or does not answer, the proxy sends the request, `POST` included, to one other
+target. It does not send the request again after 15 s, so a long OCR request does not run
+twice. The OCR, embedding, reranking and entity requests store nothing, so a second run costs
+GPU time only. Status codes such as 503 with `Retry-After`, and the `Authorization`
 header, pass through. `/health` reaches one target. The access log of the proxy records the
 method, the path, the status, the time, and the target of each request. It records no header
 value and no request body.

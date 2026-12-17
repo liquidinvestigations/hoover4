@@ -177,6 +177,8 @@ def run_renderer(source: str, destination: str, engine: str, languages: str,
     except (IndexError, json.JSONDecodeError):
         raise failure(500, "renderer_without_result", "the renderer returned no result", "render")
     if not body.get("ok"):
+        if result.stderr.strip():
+            log.warning("[ocr-pdf] renderer error output: %s", result.stderr[-2000:])
         raise HTTPException(body.get("status", 500), body.get("detail", "renderer failed"),
                             headers=body.get("headers") or None)
     if result.returncode != 0 or not os.path.isfile(destination):
@@ -302,7 +304,8 @@ def ocr_pdf(request: OcrPdfRequest, response: Response):
                     run_renderer, source, destination, request.engine, request.languages,
                     request.dpi, request.mode, request.ocr_pages, request.words,
                 ).result()
-            except HTTPException:
+            except HTTPException as exc:
+                log.warning("[ocr-pdf] %s failed with %d: %s", dest_key, exc.status_code, exc.detail)
                 raise
             except Exception as exc:
                 # An error of this process, for example a full disk. The child reads the PDF.

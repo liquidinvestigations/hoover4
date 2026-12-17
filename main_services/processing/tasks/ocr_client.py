@@ -25,7 +25,7 @@ import os
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from tasks.remote import READ_TIMEOUT, RemoteUnavailable, gpu_headers, post_json
+from tasks.remote import READ_TIMEOUT, RemoteBusy, RemoteUnavailable, gpu_headers, post_json
 from tasks.text_sources import ENGINE_EASYOCR, ENGINE_TESSERACT
 
 log = logging.getLogger(__name__)
@@ -93,11 +93,17 @@ def service_error(exc: BaseException, engine: str, first_page: int = 1, plan_dig
     (`first_page` plus the local page minus one, or `default_page` when the answer names no
     page), the limit and the plan digest, so they cross the Temporal boundary. A file cause
     does not retry, because the same bytes get the same answer.
+
+    An OCR tier that did not answer (cause `tier_unreachable`, or a 502 of the GPU proxy
+    that the service relays) gives `RemoteBusy`. The caller then waits and does not count
+    a try of the file.
     """
     from temporalio.exceptions import ApplicationError
     found = typed_failure(exc)
     if found is None:
         return exc
+    if found.get("cause") == "tier_unreachable" or found.get("upstream_status") == 502:
+        return RemoteBusy("10")
     local = found.get("page")
     detail = dict(stage=str(found.get("stage") or ""), status=int(found["status"]),
                   upstream_status=found.get("upstream_status"), cause=str(found["cause"]),

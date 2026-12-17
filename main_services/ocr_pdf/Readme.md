@@ -109,7 +109,12 @@ Admission includes `OCR_PDF_QUEUE_DEPTH` waiting requests.
 Handler threads cover admission plus four additional handlers.
 
 A full queue returns 503 with `Retry-After`.
-An OCR-tier connection failure returns 503. OCR-tier 503 responses preserve `Retry-After`.
+After a closed or refused OCR-tier connection, or a 502 answer of the GPU proxy, the service sends the page again.
+It waits 1 s before the second request and 3 s before the third.
+After the third failure, and after a read timeout, the answer is 503 with cause `tier_unreachable` and `Retry-After: 10`.
+OCR-tier 503 responses preserve `Retry-After`.
+Each failed request writes one warning line with the destination key, the status and the detail.
+A failed renderer child also writes the last 2,000 characters of its error output to the log.
 A renderer timeout kills and waits for its child, then returns 504.
 A native renderer signal fails one request with 500 and leaves the service process running.
 
@@ -117,7 +122,7 @@ A native renderer signal fails one request with 500 and leaves the service proce
 
 Each failure answers `{"detail": {"stage", "upstream_status", "cause", "page", "message"}}`.
 A failure of the OCR tier keeps the tier detail, with stage `ocr`, the tier status in `upstream_status` and the local page number in `page`.
-The answer keeps the tier status 400, 413, 422 or 504. Every other tier status gives 500.
+The answer keeps the tier status 400, 413, 422 or 504. A 502 that stays after two more tries gives 503. Every other tier status gives 500.
 A tier answer without a typed detail gets the cause `unknown`, or `key_refused` for 401 and 403.
 
 | Stage | Status | Cause |

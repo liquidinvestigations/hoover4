@@ -131,6 +131,21 @@ def test_a_typed_service_cause_is_not_terminal(status, cause):
     assert cause in str(error)
 
 
+@pytest.mark.parametrize("status,cause,upstream_status", [
+    (500, "unknown", 502),
+    (503, "tier_unreachable", None),
+    (503, "tier_unreachable", 502),
+])
+def test_an_unreachable_ocr_tier_waits_without_a_file_try(status, cause, upstream_status):
+    from tasks.ocr_client import service_error
+    from tasks.remote import RemoteBusy
+    detail = dict(stage="ocr", upstream_status=upstream_status, cause=cause, page=2, message="OCR tier said 502")
+    error = service_error(requests.HTTPError(str(status), response=Answer(status, {"detail": detail})),
+                          "easyocr", first_page=5)
+    assert isinstance(error, RemoteBusy) and error.retry_after_seconds == 10
+    assert terminal_cause(error) is None
+
+
 def test_an_untyped_answer_stays_the_http_error():
     from tasks.ocr_client import service_error
     error = requests.HTTPError("422", response=Answer(422, {"detail": "tesseract failed (1)"}))

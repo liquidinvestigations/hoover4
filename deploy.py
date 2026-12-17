@@ -2208,10 +2208,13 @@ def ai_balancer_conf(cfg):
 
     One upstream for each service, with one server for each target. nginx sends the
     requests in rotation. A target that refuses the connection or does not connect in 5 s
-    is skipped for 10 s. nginx does not send a POST to a second target after it sent the
-    POST to the first, so no OCR, embedding, reranking or entity request runs twice. Every
-    status and every header passes through. The access log holds no request body and no
-    header value.
+    is skipped for 10 s. nginx keeps up to 16 idle connections to each upstream and closes
+    an idle connection after 4 s, before the 5 s keep-alive limit of uvicorn. When a target
+    closes the connection or does not answer, nginx sends the request, POST included, to
+    one other target. It does not send it again after 15 s, so a long request does not run
+    two times. The proxied requests (OCR, embeddings, reranking, entities) store nothing,
+    so a second run costs GPU time only. Every status and every header passes through. The
+    access log holds no request body and no header value.
     """
     a = "ai_services"
     ports = {}
@@ -2231,6 +2234,8 @@ def ai_balancer_conf(cfg):
     upstream %(name)s {
         zone %(name)s 64k;
 %(servers)s
+        keepalive 16;
+        keepalive_timeout 4s;
     }
 
     server {
@@ -2238,6 +2243,7 @@ def ai_balancer_conf(cfg):
 
         location / {
             proxy_pass http://%(name)s;
+            proxy_set_header Connection "";
         }
     }
 """ % {"name": name, "servers": servers,
@@ -2262,7 +2268,9 @@ http {
     proxy_connect_timeout 5s;
     proxy_send_timeout 900s;
     proxy_read_timeout 900s;
-    proxy_next_upstream error timeout;
+    proxy_next_upstream error timeout non_idempotent;
+    proxy_next_upstream_tries 2;
+    proxy_next_upstream_timeout 15s;
 %s}
 """ % "".join(blocks)
 

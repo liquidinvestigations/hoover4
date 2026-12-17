@@ -142,7 +142,9 @@ run the same revision, so the two EasyOCR servers report the same language list.
 The rendered file holds the proxy settings, which
 [the configuration reference](../docs/operations/Configuration_Reference.md#the-proxy-of-the-ai-server-and-easyocr)
 explains. Read the proxy log with `docker logs hoover4-ai-balancer`. Each line names the target
-in `$upstream_addr`. A request that went to a second target names both targets.
+in `$upstream_addr`. A request that went to a second target names both targets. The proxy
+keeps idle connections to the backends. When the first target closes the connection, or does
+not answer within 15 s, the proxy sends the request to a second target.
 
 A deployment that moves the workloads to the backend ports starts the proxy on the ports that
 the earlier workload containers held. The proxy can restart until compose has recreated those
