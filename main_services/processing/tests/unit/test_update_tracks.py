@@ -142,6 +142,7 @@ class Coordinator:
 
     def __init__(self, monkeypatch, submit=None, start_params=None):
         self.calls = []
+        self.done_callbacks = []
         self.submit = submit or (lambda params: f"started:{params.op_id}")
         self.start_params = start_params or {}
         w = update_workflows.workflow
@@ -162,6 +163,8 @@ class Coordinator:
 
     async def start(self, name, params, **kwargs):
         self.calls.append(("start", params))
+        # The child handle. The coordinator reads its end with a done callback.
+        return SimpleNamespace(add_done_callback=self.done_callbacks.append)
 
 
 def _result(candidates, capacity=None, live=None):
@@ -185,6 +188,8 @@ def test_each_track_starts_two_operations_and_one_operation_for_each_dataset(mon
     assert len(started) == 4 and len(set(datasets)) == 4
     assert all(started.count(track) <= 2 for track in ("ocr", "ner", "main"))
     assert len(state_.active_ops) == 4
+    # The coordinator reads the end of each child that it started.
+    assert coordinator.done_callbacks == [update_workflows._read_child_outcome] * 4
 
 
 def test_a_full_ocr_track_does_not_take_the_slots_of_other_tracks(monkeypatch):

@@ -318,7 +318,11 @@ class ProcessingUpdates:
             await self._start_child(op_id, params)
 
     async def _start(self, candidate, op_id: str) -> None:
-        """Start the `Operation` child, which outlives this run (`ABANDON`)."""
+        """Start the `Operation` child, which outlives this run (`ABANDON`).
+
+        The coordinator does not wait for the child. It reads and discards the end of the
+        child, and it reads the state of the operations with `check_processing_updates`.
+        """
         detail = {"steps": list(candidate.steps),
                   "fingerprints": dict(candidate.fingerprints), "automatic": True}
         if getattr(candidate, "track", ""):
@@ -332,13 +336,27 @@ class ProcessingUpdates:
 
     async def _start_child(self, op_id: str, params: dict) -> None:
         try:
-            await workflow.start_child_workflow(
+            handle = await workflow.start_child_workflow(
                 "Operation", params,
                 id=op_id, task_queue="operations-queue",
                 parent_close_policy=workflow.ParentClosePolicy.ABANDON,
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
         except WorkflowAlreadyStartedError:
             workflow.logger.info("operation %s started earlier", op_id)
+            return
+        # Do not await the handle. An await stops this loop until the child ends, and it
+        # changes the workflow commands.
+        handle.add_done_callback(_read_child_outcome)
+
+
+def _read_child_outcome(handle) -> None:
+    """Read the end of an abandoned `Operation` child. The operation records its own failure.
+
+    The handle is an asyncio task. Without this read, asyncio logs "exception was never
+    retrieved" when it collects a failed child. The read adds no workflow command.
+    """
+    if not handle.cancelled():
+        handle.exception()
 
 
 #: The run order of each step, for the order of candidates.
