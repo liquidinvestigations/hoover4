@@ -59,6 +59,10 @@ pub fn ChatTranscript(
     // The newest turn is read again at each step boundary of the stream (a new answer seq
     // or a changed tool row), so a reload or a missed poll recovers every finished step.
     let mut narration = use_signal(HashMap::<(String, u32), Vec<NarrationStep>>::new);
+    // The tool groups that the user opened, by the seq of the first row of each group. The
+    // live group and the stored group that replaces it have the same first seq. The choice
+    // of the user thus stays when the stream rows become stored rows.
+    let opened_groups = use_signal(HashSet::<u32>::new);
     let turn_seqs: Vec<u32> = messages.iter().filter(|m| m.role == ChatRole::User).map(|m| m.seq).collect();
     let live_key = stream.as_ref().map(|turn| {
         let rows: Vec<String> = turn.tool_rows.iter().map(|row| format!("{}:{}", row.seq, row.done)).collect();
@@ -233,7 +237,7 @@ pub fn ChatTranscript(
         })
     });
     // The final group shows as live while its newest row is a running compaction, also
-    // with no live tool rows. This changes only the open state and the elapsed counter.
+    // with no live tool rows. This changes only the elapsed counter.
     // The stream rows join a group only at `live_group_start`.
     let compacting_start = if stream_live { compacting_group(&messages, &segments) } else { None };
     let compacting_elapsed = compacting_start.and_then(|start| {
@@ -261,6 +265,8 @@ pub fn ChatTranscript(
                 } else {
                     ToolRunGroup {
                         key: "tools-{messages[start].seq}",
+                        group: messages[start].seq,
+                        opened: opened_groups,
                         summary: if live_group_start == Some(start) {
                             tr!("chat-transcript-running-tool", tool_run_summary_messages_start_end_run_: (tool_run_summary(
                                     &messages[start..end],
@@ -337,8 +343,10 @@ pub fn ChatTranscript(
                 if joined_live_end == 0 && !turn.tool_rows.is_empty() {
                     ToolRunGroup {
                         key: "tools-{turn.tool_rows[0].seq}",
+                        group: turn.tool_rows[0].seq,
+                        opened: opened_groups,
                         summary: tr!("chat-transcript-running-tool-2", turn_tool_rows_len: turn.tool_rows.len(), if_turn_tool_rows_len_1_tr_chat_transcri: (if turn.tool_rows.len() == 1 { tr!("chat-transcript-call") } else { tr!("chat-transcript-calls") }).to_string()),
-                        force_open: true,
+                        force_open: false,
                         live: true,
                         elapsed_ms: live_elapsed,
                         narration: newest_fragment(&fragments, turn.tool_rows.iter().map(|t| t.seq)),
@@ -663,10 +671,15 @@ fn reasoning_groups(messages: &[ChatMessageItem], segments: &[(usize, usize)]) -
 }
 
 /// A run of tool rows, collapsed behind its summary line. The line expands to the cards.
-/// `force_open` holds it open while the conversation search points at a row inside it.
+/// Each group starts closed, also while it runs, and only a click of the user opens or
+/// closes it. `opened` holds that choice by `group`, the seq of the first row. The choice
+/// stays while the chat streams. `force_open` holds it open while the conversation search
+/// points at a row inside it.
 #[component]
 fn ToolRunGroup(
     summary: String,
+    group: u32,
+    opened: Signal<HashSet<u32>>,
     force_open: bool,
     #[props(default)] live: bool,
     #[props(default)] elapsed_ms: Option<u32>,
@@ -674,21 +687,13 @@ fn ToolRunGroup(
     #[props(default)] narration: String,
     children: Element,
 ) -> Element {
-    let mut open = use_signal(|| false);
-    let mut was_live = use_signal(|| false);
-    // `live` is a prop, so the effect observes it with `use_reactive!`. The group keeps its
-    // key when a running compaction ends, and it must close at that render.
-    use_effect(use_reactive!(|live| {
-        if live != *was_live.peek() {
-            was_live.set(live);
-            open.set(live);
-        }
-    }));
-    let shown = *open.read() || force_open;
+    let mut opened = opened;
+    let shown = opened.read().contains(&group) || force_open;
     let action = if shown { tr!("chat-transcript-hide") } else { tr!("chat-transcript-show") };
     rsx! {
         div {
             class: "x-chat-tool-run",
+            "data-tool-group": "{group}",
             style: "display: flex; flex-direction: column; gap: 8px;",
             if !shown && !narration.is_empty() {
                 NarrationLine { text: narration.clone() }
@@ -701,8 +706,10 @@ fn ToolRunGroup(
                         padding: 5px 10px; cursor: pointer; font-size: var(--x-text-sm); color: var(--x-ink); \
                         text-align: left;",
                 onclick: move |_| {
-                    let next = !*open.peek();
-                    open.set(next);
+                    let mut groups = opened.write();
+                    if !groups.remove(&group) {
+                        groups.insert(group);
+                    }
                 },
                 span { "{summary}" }
                 if live { ElapsedCounter { already_ms: elapsed_ms } }
