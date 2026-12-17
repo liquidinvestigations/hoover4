@@ -2781,3 +2781,11 @@ def test_the_fingerprint_holds_no_proxy_target():
     before = cfg.ai_fingerprint()
     cfg.values["ai_services"]["balancer_targets"] = "10.0.0.5,10.0.0.6"
     assert cfg.ai_fingerprint() == before
+
+
+def test_the_fingerprint_holds_no_bound_address():
+    """Two GPU hosts behind one proxy bind different private addresses and report one fingerprint."""
+    cfg = _config("settings-defaults.ini")
+    before = cfg.ai_fingerprint()
+    cfg.values["ai_services"]["bind_ip"] = "10.0.0.6"
+    assert cfg.ai_fingerprint() == before

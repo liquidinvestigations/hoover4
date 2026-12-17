@@ -35,8 +35,8 @@ has at runtime. The two disagreeing is a finding rather than a curiosity.
 The two sides render separately. `[ai_services]` feeds the accelerated tier's compose
 project; `[main_services]` feeds everything else. The two hosts hold **identical copies** of
 this file, copied by hand, which is why the stack verification compares a configuration
-fingerprint between them: it will drift. `balancer_targets` can differ between the hosts and
-is not part of the fingerprint.
+fingerprint between them: it will drift. `balancer_targets` and `bind_ip` can differ between
+the hosts and are not part of the fingerprint.
 
 ## Start from a sample.
 

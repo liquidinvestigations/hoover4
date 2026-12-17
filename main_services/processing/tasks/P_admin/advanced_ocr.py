@@ -12,7 +12,9 @@ output that the applied plan names. A source is selected when they differ:
 
 A source with an eligible language that EasyOCR cannot load gets a row with the state
 `incompatible` and the reason `language:<code>`. The run does not read it, and the settlement
-counts it. Each pending row holds `pages:<count>`, the pages that the run recognizes.
+counts it. When such a source has stored EasyOCR output, for example after the base decided
+another language, it gets a pending `advanced_extra` row instead, and the run removes the
+output. Each pending row holds `pages:<count>`, the pages that the run recognizes.
 
 Before the comparison the build writes the base publication records of the applied base plans
 that have none (`initialize_records`): it verifies their live output and sends no OCR request.
@@ -36,6 +38,9 @@ INCOMPATIBLE_STATE = "incompatible"
 SELECTION_BATCH = 500
 #: Plans that one `record_base_publications` command records.
 INIT_BATCH = 50
+#: Records that one selection build writes at most. Each written record raises the dependency
+#: revision of the target, so the next coordinator pass counts again and writes the next records.
+INIT_LIMIT = 500
 
 
 def target(collectionname: str, cd: str) -> dict:
@@ -146,7 +151,9 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
     Each such plan is verified first: its live labels, text, parts and result rows must be
     its publication (`verify_current_publication`). A plan that does not verify gets no
     record, and the `ocr` step settles it. No OCR request runs. The records go through the
-    metadata coordinator in commands of `INIT_BATCH` plans. Returns the count of written records.
+    metadata coordinator in commands of `INIT_BATCH` plans. One build sends at most
+    `INIT_LIMIT` records, so a coordinator pass stays short on a large dataset. Returns the
+    count of written records.
     """
     from types import SimpleNamespace
     from tasks.P3_parse_files.automatic_ocr import (ReuseRefused, base_publication_content, load_plan,
@@ -155,7 +162,7 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
     params = SimpleNamespace(collectionname=collectionname, collection_dataset=cd)
     missing = [source for source in sources if not source["advanced"]
                and (records.get((source["hash"], source["kind"])) or {}).get("base_plan_digest") != source["plan_digest"]]
-    entries, written, refused = [], 0, 0
+    entries, written, refused, sent = [], 0, 0, 0
 
     def send():
         nonlocal written, entries
@@ -166,6 +173,8 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
         entries = []
 
     for source in missing:
+        if sent >= INIT_LIMIT:
+            break
         plan = load_plan(client, cd, source["hash"], source["plan_digest"])
         if plan is None:
             continue
@@ -178,12 +187,13 @@ def initialize_records(client, reader, collectionname: str, cd: str, sources: li
         content, pages = base_publication_content(client, plan)
         entries.append(dict(hash=source["hash"], source_kind=source["kind"], plan_digest=source["plan_digest"],
                             epoch=epoch, content=content, page_digests=pages))
+        sent += 1
         if len(entries) >= INIT_BATCH:
             send()
     send()
     if missing:
-        log.info("[updates] base publication records of %s: %d written, %d not verified, %d without a record",
-                 cd, written, refused, len(missing))
+        log.info("[updates] base publication records of %s: %d written, %d not verified, %d without a record, "
+                 "limit %d", cd, written, refused, len(missing), INIT_LIMIT)
     return written
 
 
@@ -221,7 +231,7 @@ def selection_rows(client, reader, collectionname: str, cd: str, wanted: dict) -
             section = make_section(source["base_digest"], records[(source["hash"], source["kind"])], found,
                                    eligible.get(source["hash"], []), source["retained"])
             counts[section["status"]] = counts.get(section["status"], 0) + 1
-            if section["status"] == INCOMPATIBLE:
+            if section["status"] == INCOMPATIBLE and not source["stored"]:
                 rows.append((source["hash"], source["kind"], [INCOMPATIBLE, f"language:{found['language']}"],
                              INCOMPATIBLE_STATE))
                 continue

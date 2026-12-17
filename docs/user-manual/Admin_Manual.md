@@ -119,7 +119,9 @@ which stay. When no value is set, the collection follows the installation.
 second OCR version from EasyOCR, beside its Tesseract version. It is off for a new
 collection. Turn it on when the first processing of the collection is done. A page is
 eligible when its document has a known language that EasyOCR reads, Tesseract read the
-page, and the Tesseract text has at least 30 words and mostly letters. A document without
+page, and the Tesseract text has at least 30 words and mostly letters. A page in Thai, Lao,
+Myanmar, Khmer, Chinese or Japanese script needs 60 characters of that script in place of
+the words. A document without
 a known language, a page with earlier text kept from another version, and a blank page get
 no EasyOCR version. The **Advanced OCR** update step counts the files and the pages that
 need EasyOCR, and its message counts the files whose language EasyOCR cannot read, for

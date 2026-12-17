@@ -910,9 +910,9 @@ class Config:
         ini and different deploy.py revisions also get different fingerprints."""
         lines = []
         for key in sorted(self.values["ai_services"]):
-            if key.endswith("_file") or key == "balancer_targets":
-                # Host paths differ between the two boxes. Only the proxy host lists
-                # the GPU hosts that its proxy serves.
+            if key.endswith("_file") or key in ("balancer_targets", "bind_ip"):
+                # Host paths and the bound private address differ between the GPU hosts.
+                # Only the proxy host lists the GPU hosts that its proxy serves.
                 continue
             lines.append("%s=%s" % (key, self.values["ai_services"][key].strip()))
         for name, value in sorted(QWEN_ENV.items()):

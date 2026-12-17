@@ -253,7 +253,7 @@ NO_ELIGIBLE_PAGE = "no_eligible_page"
 
 
 def retained_pages(plan: dict) -> set:
-    """The pages of a plan with retained text (D6). Their text is no Tesseract recognition result."""
+    """The pages of a plan with text retained from an earlier output. Their text is no Tesseract recognition result."""
     return {int(page["page_id"]) for page in plan["pages"] if page.get("retained")}
 
 

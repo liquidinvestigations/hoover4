@@ -7,7 +7,7 @@ from tasks.advanced_ocr import (ELIGIBLE, INCOMPATIBLE, NO_ELIGIBLE_PAGE, NO_KNO
                                 advanced_pass, base_language, easyocr_code, execution_view, live_advanced,
                                 make_section, page_counts, page_eligible)
 
-#: `languages_available` of the demo EasyOCR service (trial T3): `languages_supported` without
+#: `languages_available` of the demo EasyOCR service: `languages_supported` without
 #: `bgc`, `mni`, `sa` and `ta`. `fi` is in neither list.
 AVAILABLE = sorted(set("""abq ady af ang ar as ava az be bg bh bho bn bs ch_sim ch_tra che cs cy da dar de en es et
 fa fr ga gom hi hr hu id inh is it ja kbd kn ko ku la lbe lez lt lv mah mai mi mn mr ms mt ne new nl no oc pi pl pt
@@ -186,3 +186,94 @@ def test_a_changed_base_refuses_the_advanced_publication(monkeypatch):
         with pytest.raises(ApplicationError) as raised:
             automatic_ocr.require_current_base(client, plan)
         assert raised.value.type == automatic_ocr.ADVANCED_BASE_CHANGED
+
+
+def test_a_changed_base_from_the_publication_command_is_superseded():
+    """`send_command` receives the error of the command activity as a cause of the workflow failure."""
+    from temporalio.client import WorkflowFailureError
+    from temporalio.exceptions import ActivityError, ApplicationError, RetryState
+    from tasks.P3_parse_files import automatic_ocr
+    from tasks.P_admin.automatic_ocr import base_changed
+
+    def wrapped(error):
+        activity = ActivityError("Activity task failed", scheduled_event_id=5, started_event_id=6, identity="w",
+                                 activity_type="table_generation_command", activity_id="1",
+                                 retry_state=RetryState.NON_RETRYABLE_FAILURE)
+        activity.__cause__ = error
+        failure = WorkflowFailureError(cause=activity)
+        failure.__cause__ = activity
+        return failure
+
+    changed = automatic_ocr.base_changed("The base publication of the advanced plan changed")
+    assert base_changed(changed)
+    assert base_changed(wrapped(changed))
+    assert not base_changed(wrapped(ApplicationError("other", type="Other", non_retryable=True)))
+    assert not base_changed(RuntimeError("other"))
+
+
+def _selection_source(h, language, stored):
+    return dict(hash=h, kind="original", plan_digest=f"p-{h}", base_digest=f"p-{h}", advanced=False, stored=stored,
+                decision=dict(reason="winner", language=language, script="Hebr" if language == "he" else "Latn"),
+                pairs={("tesseract", "heb" if language == "he" else "eng")}, retained=[], pages=[1])
+
+
+def test_an_incompatible_language_removes_stored_easyocr_output(monkeypatch):
+    """A base that decides a language EasyOCR cannot read removes the kept EasyOCR label of the source."""
+    from tasks import automatic_ocr
+    from tasks.P_admin import advanced_ocr as selection
+    from tasks.P3_parse_files import base_publications
+    sources = [_selection_source("a", "he", "coverage-en"), _selection_source("b", "he", "")]
+    monkeypatch.setattr(selection, "applied_sources", lambda reader, cd, caps: [dict(s) for s in sources])
+    monkeypatch.setattr(selection, "initialize_records", lambda *args: 0)
+    monkeypatch.setattr(selection, "gate_pages", lambda *args: {})
+    monkeypatch.setattr(automatic_ocr, "capability_view", lambda: {})
+    monkeypatch.setattr(automatic_ocr, "installed_models", lambda view: {})
+    monkeypatch.setattr(automatic_ocr, "accepted_capability_digests", lambda installed: [])
+    record = dict(base_epoch=1, base_content_digest="b")
+    monkeypatch.setattr(base_publications, "newest_records", lambda client, cd, hashes: {
+        (h, "original"): dict(record, base_plan_digest=f"p-{h}") for h in hashes})
+    rows, counts = selection.selection_rows(None, None, "c", "d", {"easyocr": AVAILABLE})
+    assert sorted(rows) == [("a", "original", [selection.ADVANCED_EXTRA, "pages:0"], "pending"),
+                            ("b", "original", [INCOMPATIBLE, "language:he"], selection.INCOMPATIBLE_STATE)]
+    assert counts == {INCOMPATIBLE: 2}
+
+
+def test_one_build_writes_at_most_the_record_limit(monkeypatch):
+    """The records of a large dataset are written over several coordinator passes."""
+    from tasks.P_admin import advanced_ocr as selection
+    from tasks.P3_parse_files import automatic_ocr, table_generations
+    from tasks.P3_parse_files.automatic_ocr import ReuseRefused
+    monkeypatch.setattr(selection, "INIT_LIMIT", 120)
+    monkeypatch.setattr(selection, "INIT_BATCH", 50)
+    verified, commands = [], []
+
+    def verify(client, params, h, plan):
+        verified.append(h)
+        if h.endswith("7"):
+            raise ReuseRefused("not the live output")
+        return 1
+
+    monkeypatch.setattr(automatic_ocr, "load_plan", lambda client, cd, h, digest: {"plan_digest": digest})
+    monkeypatch.setattr(automatic_ocr, "verify_current_publication", verify)
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda client, plan: ("content", []))
+
+    def send(command, **kwargs):
+        import json
+        entries = json.loads(command.manifest)["entries"]
+        commands.append(len(entries))
+        return len(entries)
+
+    monkeypatch.setattr(table_generations, "send_command", send)
+    records = {}
+    sources = [dict(hash=f"h{n:04d}", kind="original", plan_digest=f"p{n}", advanced=False) for n in range(300)]
+    assert selection.initialize_records(None, None, "c", "d", sources, records) == 120
+    assert commands == [50, 50, 20]
+    # Refused plans do not count against the limit, and verification stops at the limit.
+    assert len(verified) == 120 + sum(1 for h in verified if h.endswith("7"))
+    # The next pass continues with the sources that have no record yet.
+    first = list(verified)
+    records.update({(h, "original"): dict(base_plan_digest=f"p{int(h[1:])}") for h in first if not h.endswith("7")})
+    commands.clear()
+    assert selection.initialize_records(None, None, "c", "d", sources, records) == 120
+    assert commands == [50, 50, 20]
+    assert max(verified[len(first):]) > max(first)

@@ -681,10 +681,22 @@ def record_terminal(params, scope, file, kind: str, exc: BaseException, found: d
 
 
 def base_changed(exc: BaseException) -> bool:
-    """Whether the error is `AdvancedBaseChanged`: the base of an advanced source changed after its selection."""
+    """Whether the error or one of its causes is `AdvancedBaseChanged`.
+
+    The base of an advanced source changed after its selection. The publication command
+    raises the error in its own activity, so `send_command` receives it as the cause of a
+    `WorkflowFailureError` and an `ActivityError`.
+    """
     from temporalio.exceptions import ApplicationError
     from tasks.P3_parse_files.automatic_ocr import ADVANCED_BASE_CHANGED
-    return isinstance(exc, ApplicationError) and exc.type == ADVANCED_BASE_CHANGED
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ApplicationError) and current.type == ADVANCED_BASE_CHANGED:
+            return True
+        current = getattr(current, "cause", None) or current.__cause__
+    return False
 
 
 def superseded(params, h: str, kind: str, exc: BaseException) -> dict:

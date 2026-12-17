@@ -195,7 +195,9 @@ STEPS: Tuple[UpdateStep, ...] = (
         explanation="{files} files need an EasyOCR version for Advanced OCR, or have an EasyOCR version that "
                     "no longer matches their Tesseract text. {pages} pages get EasyOCR. A page gets EasyOCR "
                     "when its document has a known language that EasyOCR can read, and its Tesseract text has "
-                    "at least 30 words and mostly letters. The Tesseract version stays. An EasyOCR version of "
+                    "at least 30 words and mostly letters. A page in Thai, Lao, Myanmar, Khmer, Chinese or "
+                    "Japanese script needs 60 characters of that script in place of the words. The Tesseract "
+                    "version stays. An EasyOCR version of "
                     "a file without such pages is removed.",
         runs="EasyOCR and searchable PDFs, then signals and indexing of the new text. Entity extraction "
              "and embedding of the new text follow.",
