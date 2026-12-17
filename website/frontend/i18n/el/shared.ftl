@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Ο φάκελος του { $collect
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Τα σύνολα δεδομένων { $value } δέχονται ήδη μεταφορτώσεις. Μια συλλογή μπορεί να έχει ένα σύνολο δεδομένων μεταφόρτωσης. Απενεργοποιήστε την επιλογή Αποδοχή μεταφορτώσεων σε όλα εκτός από ένα.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Το σημείο προσάρτησης συνόλων δεδομένων { $value } είναι μόνο για ανάγνωση, επομένως ένα σύνολο δεδομένων σε αυτό δεν μπορεί να δεχτεί μεταφορτώσεις.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Αυτή η εγκατάσταση δεν εκτελεί υπηρεσία embedding, επομένως μια συλλογή δεν μπορεί να χρησιμοποιεί διανύσματα.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Αυτή η εγκατάσταση δεν εκτελεί υπηρεσία EasyOCR, επομένως μια συλλογή δεν μπορεί να χρησιμοποιήσει το προηγμένο OCR.
 shared-groups-the-group-already-exists = Η ομάδα «{ $groupname }» υπάρχει ήδη.
 shared-llm-the-catalog-is-empty-click-refresh = Ο κατάλογος είναι κενός. Κάντε κλικ στην Ανανέωση.
 shared-processing-updates-select-at-least-one-update-step = Επιλέξτε τουλάχιστον ένα βήμα ενημέρωσης.

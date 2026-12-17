@@ -78,6 +78,10 @@ pub struct UpdateStepView {
     /// file with OCR output of two source kinds. Empty when the check counted.
     #[serde(default)]
     pub check_error: String,
+    /// The pages that the pending files of the step need, for a step that counts pages
+    /// beside its files, such as `advanced_ocr`. 0 for the other steps.
+    #[serde(default)]
+    pub pages: u64,
 }
 
 /// The execution profile of an update operation that runs one track. It mirrors

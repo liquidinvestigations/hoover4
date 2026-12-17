@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = مجلد { $collection_dataset } ل
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = مجموعات البيانات { $value } تقبل عمليات الرفع بالفعل. يمكن أن تحتوي المجموعة على مجموعة بيانات رفع واحدة. عطّل «قبول عمليات الرفع» في كلها عدا واحدة.
 shared-dataset-ocr-the-dataset-mount-is-read-only = نقطة تركيب مجموعة البيانات { $value } للقراءة فقط، لذا لا يمكن لمجموعة بيانات فيها قبول عمليات الرفع.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = لا يشغّل هذا التثبيت خدمة تضمين، لذا لا يمكن لمجموعة استخدام المتجهات.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = لا يشغّل هذا التثبيت خدمة EasyOCR، لذا لا يمكن لمجموعة أن تستخدم OCR المتقدم.
 shared-groups-the-group-already-exists = مجموعة المستخدمين “{ $groupname }” موجودة بالفعل.
 shared-llm-the-catalog-is-empty-click-refresh = الفهرس فارغ. انقر على «تحديث».
 shared-processing-updates-select-at-least-one-update-step = اختر خطوة تحديث واحدة على الأقل.

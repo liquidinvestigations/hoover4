@@ -57,6 +57,11 @@ KEY_DEFAULT_EASYOCR_LANGUAGES = "ocr.default.easyocr.languages"
 #: an embeddings endpoint is configured.
 KEY_FEATURE_VECTORS = "features.vectors"
 
+#: The collection switch "Advanced OCR", stored under the collection name. `true` or
+#: `false`. No row means off. When it is on, each eligible page gets one EasyOCR pass beside
+#: its Tesseract pass (`tasks/advanced_ocr.py`).
+KEY_FEATURE_ADVANCED_OCR = "features.advanced_ocr"
+
 #: The automatic updates switch, `true` or `false`. A row under a collection name is the
 #: collection switch, and a row under a `collection_dataset` is the dataset switch. No
 #: row means `true`. The coordinator reads it in each pass (`automatic_update_switches`).
@@ -217,6 +222,15 @@ def collection_vectors_enabled(collectionname: str) -> bool:
     if row in ("true", "false"):
         return row == "true"
     return installation
+
+
+def collection_advanced_ocr_enabled(collectionname: str) -> bool:
+    """Whether a collection uses Advanced OCR: its `features.advanced_ocr` row is `true` and
+    `OCR_EASYOCR_URL` is set. No row means off.
+    """
+    if not (os.getenv("OCR_EASYOCR_URL") or "").strip():
+        return False
+    return get_dataset_settings(collectionname).get(KEY_FEATURE_ADVANCED_OCR, "") == "true"
 
 
 def automatic_updates_off_by(installation: bool, switches: Dict[str, bool],

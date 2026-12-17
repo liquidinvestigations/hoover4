@@ -237,7 +237,7 @@ def test_an_automatic_request_runs_against_the_current_fingerprints(monkeypatch)
 
 def test_text_writers_and_consumers():
     assert set(registry.TEXT_WRITER_STEPS) == {
-        "unfinished", "failed_files", "tables", "archive_members", "ocr", "text_rows"}
+        "unfinished", "failed_files", "tables", "archive_members", "ocr", "advanced_ocr", "text_rows"}
     # The `pdf_text` step marks parts for a repair. The `ocr` step writes the new text.
     assert "pdf_text" not in registry.TEXT_WRITER_STEPS
     assert not {"entities", "vectors"} & set(registry.TEXT_WRITER_STEPS)

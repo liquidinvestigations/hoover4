@@ -7,6 +7,7 @@ use crate::api::admin_api::{
     admin_delete_collection, admin_get_collection, admin_grant_permission, admin_list_groups,
     admin_revoke_permission, admin_set_collection_public,
     admin_update_collection, admin_get_collection_vectors, admin_set_collection_vectors,
+    admin_get_collection_advanced_ocr, admin_set_collection_advanced_ocr,
 };
 use crate::components::admin_components::{
     AdminGuard, AdminShell, AutomaticUpdatesToggle, DatasetCreatePanel, ErrorBar, ProcessingUpdatesPanel, SuccessBar, UploadsBadge, BTN, BTN_DANGER,
@@ -408,8 +409,62 @@ fn CollectionVectorsControl(collectionname: String) -> Element {
                         }
                     }
                 }
+                CollectionAdvancedOcrControl { collectionname: collectionname.clone() }
                 div { style: "margin-top: 11px;",
                     AutomaticUpdatesToggle { collectionname: collectionname.clone(), collection_dataset: String::new() }
+                }
+            }
+        }
+    }
+}
+
+/// The Advanced OCR switch of a collection. Off without an EasyOCR service.
+#[component]
+fn CollectionAdvancedOcrControl(collectionname: String) -> Element {
+    let for_res = collectionname.clone();
+    let mut state_res = use_resource(move || admin_get_collection_advanced_ocr(for_res.clone()));
+    let mut error_msg = use_signal(|| None::<String>);
+    let mut saving = use_signal(|| false);
+    let state = state_res.read().as_ref().and_then(|r| r.as_ref().ok()).cloned();
+    let load_error = state_res.read().as_ref().and_then(|r| r.as_ref().err().map(user_facing_message));
+    rsx! {
+        div { style: "margin-top: 11px;",
+            if let Some(err) = error_msg.read().clone() { ErrorBar { message: err } }
+            if let Some(err) = load_error {
+                ErrorBar { message: tr!("admin-collection-detail-the-advanced-ocr-setting-could-not", err: err.to_string()) }
+            }
+            if let Some((enabled, installation)) = state {
+                label { style: LABEL,
+                    input {
+                        r#type: "checkbox",
+                        class: "x-collection-advanced-ocr",
+                        checked: enabled,
+                        disabled: !installation || *saving.read(),
+                        onchange: {
+                            let name = collectionname.clone();
+                            move |e: Event<FormData>| {
+                                let name = name.clone();
+                                let on = e.checked();
+                                saving.set(true);
+                                spawn(async move {
+                                    error_msg.set(None);
+                                    if let Err(err) = admin_set_collection_advanced_ocr(name, on).await {
+                                        error_msg.set(Some(user_facing_message(&err)));
+                                    }
+                                    saving.set(false);
+                                    state_res.restart();
+                                });
+                            }
+                        },
+                    }
+                    {tr!("admin-collection-detail-advanced-ocr")}
+                }
+                p { style: "{HELP_TEXT} margin: 4px 0 0;",
+                    if installation {
+                        {tr!("admin-collection-detail-advanced-ocr-adds-easyocr")}
+                    } else {
+                        {tr!("admin-collection-detail-this-installation-runs-no-easyocr")}
+                    }
                 }
             }
         }

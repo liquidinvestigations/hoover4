@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Папка набора { $collecti
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Наборы данных { $value } уже принимают загрузки. В коллекции может быть один набор данных для загрузки. Отключите параметр «Принимать загрузки» у всех, кроме одного.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Точка монтирования наборов данных { $value } доступна только для чтения, поэтому набор данных в ней не может принимать загрузки.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = В этой установке нет службы эмбеддингов, поэтому коллекция не может использовать векторы.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = В этой установке нет службы EasyOCR, поэтому коллекция не может использовать расширенный OCR.
 shared-groups-the-group-already-exists = Группа «{ $groupname }» уже существует.
 shared-llm-the-catalog-is-empty-click-refresh = Каталог пуст. Нажмите «Обновить».
 shared-processing-updates-select-at-least-one-update-step = Выберите хотя бы один шаг обновления.

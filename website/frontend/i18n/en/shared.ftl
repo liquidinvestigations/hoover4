@@ -153,6 +153,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = The folder of { $collection_dataset
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = The datasets { $value } already accept uploads. A collection can have one upload dataset. Turn off Accept uploads on all of them but one.
 shared-dataset-ocr-the-dataset-mount-is-read-only = The dataset mount { $value } is read-only, so a dataset in it cannot accept uploads.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = This installation runs no embedding service, so a collection cannot use vectors.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = This installation runs no EasyOCR service, so a collection cannot use Advanced OCR.
 shared-groups-the-group-already-exists = The group “{ $groupname }” already exists.
 shared-llm-the-catalog-is-empty-click-refresh = The catalog is empty. Click Refresh.
 shared-processing-updates-select-at-least-one-update-step = Select at least one update step.

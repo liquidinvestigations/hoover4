@@ -152,6 +152,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Der Ordner von { $collection_datase
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Die Datensätze { $value } nehmen bereits Uploads an. Eine Sammlung kann einen Upload-Datensatz haben. Schalten Sie „Uploads annehmen“ bei allen außer einem aus.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Der Datensatz-Mount { $value } ist schreibgeschützt, daher kann ein Datensatz darin keine Uploads annehmen.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Diese Installation führt keinen Embedding-Dienst aus, daher kann eine Sammlung keine Vektoren verwenden.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Diese Installation führt keinen EasyOCR-Dienst aus, daher kann eine Sammlung die erweiterte OCR nicht verwenden.
 shared-groups-the-group-already-exists = Die Gruppe „{ $groupname }“ existiert bereits.
 shared-llm-the-catalog-is-empty-click-refresh = Der Katalog ist leer. Klicken Sie auf „Aktualisieren“.
 shared-processing-updates-select-at-least-one-update-step = Wählen Sie mindestens einen Update-Schritt aus.

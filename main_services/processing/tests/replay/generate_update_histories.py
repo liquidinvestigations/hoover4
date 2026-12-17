@@ -36,6 +36,9 @@ Three sets exist, and each one needs the code of its own revision:
   ``--set pagescan``.
 - ``pagegen``: a `page_text` step whose activity reads one page text generation and whose
   settlement reads its result. Use the current code, with ``--set pagegen``.
+- ``advanced``: an `advanced_ocr` step whose snapshot names an advanced
+  selection generation. The step starts a scoped `advanced` run of `RerunOcr`, and its sources
+  end `published`, `reused` and `superseded`. Use the current code, with ``--set advanced``.
 
     python tests/replay/generate_update_histories.py --set tracks --out fixtures/update_histories.json.gz
 
@@ -111,11 +114,12 @@ def fake_activity(args: Sequence[RawValue]):
         return {}
     if name == "snapshot_processing_update":
         detail = json.dumps({"generation_id": "g-1"}) if SET["name"] in ("selection", "repair", "terminal") else "{}"
+        advanced = json.dumps({"generation_id": "g-advanced", "pages": 3})
         page = json.dumps({"page_text_generation": "pg-1"})
         failed = json.dumps({"automatic_tasks": ["run_automatic_ocr_files"], "manual_tasks": ["run_automatic_ocr_files"]})
         return {"steps": [{"step_id": s, "fingerprint": "F-" + s,
                            "detail": detail if s == "ocr" else failed if s == "failed_files"
-                           else page if s == "page_text" else "{}",
+                           else page if s == "page_text" else advanced if s == "advanced_ocr" else "{}",
                            "pending": 1} for s in arg["steps"]]}
     if name == "update_windows":
         return {"ocr": 3, "ner": 5, "embed": 7}
@@ -130,6 +134,11 @@ def fake_activity(args: Sequence[RawValue]):
     if name == "list_automatic_ocr_files":
         return [{"item_hash": h, "kind": "original"} for h in ("a1", "a2", "a3", "a4")] if first else []
     if name == "run_automatic_ocr_files":
+        if arg.get("contract") == 2 and (arg.get("selection") or {}).get("mode") == "advanced":
+            # An advanced run: one source published, one reused, one with a changed base.
+            outcomes = {"a1": "published", "a2": "reused", "a3": "superseded"}
+            return {h: {"original": {"outcome": outcomes.get(h, "published"), "digest": "plan-" + h, "epoch": 1}}
+                    for h in arg["hashes"]}
         if arg.get("contract") == 2:
             # A run that asks for terminal outcomes gets one for the second file.
             return {h: {"original": {"outcome": "terminal" if arg.get("terminal") and h == "a2" else "published",
@@ -241,7 +250,7 @@ async def generate(set_name: str) -> dict:
             from tasks.P_admin.updates.workflows import ProcessingUpdates
 
             if set_name not in ("selection", "repair", "terminal", "retry", "termscan", "termfields",
-                                "pagescan", "pagegen", "retryreopen", "retryplans", "strictsize"):
+                                "pagescan", "pagegen", "retryreopen", "retryplans", "strictsize", "advanced"):
                 handle = await client.start_workflow(ProcessingUpdates.run, id=f"coordinator-{uuid.uuid4().hex[:6]}",
                                                      task_queue="processing-common-queue")
                 await env.sleep(timedelta(minutes=5))
@@ -261,6 +270,7 @@ async def generate(set_name: str) -> dict:
                          [("update-terms", ["search_terms"], "main")] if set_name in ("termscan", "termfields") else
                          [("update-page", ["page_text"], "main")] if set_name in ("pagescan", "pagegen") else
                          [("update-ocr", ["ocr", "pdf_text"], "ocr")] if set_name == "repair" else
+                         [("update-advanced", ["advanced_ocr"], "ocr")] if set_name == "advanced" else
                          [("update-mixed", ["ocr", "entities", "vectors"], "")])
             for prefix, steps, track in scenarios:
                 params = update_params(set_name, steps, track)
@@ -278,7 +288,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--set", choices=("legacy", "tracks", "selection", "repair", "terminal", "retry",
                                                  "termscan", "termfields", "pagescan", "pagegen", "retryreopen",
-                                                 "retryplans", "strictsize"), required=True)
+                                                 "retryplans", "strictsize", "advanced"), required=True)
     parser.add_argument("--out", type=Path, default=HERE / "fixtures" / "update_histories.json.gz")
     options = parser.parse_args()
     existing = {}

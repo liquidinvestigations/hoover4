@@ -109,6 +109,9 @@ UPGRADE_PATCH = "processing-update-upgrade"
 #: The patch of an `ocr` step whose snapshot names a selection generation. The step starts
 #: a scoped `base` run of `RerunOcr` over that generation.
 OCR_SELECTION_PATCH = "ocr-selection-generation-v1"
+#: The patch of the `advanced_ocr` step. Its snapshot names an advanced selection generation,
+#: and the step starts a scoped `advanced` run of `RerunOcr` over it.
+ADVANCED_OCR_STEP_PATCH = "advanced-ocr-step-v1"
 #: The patch of a `pdf_text` step that marks the parts to repair and starts no `RerunOcr`.
 #: The `ocr` step repairs the marked parts.
 PDF_TEXT_MARKS_PATCH = "pdf-text-repair-marks-v1"
@@ -457,6 +460,8 @@ class RunProcessingUpdate:
             return await self._ocr(params, step)
         if step_id == "pdf_text":
             return await self._pdf_text(params, step)
+        if step_id == "advanced_ocr" and workflow.patched(ADVANCED_OCR_STEP_PATCH):
+            return await self._advanced_ocr(params, step)
         if step_id == "vectors":
             detail = json.loads(step.step.detail or "{}")
             done = await workflow.execute_child_workflow(
@@ -633,6 +638,23 @@ class RunProcessingUpdate:
             heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=_RETRY)
         return json.dumps({"plans": result.get("plans", 0), "removed": obsolete, "purged": purged},
                           sort_keys=True)
+
+    async def _advanced_ocr(self, params: RunUpdateParams, step: StepParams) -> str:
+        """Run the `advanced_ocr` step: a scoped `advanced` run of `RerunOcr` over the generation of the snapshot.
+
+        A snapshot without a generation (the switch is off, or EasyOCR has no observation)
+        starts nothing.
+        """
+        detail = json.loads(step.step.detail or "{}")
+        if not detail.get("generation_id"):
+            return "Advanced OCR is off"
+        result = await workflow.execute_child_workflow(
+            "RerunOcr", {"collectionname": params.collectionname, "collection_dataset": params.collection_dataset,
+                         "op_id": params.op_id, "automatic_mode": True, **self._ocr_profile(params),
+                         "selection": {"generation_id": detail["generation_id"], "mode": "advanced",
+                                       "origin_mode": ""}},
+            id=f"update-advanced-ocr-{params.op_id}", **self._child(params))
+        return json.dumps(dict(result, pages=detail.get("pages", 0)), sort_keys=True)
 
     async def _pdf_text(self, params: RunUpdateParams, step: StepParams) -> str:
         """Scan the parts of an earlier text layer. Behind `PDF_TEXT_MARKS_PATCH` the scan only marks parts.

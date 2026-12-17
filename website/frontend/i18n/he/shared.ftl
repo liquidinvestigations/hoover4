@@ -152,6 +152,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = התיקייה של { $collection_d
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = מערכי הנתונים { $value } כבר מקבלים העלאות. באוסף יכול להיות מערך נתונים אחד להעלאות. יש לכבות את "קבלת העלאות" בכולם מלבד אחד.
 shared-dataset-ocr-the-dataset-mount-is-read-only = נקודת העיגון של מערך הנתונים { $value } היא לקריאה בלבד, ולכן מערך נתונים בתוכה אינו יכול לקבל העלאות.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = בהתקנה הזו לא רץ שירות הטמעות, ולכן אוסף אינו יכול להשתמש בווקטורים.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = בהתקנה הזו לא רץ שירות EasyOCR, ולכן אוסף אינו יכול להשתמש ב-OCR מתקדם.
 shared-groups-the-group-already-exists = הקבוצה “{ $groupname }” כבר קיימת.
 shared-llm-the-catalog-is-empty-click-refresh = הקטלוג ריק. יש ללחוץ על "רענון".
 shared-processing-updates-select-at-least-one-update-step = יש לבחור לפחות שלב עדכון אחד.

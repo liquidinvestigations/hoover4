@@ -138,7 +138,8 @@ def _calculate(ctx: selectors.ScopeContext, wanted: Dict[str, Desired],
                     "order": [s.step_id for s in steps_of(ctx.scope_kind)].index(step.step_id),
                     "automatic_step": step.automatic, "track": step.track,
                     "title": step.title, "runs": step.runs,
-                    "explanation": step.explanation.format(files=f"{selection.count:,}")},
+                    "explanation": step.explanation.format(files=f"{selection.count:,}",
+                                                           pages=f"{int(selection.detail.get('pages') or 0):,}")},
                     sort_keys=True, default=str),
                 "check_ms": int((time.monotonic() - step_started) * 1000),
             }
@@ -574,6 +575,13 @@ def _settle(params: StepParams) -> Tuple[bool, str]:
             variants, pairs = selectors.obsolete_ocr_outputs(client, scope_id, keep)
             return (not variants and not pairs,
                     f"OCR text of removed languages remains: {variants + [' '.join(p) for p in pairs]}")
+        if step_id == "advanced_ocr":
+            generation = _detail(params.step).get("generation_id")
+            if not generation:
+                return True, "Advanced OCR is off for this collection."
+            from tasks.P_admin.advanced_ocr import settle_generation as settle_advanced
+
+            return settle_advanced(client, scope_id, generation)
         if step_id == "ocr_detection":
             selection = selectors.select_ocr_detection(client, ctx)
             if not selection.count:

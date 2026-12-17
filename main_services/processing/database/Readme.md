@@ -459,9 +459,10 @@ Final text and PDF metadata mutations execute through that same serialized comma
 Staged artifact verification and language inference execute before that command.
 Applied-state commands recheck the published epoch after dependent verification.
 `automatic_ocr_selection_generations` names a selection generation: its mode, target, input revision, `state` (`building` or `complete`) and row count.
-`automatic_ocr_selection` holds one row for each `(hash, source_kind)` of a generation, with its `reasons` and `state` (`pending`, `applied`, `reused`, `terminal` or `dropped`).
+`automatic_ocr_selection` holds one row for each `(hash, source_kind)` of a generation, with its `reasons` and `state` (`pending`, `applied`, `reused`, `terminal` or `dropped`, and for an `advanced` generation also `superseded` and `incompatible`). The column comment of migration 00073 lists only the first five.
 Both replace a row by its key with the highest `revision`. A scoped OCR run reads only a `complete` generation.
-The `ocr` update step builds a `base` generation when it counts its work (`tasks/P_admin/automatic_ocr.py`, `select_generation`).
+The `ocr` update step builds a `base` generation when it counts its work (`tasks/P_admin/automatic_ocr.py`, `select_generation`). The `advanced_ocr` step builds an `advanced` generation (`tasks/P_admin/advanced_ocr.py`). Its pending rows hold `pages:<count>`, and its `incompatible` rows hold `language:<code>`.
+`automatic_ocr_base_publications` holds one row for each verified base OCR publication of a source: the base plan, its publication epoch, `base_content_digest` (a digest of its text) and `page_digests`. The newest row of a source by `revision` is current. `dataset_revision` is allocated in write order for the dataset under the metadata coordinator (`tasks/P3_parse_files/base_publications.py`). Advanced OCR output writes no row.
 `ocr_repair_marks` names one exact publication of a searchable PDF part that needs new OCR: the pass, segmentation, part index, object key, size and the `updated_at` of the part row in microseconds (`publication_epoch`), with a `reason` and a `state` (`open`, `repaired` or `retired`). Read it with FINAL.
 `ocr_object_checks` holds one row for each range of part objects that the object check read. The newest row of a dataset is its cursor, and `complete = 1` ends a cycle.
 `pdf_ocr_parts.waived_pages` lists the pages of a part that hold retained earlier text and keep the source page without a text layer.

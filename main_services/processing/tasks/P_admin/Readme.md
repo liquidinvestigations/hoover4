@@ -474,10 +474,24 @@ A scoped run does not run `_phase_one`, so it runs no unfinished plan and no `re
 `list_automatic_ocr_files` reads the `pending` rows of that generation in `automatic_ocr_selection` after the cursor `(after, after_kind)`.
 It raises when the generation in `automatic_ocr_selection_generations` is not `complete`.
 The listing, execution and verification activities receive the selection, and each `continue_as_new` keeps it with the cursor.
-`run_automatic_ocr_files` with `contract = 2` returns `{hash: {source_kind: {outcome, digest, epoch}}}`, and `outcome` is `published`, `reused` or `terminal`.
+`run_automatic_ocr_files` with `contract = 2` returns `{hash: {source_kind: {outcome, digest, epoch}}}`, and `outcome` is `published`, `reused`, `terminal` or `superseded`. An advanced source whose base changed during the run (`AdvancedBaseChanged`) returns `superseded`, and its selection row becomes `superseded`.
 Without `contract = 2` it returns `{hash: plan digest}`.
 Only `published` sources go to publication and verification.
 Behind `workflow.patched("automatic-ocr-terminal-errors-v1")` a scoped run sends `terminal = True`. A source with a terminal cause then returns `terminal` with its disposition and file error, and the run continues. A file with any other failure gets a file error, and the run fails after its last page, so nothing settles. A cancellation stops the run.
+
+### Advanced OCR step
+
+The `advanced_ocr` step ([advanced_ocr.py](advanced_ocr.py)) runs when the collection switch `features.advanced_ocr` is on and `OCR_EASYOCR_URL` is set.
+Its target holds the gate (`tasks/advanced_ocr.gate_identity`), the loadable EasyOCR codes (`languages_available`) and the dependency revision: the newest `dataset_revision` of `automatic_ocr_base_publications` of the dataset. A new base publication, a later ingestion included, makes the step count again. While EasyOCR has no observation and does not answer, the target names it in `waits_for`.
+The count builds an `advanced` selection generation, which reuses the tables of the `ocr` step:
+
+1. It writes the base publication records of the applied base plans without a record of their plan (`initialize_records`). Each plan is verified first with `verify_current_publication`, and the records go through the `record_base_publications` command in batches of 50. No OCR request runs. A plan that does not verify gets no record and no row.
+2. For each live OCR source with an accepted applied plan and a current record, it computes the pass (`advanced_ocr.advanced_pass`) and, for a pass with a loadable code, the gate-eligible pages with the SQL form of the gate (`gate_pages`), in batches of 500 sources.
+3. A source whose desired coverage differs from the coverage of its applied plan gets a `pending` row with the reason `advanced_missing`, `advanced_stale` or `advanced_extra`, and `pages:<count>`. A source with a valid `advanced` disposition gets `terminal`. A source whose language has no loadable code gets the state `incompatible` with `language:<code>`.
+
+The step detail holds `pages`, the pages of the pending rows, and the update panel shows them. Behind `workflow.patched("advanced-ocr-step-v1")` the step starts a scoped `RerunOcr` with `{mode: advanced}` over the generation. The step is a text writer, so the entity and vector tracks count the new text.
+Settlement: the generation has no `pending` row. The message counts the pending files and pages, the incompatible files by language, the terminal files and the superseded files.
+An advanced failure writes an `advanced` disposition or a file error. It does not change the base plan or the base disposition.
 
 ### Retry of automatic OCR errors
 

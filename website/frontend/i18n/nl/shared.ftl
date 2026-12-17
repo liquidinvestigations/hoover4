@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = De map van { $collection_dataset } 
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = De datasets { $value } accepteren al uploads. Een collectie kan één uploaddataset hebben. Schakel Uploads accepteren uit voor alle datasets op één na.
 shared-dataset-ocr-the-dataset-mount-is-read-only = De datasetmount { $value } is alleen-lezen, dus een dataset daarin kan geen uploads accepteren.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Deze installatie draait geen embeddingservice, dus een collectie kan geen vectoren gebruiken.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Deze installatie draait geen EasyOCR-service, dus een collectie kan geen geavanceerde OCR gebruiken.
 shared-groups-the-group-already-exists = De groep “{ $groupname }” bestaat al.
 shared-llm-the-catalog-is-empty-click-refresh = De catalogus is leeg. Klik op Vernieuwen.
 shared-processing-updates-select-at-least-one-update-step = Kies minstens één updatestap.

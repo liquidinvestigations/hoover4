@@ -152,6 +152,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Mapa skupa { $collection_dataset } 
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Skupovi podataka { $value } već primaju prijenose. Zbirka može imati jedan skup podataka za prijenos. Isključite opciju Prihvaćaj prijenose na svima osim na jednome.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Točka montiranja skupa podataka { $value } je samo za čitanje, pa skup podataka u njoj ne može primati prijenose.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Ova instalacija ne pokreće uslugu ugrađivanja, pa zbirka ne može koristiti vektore.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Ova instalacija ne pokreće uslugu EasyOCR, pa zbirka ne može koristiti napredni OCR.
 shared-groups-the-group-already-exists = Grupa „{ $groupname }” već postoji.
 shared-llm-the-catalog-is-empty-click-refresh = Katalog je prazan. Kliknite Osvježi.
 shared-processing-updates-select-at-least-one-update-step = Odaberite najmanje jedan korak ažuriranja.

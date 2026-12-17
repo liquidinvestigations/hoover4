@@ -152,6 +152,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = A pasta de { $collection_dataset } 
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Os conjuntos de dados { $value } já aceitam carregamentos. Uma coleção só pode ter um conjunto de dados de carregamento. Desative Aceitar carregamentos em todos menos um.
 shared-dataset-ocr-the-dataset-mount-is-read-only = A montagem de conjunto de dados { $value } é só de leitura, por isso um conjunto de dados nela não pode aceitar carregamentos.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Esta instalação não executa nenhum serviço de vetores de incorporação, por isso uma coleção não pode usar vetores.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Esta instalação não executa nenhum serviço EasyOCR, por isso uma coleção não pode usar o OCR avançado.
 shared-groups-the-group-already-exists = O grupo “{ $groupname }” já existe.
 shared-llm-the-catalog-is-empty-click-refresh = O catálogo está vazio. Clique em Atualizar.
 shared-processing-updates-select-at-least-one-update-step = Selecione pelo menos um passo da atualização.

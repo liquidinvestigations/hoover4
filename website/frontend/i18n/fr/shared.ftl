@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Le dossier de { $collection_dataset
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Les jeux de données { $value } acceptent déjà les téléversements. Une collection ne peut avoir qu’un seul jeu de données de téléversement. Désactivez Accepter les téléversements sur tous les jeux de données sauf un.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Le montage de jeux de données { $value } est en lecture seule. Un jeu de données qui s’y trouve ne peut donc pas accepter de téléversements.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Cette installation n’exécute aucun service d’embeddings. Une collection ne peut donc pas utiliser de vecteurs.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Cette installation n’exécute aucun service EasyOCR. Une collection ne peut donc pas utiliser l’OCR avancé.
 shared-groups-the-group-already-exists = Le groupe « { $groupname } » existe déjà.
 shared-llm-the-catalog-is-empty-click-refresh = Le catalogue est vide. Cliquez sur Actualiser.
 shared-processing-updates-select-at-least-one-update-step = Sélectionnez au moins une étape de mise à jour.

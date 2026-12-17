@@ -23,7 +23,7 @@ def test_every_dataset_step_has_one_track_and_collection_steps_have_none():
             assert step.track in registry.TRACKS, step.step_id
         else:
             assert step.track == ""
-    assert {s.step_id for s in registry.STEPS if s.track == "ocr"} == {"ocr_detection", "ocr", "pdf_text"}
+    assert {s.step_id for s in registry.STEPS if s.track == "ocr"} == {"ocr_detection", "ocr", "pdf_text", "advanced_ocr"}
     assert {s.step_id for s in registry.STEPS if s.track == "ner"} == {"entities"}
     assert {s.step_id for s in registry.STEPS if s.track == "vectors"} == {"vectors"}
 

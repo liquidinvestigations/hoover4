@@ -680,6 +680,26 @@ def record_terminal(params, scope, file, kind: str, exc: BaseException, found: d
     return dict(outcome="terminal", digest=found["attempt_plan_digest"], epoch=int(observed))
 
 
+def base_changed(exc: BaseException) -> bool:
+    """Whether the error is `AdvancedBaseChanged`: the base of an advanced source changed after its selection."""
+    from temporalio.exceptions import ApplicationError
+    from tasks.P3_parse_files.automatic_ocr import ADVANCED_BASE_CHANGED
+    return isinstance(exc, ApplicationError) and exc.type == ADVANCED_BASE_CHANGED
+
+
+def superseded(params, h: str, kind: str, exc: BaseException) -> dict:
+    """The outcome `superseded` of an advanced source whose base changed, with the selection row `superseded`.
+
+    The base change writes a base publication record, so the next count of the
+    `advanced_ocr` step selects the source again against its new base.
+    """
+    from database.clickhouse import get_collection_client
+    with get_collection_client(params.collectionname) as client:
+        mark_selection(client, params, h, kind, "superseded")
+    log.info("[updates] advanced OCR of %s waits for the next count: %s", h, exc)
+    return dict(outcome="superseded", digest="", epoch=0)
+
+
 #: The mode of the original attempt of a retry. Only the `ocr` step (`base`) writes the
 #: errors that the failed files step retries now.
 RETRY_ORIGIN_MODE = "base"
@@ -791,6 +811,7 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
     It returns `{hash: plan digest}`. With `contract = 2` it returns
     `{hash: {source_kind: {outcome, digest, epoch}}}`, one entry for each source, and a
     source whose applied publication matches the current inputs gets the outcome `reused`.
+    An advanced source whose base changed after its selection gets the outcome `superseded`.
     With a `selection`, the hashes name rows of the selection generation, and a `reused`
     source sets its row `reused`.
     """
@@ -861,11 +882,14 @@ def run_automatic_ocr_files(params: AutomaticOcrScope) -> dict:
                     with ocr_phases.phase(params.op_id, file.item_hash, "prepare"):
                         prepare_pdf(scope, file, compact=True, automatic=True, live=live)
                 result = execute_file(scope, file, selection, params.contract, live=live)
-            except Exception as exc:  # noqa: BLE001 -- only a terminal cause is returned
+            except Exception as exc:  # noqa: BLE001 -- only a terminal cause or a changed base is returned
                 found = terminal_cause(exc) if terminal else None
-                if found is None:
+                if found is None and params.contract == 2 and params.selection and base_changed(exc):
+                    result = superseded(params, file.item_hash, kind, exc)
+                elif found is None:
                     raise
-                result = record_terminal(params, scope, file, kind, exc, found, observed)
+                else:
+                    result = record_terminal(params, scope, file, kind, exc, found, observed)
             if params.contract == 2:
                 completed.setdefault(file.item_hash, {})[kind] = result
                 if params.selection and result["outcome"] == "reused":

@@ -115,6 +115,19 @@ collection steps. The collection page also sets the vectors of the collection. W
 are off, the pipeline computes no new vectors and search does not use the stored vectors,
 which stay. When no value is set, the collection follows the installation.
 
+**Advanced OCR** in the Features module of the collection page gives each eligible page a
+second OCR version from EasyOCR, beside its Tesseract version. It is off for a new
+collection. Turn it on when the first processing of the collection is done. A page is
+eligible when its document has a known language that EasyOCR reads, Tesseract read the
+page, and the Tesseract text has at least 30 words and mostly letters. A document without
+a known language, a page with earlier text kept from another version, and a blank page get
+no EasyOCR version. The **Advanced OCR** update step counts the files and the pages that
+need EasyOCR, and its message counts the files whose language EasyOCR cannot read, for
+example Hebrew. EasyOCR reads about one page every 3 seconds. Off starts no new EasyOCR
+work, and the stored EasyOCR versions stay. When the Tesseract text of a file changes, the
+step runs EasyOCR again for that file. The switch is unavailable when the installation runs
+no EasyOCR service.
+
 **Automatic updates** in the Features module of the collection page turns the automatic
 start of update steps on or off for the collection. The dataset page has the same switch
 for one dataset. A new collection and a new dataset are on. When the switch is off, the

@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Mappen för { $collection_dataset }
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Datamängderna { $value } tar redan emot uppladdningar. En samling kan ha en uppladdningsdatamängd. Stäng av Ta emot uppladdningar på alla utom en.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Datamängdens monteringspunkt { $value } är skrivskyddad, så en datamängd där kan inte ta emot uppladdningar.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Den här installationen kör ingen inbäddningstjänst, så en samling kan inte använda vektorer.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Den här installationen kör ingen EasyOCR-tjänst, så en samling kan inte använda avancerad OCR.
 shared-groups-the-group-already-exists = Gruppen “{ $groupname }” finns redan.
 shared-llm-the-catalog-is-empty-click-refresh = Katalogen är tom. Klicka på Uppdatera.
 shared-processing-updates-select-at-least-one-update-step = Välj minst ett uppdateringssteg.

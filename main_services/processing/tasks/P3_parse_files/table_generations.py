@@ -39,7 +39,8 @@ class TableGenerationCommand:
 
 
 #: The automatic OCR commands. Each logs an `[ocr-phase]` line with its queue and run times.
-OCR_ACTIONS = ("claim_ocr_plan", "publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan", "reuse_ocr_plan")
+OCR_ACTIONS = ("claim_ocr_plan", "publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan", "reuse_ocr_plan",
+               "record_base_publications")
 
 
 async def command_times(handle) -> tuple[int, int]:
@@ -190,7 +191,8 @@ def complete_column_coverage(client, dataset: str, file_hash: str, generation: i
 def apply_table_generation_command(command: GenerationCommand) -> int:
     """Allocate, publish, or retire a generation under serialized storage access.
 
-    The automatic OCR commands claim, publish, fail, apply, or reuse a plan (`OCR_ACTIONS`).
+    The automatic OCR commands claim, publish, fail, apply, or reuse a plan, or record verified
+    base publications (`OCR_ACTIONS`).
     `remove_retired_ocr_objects` removes the objects of a retired OCR pair that nothing of
     the file names (`P_admin.ocr_languages.remove_unowned_objects`).
     """
@@ -204,6 +206,9 @@ def apply_table_generation_command(command: GenerationCommand) -> int:
         if command.action == "reuse_ocr_plan":
             from tasks.P3_parse_files.automatic_ocr import reuse_automatic_plan
             return reuse_automatic_plan(client, command)
+        if command.action == "record_base_publications":
+            from tasks.P3_parse_files.base_publications import record_base_publications
+            return record_base_publications(client, command)
         if command.action in ("publish_ocr_plan", "fail_ocr_plan", "apply_ocr_plan"):
             from tasks.P3_parse_files.automatic_ocr import apply_automatic_state_command
             return apply_automatic_state_command(client, command)

@@ -215,6 +215,7 @@ pub async fn read_view(scope_kind: &str, scope_id: &str, collectionname: &str) -
                     .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                     .unwrap_or_default(),
                 check_error,
+                pages: detail.get("pages").and_then(|v| v.as_u64()).unwrap_or_default(),
             },
         ));
     }

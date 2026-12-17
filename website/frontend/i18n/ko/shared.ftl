@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = { $collection_dataset }의 폴더�
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = 데이터셋 { $value }이(가) 이미 업로드를 받고 있습니다. 컬렉션에는 업로드 데이터셋을 하나만 둘 수 있습니다. 하나를 제외한 모든 데이터셋에서 업로드 받기를 끄세요.
 shared-dataset-ocr-the-dataset-mount-is-read-only = 데이터셋 마운트 { $value }은(는) 읽기 전용이므로 그 안의 데이터셋은 업로드를 받을 수 없습니다.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = 이 설치에는 임베딩 서비스가 없으므로 컬렉션에서 벡터를 사용할 수 없습니다.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = 이 설치에는 EasyOCR 서비스가 없으므로 컬렉션에서 고급 OCR을 사용할 수 없습니다.
 shared-groups-the-group-already-exists = “{ $groupname }” 그룹이 이미 있습니다.
 shared-llm-the-catalog-is-empty-click-refresh = 카탈로그가 비어 있습니다. 새로 고침을 클릭하세요.
 shared-processing-updates-select-at-least-one-update-step = 업데이트 단계를 하나 이상 선택하세요.

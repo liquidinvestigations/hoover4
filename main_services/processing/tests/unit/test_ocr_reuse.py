@@ -99,17 +99,25 @@ def test_a_newly_required_advanced_pass_is_not_reused(monkeypatch):
     monkeypatch.setattr(automatic_ocr, "read_outputs", lambda *args: {})
     plan = plan_of(ROWS)
     assert comparison(monkeypatch, plan) == (plan, 5)
-    # The advanced settings now require a pass that the plan does not have.
-    monkeypatch.setattr(automatic_ocr, "wanted_advanced", lambda selection: ["easyocr:en"])
+    # The run now requires an advanced coverage that the plan does not have.
+    monkeypatch.setattr(automatic_ocr, "wanted_advanced", lambda selection, found: ["easyocr:en"])
     with pytest.raises(ReuseRefused, match="advanced_coverage_changed"):
         comparison(monkeypatch, plan)
 
 
-def test_an_advanced_run_reuses_nothing_yet():
-    assert automatic_ocr.wanted_advanced({"mode": "advanced"}) is None
-    assert automatic_ocr.wanted_advanced({"mode": "base"}) == automatic_ocr.wanted_advanced(None) == []
+def test_an_advanced_run_reuses_nothing_and_a_base_run_keeps_the_advanced_coverage():
+    plan = plan_of(ROWS)
+    assert automatic_ocr.wanted_advanced({"mode": "advanced"}, plan) is None
+    assert automatic_ocr.wanted_advanced({"mode": "base"}, plan) == automatic_ocr.wanted_advanced(None, plan) == []
+    # A base run keeps the EasyOCR output of Advanced OCR that the plan names: kept or its own.
+    kept = dict(plan, kept_advanced=dict(engine="easyocr", languages="en", pages=[1], coverage="c1"))
+    assert automatic_ocr.wanted_advanced(None, kept) == automatic_ocr.plan_advanced(kept) == ["c1"]
+    advanced = dict(plan, advanced=dict(engine="easyocr", languages="en", pages=[1, 2], coverage="c2"))
+    assert automatic_ocr.wanted_advanced({"mode": "repair"}, advanced) == ["c2"]
+    assert automatic_ocr.plan_advanced(dict(plan, kept_advanced=dict(engine="easyocr", languages="en", pages=[],
+                                                                     coverage=""))) == []
     with pytest.raises(ReuseRefused, match="advanced_coverage_changed"):
-        comparison(None, plan_of(ROWS), {"mode": "advanced", "generation_id": "g"})
+        comparison(None, plan, {"mode": "advanced", "generation_id": "g"})
 
 
 @pytest.mark.parametrize("fields,reason", [
@@ -182,13 +190,16 @@ def test_a_competing_publication_before_the_command_refuses_the_reuse(monkeypatc
     monkeypatch.setattr(ocr_phases, "emit", lambda op, file, phase, ms, **fields: lines.append((phase, fields)))
     plan = plan_of(ROWS)
     monkeypatch.setattr(automatic_ocr, "compare_publication", lambda *args: (plan, 4))
+    monkeypatch.setattr(automatic_ocr, "base_publication_content", lambda client, found: ("content", [["l", 1, "d"]]))
     sent = []
     monkeypatch.setattr(table_generations, "send_command", lambda command: sent.append(command) or 0)
     params = SimpleNamespace(collection_dataset="d", collectionname="c", op_id="op")
     total = ocr_phases.PhaseRecord()
     assert automatic_ocr.reuse_publication(None, params, "h", "original", [], "", {}, None, total) is None
     assert [command.action for command in sent] == ["reuse_ocr_plan"]
-    assert json.loads(sent[0].manifest) == dict(dataset="d", plan_digest=plan["plan_digest"], publication_epoch=4)
+    # A base plan sends its base content, for the base publication record of a verified reuse.
+    assert json.loads(sent[0].manifest) == dict(dataset="d", plan_digest=plan["plan_digest"], publication_epoch=4,
+                                                base_content=dict(digest="content", pages=[["l", 1, "d"]]))
     assert lines[-1][0] == "reuse" and lines[-1][1]["result"] == "refused"
     assert lines[-1][1]["reason"] == "publication_changed"
     monkeypatch.setattr(table_generations, "send_command", lambda command: 1)

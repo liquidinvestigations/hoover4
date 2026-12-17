@@ -2817,6 +2817,20 @@
       "scenario": "website/browser-tests/612-admin-collection-detail.ini"
     },
     {
+      "id": "F-admin-70",
+      "source": [
+        "website/backend/src/api/admin/dataset_ocr.rs",
+        "main_services/processing/tasks/P_admin/advanced_ocr.py"
+      ],
+      "docs": [
+        "docs/user-manual/Admin_Manual.md",
+        "docs/technical-specification/interface/Administration.md"
+      ],
+      "audience": "admin",
+      "screenshot": "docs/user-manual/img/admin-collection.png",
+      "scenario": "website/browser-tests/642-admin-advanced-ocr-switch.ini"
+    },
+    {
       "id": "F-admin-41",
       "source": [
         "deploy.py",

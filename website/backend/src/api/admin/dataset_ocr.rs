@@ -688,6 +688,52 @@ mod tests {
 /// `tasks/dataset_config.py`. Stored under the collection name.
 const KEY_FEATURE_VECTORS: &str = "features.vectors";
 
+/// The collection switch for Advanced OCR, mirroring `KEY_FEATURE_ADVANCED_OCR` in
+/// `tasks/dataset_config.py`. Stored under the collection name. No row means off.
+const KEY_FEATURE_ADVANCED_OCR: &str = "features.advanced_ocr";
+
+/// The English refusal of Advanced OCR without an EasyOCR service. `shared.ftl` translates it.
+const NO_EASYOCR: &str = "This installation runs no EasyOCR service, so a collection cannot use Advanced OCR.";
+
+/// The Advanced OCR switch of a collection: `(enabled, installation)`.
+///
+/// `installation` is true when an EasyOCR endpoint is configured. Without it the switch is
+/// off. The read starts no count.
+pub async fn admin_get_collection_advanced_ocr(
+    user: &CurrentUser,
+    collectionname: String,
+) -> anyhow::Result<(bool, bool)> {
+    guard::require_admin(user)?;
+    collection_db_name(&collectionname)?;
+    let installation = !env_url("OCR_EASYOCR_URL").is_empty();
+    let stored = read_setting(&collectionname, KEY_FEATURE_ADVANCED_OCR).await?;
+    Ok((installation && stored.as_deref() == Some("true"), installation))
+}
+
+/// Turn Advanced OCR on or off for a collection.
+///
+/// On gives each eligible page one EasyOCR pass beside its Tesseract pass. Off starts no
+/// new EasyOCR pass, and the stored EasyOCR text stays. Without an EasyOCR service the
+/// request is refused. Only a set that changes the value starts a check of the processing
+/// updates.
+pub async fn admin_set_collection_advanced_ocr(
+    user: &CurrentUser,
+    collectionname: String,
+    on: bool,
+) -> anyhow::Result<()> {
+    guard::require_admin(user)?;
+    collection_db_name(&collectionname)?;
+    if on && env_url("OCR_EASYOCR_URL").is_empty() {
+        return Err(guard::InvalidInput(NO_EASYOCR.to_string()).into());
+    }
+    let current = read_setting(&collectionname, KEY_FEATURE_ADVANCED_OCR).await?;
+    if (current.as_deref() == Some("true")) == on {
+        return Ok(());
+    }
+    write_setting(&collectionname, KEY_FEATURE_ADVANCED_OCR, if on { "true" } else { "false" }).await?;
+    crate::api::admin::processing_updates::signal_check(&collectionname).await
+}
+
 /// The vectors switch of a collection: `(enabled, explicit, installation)`.
 ///
 /// A collection without the row follows the installation, which uses vectors when an

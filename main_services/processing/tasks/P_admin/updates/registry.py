@@ -162,7 +162,7 @@ STEPS: Tuple[UpdateStep, ...] = (
         runs="Detection, then the search attributes of these files",
         track=TRACK_OCR),
     UpdateStep(
-        step_id="ocr", scope=SCOPE_DATASET, version=7,
+        step_id="ocr", scope=SCOPE_DATASET, version=8,
         stages=("ocr_image", "ocr_pdf", "image_pdf", "image_preview", "pdf", "ocr_detection", "ocr_plan"),
         automatic=True, uses_input_revision=True, prerequisites=("search_schema",), requires=(),
         title="OCR",
@@ -171,7 +171,8 @@ STEPS: Tuple[UpdateStep, ...] = (
                     "language, or the model of its script when no language is clear. Earlier OCR text of that pass "
                     "is kept without a new OCR request. A page whose searchable PDF is missing or copies letters as "
                     "black squares gets new OCR. A page that cannot be read again keeps its earlier text. Other "
-                    "versions are removed after the replacement is complete.",
+                    "versions are removed after the replacement is complete. The EasyOCR version of Advanced OCR "
+                    "stays.",
         runs="OCR and searchable PDFs, then signals and indexing of the new text. Entity extraction "
              "and embedding of the new text follow.",
         track=TRACK_OCR, writes_text=True),
@@ -186,6 +187,19 @@ STEPS: Tuple[UpdateStep, ...] = (
                     "the OCR update replaces it with new OCR.",
         runs="A check of the searchable PDF parts. The OCR update repairs the marked parts.",
         track=TRACK_OCR),
+    UpdateStep(
+        step_id="advanced_ocr", scope=SCOPE_DATASET, version=1,
+        stages=("ocr_image", "ocr_pdf", "image_pdf", "ocr_plan"),
+        automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),
+        title="Advanced OCR",
+        explanation="{files} files need an EasyOCR version for Advanced OCR, or have an EasyOCR version that "
+                    "no longer matches their Tesseract text. {pages} pages get EasyOCR. A page gets EasyOCR "
+                    "when its document has a known language that EasyOCR can read, and its Tesseract text has "
+                    "at least 30 words and mostly letters. The Tesseract version stays. An EasyOCR version of "
+                    "a file without such pages is removed.",
+        runs="EasyOCR and searchable PDFs, then signals and indexing of the new text. Entity extraction "
+             "and embedding of the new text follow.",
+        track=TRACK_OCR, writes_text=True),
     UpdateStep(
         step_id="text_rows", scope=SCOPE_DATASET, version=1, stages=("text_rows",),
         automatic=True, uses_input_revision=False, prerequisites=("search_schema",), requires=(),

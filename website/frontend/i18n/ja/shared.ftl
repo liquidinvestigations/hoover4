@@ -152,6 +152,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = { $collection_dataset } のフォ�
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = データセット { $value } は既にアップロードを受け付けています。1つのコレクションに設定できるアップロード用データセットは1つです。1つを除くすべてで「アップロードを受け付ける」をオフにしてください。
 shared-dataset-ocr-the-dataset-mount-is-read-only = データセットのマウント { $value } は読み取り専用のため、その中のデータセットはアップロードを受け付けられません。
 shared-dataset-ocr-this-installation-runs-no-embedding-service = この環境では埋め込みサービスが動作していないため、コレクションでベクトルを使用できません。
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = この環境では EasyOCR サービスが動作していないため、コレクションで高度な OCR を使用できません。
 shared-groups-the-group-already-exists = グループ「{ $groupname }」は既に存在します。
 shared-llm-the-catalog-is-empty-click-refresh = カタログが空です。「更新」をクリックしてください。
 shared-processing-updates-select-at-least-one-update-step = 更新のステップを1つ以上選択してください。

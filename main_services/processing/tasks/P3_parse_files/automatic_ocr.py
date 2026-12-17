@@ -123,7 +123,12 @@ def detection_rows(client, cd, h, kind, eligible=None):
 
 
 def expected_outputs(plan, parts):
-    """Return deterministic bounded request identities and selected page sets."""
+    """Return deterministic bounded request identities and selected page sets.
+
+    An advanced plan gives only its EasyOCR pass (`advanced_ocr.execution_view`).
+    """
+    from tasks.advanced_ocr import execution_view
+    plan = execution_view(plan)
     pairs = sorted({(item["engine"], item["languages"]) for page in plan["pages"] for item in page["passes"]})
     jobs = []
     for engine, languages in pairs:
@@ -138,14 +143,21 @@ def expected_outputs(plan, parts):
 
 def expected_identities(plan, parts):
     """The identities of every staged output that a complete publication of the plan needs."""
+    from tasks.advanced_ocr import execution_view
     from tasks.P3_parse_files.ocr_reconciliation import adoption_jobs
+    plan = execution_view(plan)
     recognition = expected_outputs(plan, parts)
     return {job[0] for job in recognition} | {job["identity"] for job in adoption_jobs(plan, parts, recognition)}
 
 
 def plan_sources(plan):
-    """The OCR text sources that the plan publishes: new recognition passes and adopted results."""
+    """The OCR text sources that the plan publishes: new recognition passes and adopted results.
+
+    An advanced plan publishes only its EasyOCR source.
+    """
+    from tasks.advanced_ocr import execution_view
     from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by
+    plan = execution_view(plan)
     extractor = ocr_extracted_by if plan["source_kind"] == "image" else pdf_ocr_extracted_by
     return ({extractor(item["engine"], item["languages"]) for page in plan["pages"] for item in page["passes"]}
             | {extractor(item["engine"], item["languages"]) for page in plan["pages"]
@@ -285,6 +297,20 @@ def _execute_file(params, file, total, selection=None, reuse=False, live=None):
         render_failed = []
         expected, parts, revision = source_state(client, cd, h, kind, file)
         retry = (selection or {}).get("mode") == RETRY_MODE
+        if plan is None and (selection or {}).get("mode") == ADVANCED_MODE:
+            # An advanced run plans from the applied base publication and runs no detection.
+            plan, applied, epoch = plan_advanced_file(client, params, h, kind, expected, view)
+            if plan is None:
+                return completion(dict(applied, claim_version=epoch), "reused")
+            if not client.query("SELECT count() FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+                                "AND hash = {h:String} AND plan_digest = {p:String}",
+                                parameters={"cd": cd, "h": h, "p": plan["plan_digest"]}).result_rows[0][0]:
+                write_plan(client, plan, "candidate")
+            send_command(GenerationCommand(params.collectionname, h, "claim_ocr_plan", owner_op=params.op_id,
+                manifest=json.dumps(dict(dataset=cd, plan_digest=plan["plan_digest"], **claim_field(claim))).encode()))
+            plan = pinned_plan(client, cd, h, params.op_id, claim)
+            if plan is None:
+                raise RuntimeError("Automatic OCR executable plan claim is absent")
         if plan is None and retry:
             # An explicit retry examines the pages that did not render or that the service
             # refused again before anything else. The other detection rows stay.
@@ -352,8 +378,9 @@ def _execute_file(params, file, total, selection=None, reuse=False, live=None):
             # An explicit retry requests a staged skip of an image again.
             outputs = {identity: output for identity, output in outputs.items() if not output.get("skipped")}
         jobs = expected_outputs(plan, parts)
+        from tasks.advanced_ocr import execution_view
         from tasks.P3_parse_files.ocr_reconciliation import adoption_jobs
-        adoptions = adoption_jobs(plan, parts, jobs)
+        adoptions = adoption_jobs(execution_view(plan), parts, jobs)
         require_engines(jobs, outputs, kind, view)
         clock = HeartbeatClock()
         for identity, engine, languages, part, pages in jobs:
@@ -400,6 +427,66 @@ def render_failed_row(page: int) -> dict:
                 model=RENDER_FAILED, boxes=0)
 
 
+#: The error type of an advanced source whose base publication changed after its selection.
+#: The run gives the source the outcome `superseded`, and the next count selects it again.
+ADVANCED_BASE_CHANGED = "AdvancedBaseChanged"
+
+
+def base_changed(message: str):
+    from temporalio.exceptions import ApplicationError
+    return ApplicationError(message, type=ADVANCED_BASE_CHANGED, non_retryable=True)
+
+
+def advanced_decision(client, cd: str, h: str, kind: str, base: dict, expected, installed: dict) -> dict:
+    """The document decision of a base plan. A plan without one gets the decision of the current detection."""
+    if base.get("document_decision"):
+        return base["document_decision"]
+    return file_decision(kind, detection_rows(client, cd, h, kind, expected), installed)
+
+
+def plan_advanced_file(client, params, h: str, kind: str, expected, view) -> tuple:
+    """`(plan, applied plan, its epoch)` of an advanced run of one source. `plan` is None when nothing changes.
+
+    The base is the applied plan, or for an applied advanced plan its base plan. Its newest
+    base publication record must name that base. The desired EasyOCR output
+    (`advanced_ocr.make_section`, with the Python form of the gate) is compared with the
+    output that the applied plan names. A new advanced plan is a copy of the base plan with
+    the desired `advanced` section, and the applied plan and its epoch as the previous
+    publication. A changed base raises `AdvancedBaseChanged`.
+    """
+    from tasks.advanced_ocr import (ELIGIBLE, RUN_FIELDS, advanced_pass, base_pairs, is_advanced, make_section,
+                                    page_eligible, read_base_texts, retained_pages, stored_coverage)
+    from tasks.automatic_ocr import DIGEST_EXCLUDED
+    from tasks.P3_parse_files.base_publications import newest_records
+    cd = params.collection_dataset
+    require_observed(view)
+    found = current_applied_plan(client, cd, h)
+    if found is None:
+        raise base_changed("The source has no applied base plan")
+    applied = found[0]
+    epoch = published_epoch(client, cd, h, applied["plan_digest"])
+    if epoch is None:
+        raise base_changed("The applied plan of the source is not its newest publication")
+    base = load_plan(client, cd, h, applied["advanced"]["base_plan_digest"]) if is_advanced(applied) else applied
+    record = newest_records(client, cd, [h]).get((h, kind))
+    if base is None or record is None or record["base_plan_digest"] != base["plan_digest"]:
+        raise base_changed("The base publication of the source has no current record")
+    installed = installed_models(view)
+    decision = advanced_decision(client, cd, h, kind, base, expected, installed)
+    pairs = base_pairs(base)
+    chosen = advanced_pass(decision, pairs, view["easyocr"].get("available") or [])
+    eligible = ([page for page, text in read_base_texts(client, cd, h, kind, pairs).items() if page_eligible(text)]
+                if chosen["status"] == ELIGIBLE else [])
+    section = make_section(base["plan_digest"], record, chosen, eligible, retained_pages(base))
+    if section["coverage"] == stored_coverage(applied):
+        return None, applied, epoch
+    plan = {key: value for key, value in base.items() if key not in RUN_FIELDS}
+    plan["advanced"] = dict(section, previous_plan_digest=applied["plan_digest"], previous_epoch=epoch)
+    plan["advanced_coverage"] = [section["coverage"]] if section["coverage"] else []
+    plan["plan_digest"] = digest({key: value for key, value in plan.items() if key not in DIGEST_EXCLUDED})
+    return plan, applied, epoch
+
+
 def reusable_outputs(client, collectionname: str, plan: dict, outputs: dict) -> dict:
     """The staged outputs that a retry can reuse.
 
@@ -444,7 +531,7 @@ def claim_field(claim):
 def completion(plan, outcome="published"):
     """The contract 2 entry of one source: `outcome`, plan `digest` and claim `epoch`.
 
-    `outcome` is `published`, `reused` or `terminal`.
+    `outcome` is `published`, `reused`, `terminal` or `superseded`.
     """
     return dict(outcome=outcome, digest=plan["plan_digest"], epoch=int(plan["claim_version"]))
 
@@ -466,20 +553,24 @@ class ReuseRefused(Exception):
     """The applied publication of a source cannot be reused. The message is the reason."""
 
 
-def wanted_advanced(selection: dict | None) -> list | None:
-    """The advanced coverage that a run requires, or None when the run cannot reuse.
+def wanted_advanced(selection: dict | None, plan: dict) -> list | None:
+    """The advanced coverage that a run requires of the applied `plan`, or None when the run cannot reuse.
 
-    A base, repair or retry run requires no advanced coverage. No code computes the coverage
-    of the advanced settings yet, so an advanced run reuses nothing.
+    A base, repair or retry run does not decide the EasyOCR output of Advanced OCR. Its
+    publication keeps that output (`kept_advanced`), and the `advanced_ocr` step selects the
+    file again when the output is stale. So it requires the coverage that the plan has. An
+    advanced run compares its coverage itself (`plan_advanced_file`) and reuses nothing here.
     """
     if (selection or {}).get("mode") == ADVANCED_MODE:
         return None
-    return []
+    return plan_advanced(plan)
 
 
 def plan_advanced(plan: dict) -> list:
-    """The advanced coverage of a stored plan. A plan without the field has none."""
-    return sorted(plan.get("advanced_coverage") or [])
+    """The advanced coverage of the live EasyOCR output that a stored plan names. A plan without one has none."""
+    from tasks.advanced_ocr import stored_coverage
+    found = stored_coverage(plan)
+    return [found] if found else []
 
 
 def plan_page_pairs(plan: dict) -> tuple[dict, set]:
@@ -565,42 +656,85 @@ def published_epoch(client, cd: str, h: str, plan_digest: str) -> int | None:
     return int(rows[0][1])
 
 
+def load_plan(client, cd: str, h: str, plan_digest: str) -> dict | None:
+    """The newest stored row of one plan of the source, or None."""
+    rows = client.query("SELECT plan_json FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1",
+        parameters={"cd": cd, "h": h, "p": plan_digest}).result_rows
+    return json.loads(rows[0][0]) if rows else None
+
+
+def current_applied_plan_digest(client, cd: str, h: str) -> str:
+    """The digest of the newest plan row of the source when its state is `applied`, else an empty string."""
+    rows = client.query("SELECT plan_digest, state FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} ORDER BY revision DESC LIMIT 1", parameters={"cd": cd, "h": h}).result_rows
+    return rows[0][0] if rows and rows[0][1] == "applied" else ""
+
+
+def publication_components(client, plan: dict) -> list:
+    """`[(plan view, staged outputs)]` of the live output that a plan names.
+
+    The first component is the base output: the plan, or for an advanced plan its base plan.
+    The second one, when it exists, is the live EasyOCR output of Advanced OCR
+    (`advanced_ocr.live_advanced`), with the outputs of the advanced plan that staged it.
+    A plan that is no longer stored raises `ReuseRefused`.
+    """
+    from tasks.advanced_ocr import execution_view, is_advanced, live_advanced
+    cd, h = plan["dataset"], plan["file_hash"]
+    base = plan
+    if is_advanced(plan):
+        base = load_plan(client, cd, h, plan["advanced"]["base_plan_digest"])
+        if base is None:
+            raise ReuseRefused("base_plan_missing")
+    components = [(base, read_outputs(client, base))]
+    found = live_advanced(plan)
+    if found:
+        staged = plan if found["plan_digest"] == plan["plan_digest"] else load_plan(client, cd, h, found["plan_digest"])
+        if staged is None:
+            raise ReuseRefused("advanced_plan_missing")
+        components.append((execution_view(staged), read_outputs(client, staged)))
+    return components
+
+
 def verify_current_publication(client, params, h: str, plan: dict) -> int:
     """Return the publication epoch of the applied `plan` when the live output is its output.
 
-    The newest `published` receipt must name the plan. The staged outputs must cover the
-    plan (`verify_coverage`). The live OCR labels must be the labels of the plan, with the
-    stored text. The live part and result rows must be the rows of the plan
-    (`verify_live_publication`), and no other pair may have a live result or part. Any
-    difference raises `ReuseRefused`.
+    The newest `published` receipt must name the plan. For each component of the live
+    output (`publication_components`): the staged outputs must cover the component
+    (`verify_coverage`), its labels must hold the stored text, and its live part and result
+    rows must be its rows (`verify_live_publication`). The live OCR labels must be the labels
+    of the components, and no other pair may have a live result or part. Any difference
+    raises `ReuseRefused`.
     """
     cd, kind = params.collection_dataset, plan["source_kind"]
     epoch = published_epoch(client, cd, h, plan["plan_digest"])
     if epoch is None:
         raise ReuseRefused("publication_changed")
-    outputs = read_outputs(client, plan)
-    if set(outputs) != expected_identities(plan, plan.get("source_parts") or []):
-        raise ReuseRefused("staged_output_incomplete")
-    try:
-        verify_coverage(plan, outputs)
-    except RuntimeError as exc:
-        raise ReuseRefused("coverage_changed") from exc
-    sources = publication_sources(plan, outputs)
+    sources, layout = {}, set()
+    for component, outputs in publication_components(client, plan):
+        if set(outputs) != expected_identities(component, component.get("source_parts") or []):
+            raise ReuseRefused("staged_output_incomplete")
+        try:
+            verify_coverage(component, outputs)
+        except RuntimeError as exc:
+            raise ReuseRefused("coverage_changed") from exc
+        found = publication_sources(component, outputs)
+        sources.update(found)
+        groups = {}
+        for output in outputs.values():
+            groups.setdefault((output["engine"], output["languages"]), []).append(output)
+        try:
+            verify_text_publication(client, params, h, publication_rows(client, cd, h, kind, found))
+            verify_live_publication(client, params, h, kind, groups)
+        except RuntimeError as exc:
+            raise ReuseRefused("publication_differs") from exc
+        layout |= set(part_layout(kind, groups))
     labels = {row[0] for row in client.query(
         "SELECT DISTINCT extracted_by FROM text_content WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
         "AND (startsWith(extracted_by, 'ocr_') OR startsWith(extracted_by, 'pdfocr_'))",
         parameters={"cd": cd, "h": h}).result_rows}
     if not labels <= set(sources):
         raise ReuseRefused("labels_changed")
-    groups = {}
-    for output in outputs.values():
-        groups.setdefault((output["engine"], output["languages"]), []).append(output)
-    try:
-        verify_text_publication(client, params, h, publication_rows(client, cd, h, kind, sources))
-        verify_live_publication(client, params, h, kind, groups)
-    except RuntimeError as exc:
-        raise ReuseRefused("publication_differs") from exc
-    layout = set(part_layout(kind, groups))
     results = {tuple(row) for row in client.query(
         "SELECT DISTINCT engine, languages FROM pdf_ocr_results FINAL WHERE collection_dataset = {cd:String} "
         "AND pdf_hash = {h:String} AND is_deleted = 0", parameters={"cd": cd, "h": h}).result_rows}
@@ -657,7 +791,7 @@ def compare_publication(client, params, h, kind, expected, revision, view, selec
         raise ReuseRefused("capability_changed")
     if plan.get("source_kind") != kind or plan.get("source_revision") != revision:
         raise ReuseRefused("source_changed")
-    wanted = wanted_advanced(selection)
+    wanted = wanted_advanced(selection, plan)
     if wanted is None or plan_advanced(plan) != sorted(wanted):
         raise ReuseRefused("advanced_coverage_changed")
     repair = open_repair(client, cd, h, applied_revision)
@@ -665,7 +799,8 @@ def compare_publication(client, params, h, kind, expected, revision, view, selec
         raise ReuseRefused(repair)
     compare_decision(plan, detection_rows(client, cd, h, kind, expected), expected, installed)
     epoch = verify_current_publication(client, params, h, plan)
-    verify_live_objects(params.collectionname, plan, read_outputs(client, plan))
+    for component, outputs in publication_components(client, plan):
+        verify_live_objects(params.collectionname, component, outputs)
     return plan, epoch
 
 
@@ -686,9 +821,14 @@ def reuse_publication(client, params, h, kind, expected, revision, view, selecti
         except ReuseRefused as exc:
             record.result, record.extra["reason"] = "refused", str(exc)
             return None
+        from tasks.advanced_ocr import is_advanced
+        base = {}
+        if not is_advanced(plan):
+            content, pages = base_publication_content(client, plan)
+            base = dict(base_content=dict(digest=content, pages=pages))
         done = send_command(GenerationCommand(params.collectionname, h, "reuse_ocr_plan", owner_op=params.op_id,
             manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"],
-                                     publication_epoch=epoch)).encode()))
+                                     publication_epoch=epoch, **base)).encode()))
         if not done:
             record.result, record.extra["reason"] = "refused", "publication_changed"
             return None
@@ -703,7 +843,9 @@ def reuse_automatic_plan(client, command) -> int:
     repair mark may be open, and the newest `published` receipt must still name the plan with
     the epoch of the manifest. A competing OCR publication changes the plan row or the epoch,
     so the command does not read the live output again. The activity compared it before the
-    command (`verify_current_publication`). The command writes nothing.
+    command (`verify_current_publication`). A reuse of a base plan writes its base publication
+    record when the newest record differs (`base_publications.write_record`). The command
+    writes nothing else.
     """
     from tasks.ocr_repair_marks import open_marks
     values = json.loads(command.manifest)
@@ -714,7 +856,13 @@ def reuse_automatic_plan(client, command) -> int:
     if open_marks(client, cd, [command.file_hash]):
         return 0
     epoch = published_epoch(client, cd, command.file_hash, values["plan_digest"])
-    return int(epoch is not None and epoch == int(values["publication_epoch"]))
+    if epoch is None or epoch != int(values["publication_epoch"]):
+        return 0
+    if values.get("base_content"):
+        from tasks.P3_parse_files.base_publications import write_record
+        write_record(client, cd, command.file_hash, found[0]["source_kind"], values["plan_digest"], epoch,
+                     values["base_content"]["digest"], values["base_content"]["pages"])
+    return 1
 
 
 def stage_adoptions(client, params, file, plan, pending, outputs, clock):
@@ -873,7 +1021,11 @@ def publication_sources(plan, outputs):
 
 
 def publish(client, params, file, plan, outputs):
-    """Verify artifacts and stage language results before the serialized storage command."""
+    """Verify artifacts and stage language results before the serialized storage command.
+
+    The metadata of a base plan holds its `base_content` for the base publication record.
+    """
+    from tasks.advanced_ocr import base_content, is_advanced
     from tasks.document_language import source_language
     from tasks.P3_parse_files.table_generations import GenerationCommand, send_command
     from tasks import ocr_phases
@@ -881,9 +1033,14 @@ def publish(client, params, file, plan, outputs):
         verify_coverage(plan, outputs)
         verify_artifacts(params.collectionname, outputs.values())
         record.extra["artifact_checks"] = sum(1 for item in outputs.values() if item.get("blob_key"))
-        languages = {source: source_language(pages) for source, pages in publication_sources(plan, outputs).items()}
+        sources = publication_sources(plan, outputs)
+        languages = {source: source_language(pages) for source, pages in sources.items()}
         output_digest = digest(dict(outputs=outputs, languages=languages))
-        save_output(client, plan, "publication-metadata", dict(languages=languages, output_digest=output_digest))
+        metadata = dict(languages=languages, output_digest=output_digest)
+        if not is_advanced(plan):
+            content, pages = base_content(sources)
+            metadata["base_content"] = dict(digest=content, pages=pages)
+        save_output(client, plan, "publication-metadata", metadata)
     send_command(GenerationCommand(params.collectionname, file.item_hash, "publish_ocr_plan", owner_op=params.op_id,
         manifest=json.dumps(dict(dataset=params.collection_dataset, plan_digest=plan["plan_digest"], output_digest=output_digest,
                                  **claim_field(plan.get("claim")))).encode()))
@@ -913,6 +1070,9 @@ def apply_automatic_state_command(client, command):
             "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1", parameters=parameters).result_rows
         if rows and rows[0][0] in ("planned", "failed"):
             write_plan(client, plan, "failed", values["error_type"])
+            from tasks.advanced_ocr import is_advanced
+            if is_advanced(plan):
+                restore_live_plan(client, plan)
         return 1
     if values["plan_digest"] != plan["plan_digest"]:
         raise RuntimeError("The automatic OCR command changed its claimed plan")
@@ -922,7 +1082,9 @@ def apply_automatic_state_command(client, command):
         rows = client.query("SELECT plan_json, has_ocr_output FROM automatic_ocr_plans "
             "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest = {p:String} "
             "ORDER BY revision DESC LIMIT 1", parameters=parameters).result_rows
-        write_plan(client, json.loads(rows[0][0]), "applied", presence=int(rows[0][1]))
+        applied = json.loads(rows[0][0])
+        write_plan(client, applied, "applied", presence=int(rows[0][1]))
+        record_base_publication(client, applied, epoch)
         return 1
     metadata = client.query("SELECT payload FROM automatic_ocr_output WHERE collection_dataset = {cd:String} "
         "AND hash = {h:String} AND plan_digest = {p:String} AND output_id = 'publication-metadata' "
@@ -938,6 +1100,54 @@ def apply_automatic_state_command(client, command):
     params = StageBatchParams(command.collectionname, values["dataset"], "", op_id=command.owner_op)
     _publish_serialized(client, params, BatchFile(command.file_hash, "", source_kind=plan["source_kind"]), plan, outputs, metadata["languages"])
     return 1
+
+
+def restore_live_plan(client, plan: dict) -> None:
+    """Write the live plan of the source again as its newest row, after a failed advanced plan.
+
+    A failed advanced attempt leaves the base publication live. The newest plan row of a
+    source names its live output for the `ocr` step, the reuse and the search attribute, so
+    the plan of the newest `published` receipt gets a new row with its state.
+    """
+    rows = client.query("SELECT output_identity FROM processing_output_receipts "
+        "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} AND output_kind = 'automatic_ocr' "
+        "AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
+        parameters={"cd": plan["dataset"], "h": plan["file_hash"]}).result_rows
+    if not rows or rows[0][0] == plan["plan_digest"]:
+        return
+    found = client.query("SELECT plan_json, state, has_ocr_output FROM automatic_ocr_plans "
+        "WHERE collection_dataset = {cd:String} AND hash = {h:String} AND plan_digest = {p:String} "
+        "ORDER BY revision DESC LIMIT 1", parameters={"cd": plan["dataset"], "h": plan["file_hash"], "p": rows[0][0]}).result_rows
+    if found and found[0][1] in ("published", "applied"):
+        write_plan(client, json.loads(found[0][0]), found[0][1], presence=int(found[0][2]))
+
+
+def base_publication_content(client, plan: dict) -> tuple[str, list]:
+    """`(base_content_digest, page_digests)` of the base output of a plan (`advanced_ocr.base_content`).
+
+    The publication metadata holds them. A publication staged before they existed gets them
+    from its staged outputs.
+    """
+    from tasks.advanced_ocr import base_content
+    metadata = client.query("SELECT payload FROM automatic_ocr_output WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} AND output_id = 'publication-metadata' "
+        "ORDER BY revision DESC LIMIT 1",
+        parameters={"cd": plan["dataset"], "h": plan["file_hash"], "p": plan["plan_digest"]}).result_rows
+    found = json.loads(metadata[0][0]).get("base_content") if metadata else None
+    if found:
+        return found["digest"], found["pages"]
+    return base_content(publication_sources(plan, read_outputs(client, plan)))
+
+
+def record_base_publication(client, plan: dict, epoch: int) -> int:
+    """Write the base publication record of an applied base plan. An advanced plan writes none."""
+    from tasks.advanced_ocr import is_advanced
+    from tasks.P3_parse_files.base_publications import write_record
+    if is_advanced(plan):
+        return 0
+    content, pages = base_publication_content(client, plan)
+    return write_record(client, plan["dataset"], plan["file_hash"], plan["source_kind"], plan["plan_digest"],
+                        int(epoch), content, pages)
 
 
 def publication_rows(client, dataset, file_hash, source_kind, sources):
@@ -961,14 +1171,24 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
     same claimed plan writes the same staged output, so an interrupted publication reaches
     the same end state. A retry that finds the text current writes the part rows again when
     they differ from the plan.
+
+    The EasyOCR output of Advanced OCR is kept (`kept_output`). An advanced plan writes
+    only its EasyOCR source, runs the dependent deletes only for it, and keeps the base
+    output untouched. It publishes only while its base is still the current publication
+    (`require_current_base`). It resolves no repair mark.
     """
     from database.s3 import collection_bucket
+    from tasks.advanced_ocr import is_advanced
     from tasks.ocr_repair_marks import resolve_marks
     from tasks.P3_parse_files.parse_common import insert_text_sources
     from tasks.P3_parse_files.insert_batch import current_batch
     from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by
     if require_current_claim(client, plan) > plan["claim_version"]:
         return
+    advanced = is_advanced(plan)
+    if advanced:
+        require_current_base(client, plan)
+    keep_sources, keep_pairs = kept_output(client, plan)
     groups = {}
     for output in outputs.values():
         groups.setdefault((output["engine"], output["languages"]), []).append(output)
@@ -994,8 +1214,9 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
                 write_parts(client, params, file, plan, groups)
                 verify_live_publication(client, params, file.item_hash, plan["source_kind"], groups)
             record_published_claim(client, plan)
-            retire_superseded(client, params, file.item_hash, set(sources), layout)
-            resolve_marks(client, params.collection_dataset, file.item_hash, bucket=collection_bucket(params.collectionname))
+            retire_superseded(client, params, file.item_hash, set(sources) | keep_sources, layout, keep_pairs)
+            if not advanced:
+                resolve_marks(client, params.collection_dataset, file.item_hash, bucket=collection_bucket(params.collectionname))
             supersede_prior_plans(client, plan)
             write_plan(client, plan, states[0][0], presence=int(states[0][1]))
             return
@@ -1016,12 +1237,86 @@ def _publish_serialized(client, params, file, plan, outputs, source_languages):
                 parameters={"cd": params.collection_dataset, "h": file.item_hash, "sources": sorted(sources)})
     from tasks.P3_parse_files.parse_common import stored_page_bodies
     presence = int(any(bool(list(stored_page_bodies(pages, min_chars=2))) for pages in sources.values()))
+    if advanced:
+        presence = max(presence, plan_presence(client, plan["dataset"], plan["file_hash"],
+                                               plan["advanced"]["previous_plan_digest"]))
     record_published_claim(client, plan)
     write_plan(client, plan, "published", presence=presence)
     verify_live_publication(client, params, file.item_hash, plan["source_kind"], groups)
-    retire_superseded(client, params, file.item_hash, set(sources), layout)
-    resolve_marks(client, params.collection_dataset, file.item_hash, bucket=collection_bucket(params.collectionname))
+    retire_superseded(client, params, file.item_hash, set(sources) | keep_sources, layout, keep_pairs)
+    if not advanced:
+        resolve_marks(client, params.collection_dataset, file.item_hash, bucket=collection_bucket(params.collectionname))
     supersede_prior_plans(client, plan)
+
+
+def plan_presence(client, cd: str, h: str, plan_digest: str) -> int:
+    """The `has_ocr_output` of the newest row of one plan, or 0."""
+    rows = client.query("SELECT has_ocr_output FROM automatic_ocr_plans WHERE collection_dataset = {cd:String} "
+        "AND hash = {h:String} AND plan_digest = {p:String} ORDER BY revision DESC LIMIT 1",
+        parameters={"cd": cd, "h": h, "p": plan_digest}).result_rows
+    return int(rows[0][0]) if rows else 0
+
+
+def require_current_base(client, plan: dict) -> None:
+    """Raise `AdvancedBaseChanged` unless the base of an advanced plan is still the current publication.
+
+    It runs under the metadata coordinator before the advanced publication. The newest
+    `published` receipt of the source must be the previous publication of the plan, or the
+    plan itself after an interrupted publication. The newest base publication record must
+    name the base plan and its content digest.
+    """
+    from tasks.P3_parse_files.base_publications import newest_records
+    section = plan["advanced"]
+    rows = client.query("SELECT output_identity, receipt_version FROM processing_output_receipts "
+        "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} "
+        "AND output_kind = 'automatic_ocr' AND stage = 'published' ORDER BY receipt_version DESC LIMIT 1",
+        parameters={"cd": plan["dataset"], "h": plan["file_hash"]}).result_rows
+    newest = (rows[0][0], int(rows[0][1])) if rows else ("", 0)
+    if newest not in ((section["previous_plan_digest"], int(section["previous_epoch"])),
+                      (plan["plan_digest"], int(plan["claim_version"]))):
+        raise base_changed("Another OCR publication of the source replaced the base of the advanced plan")
+    record = newest_records(client, plan["dataset"], [plan["file_hash"]]).get((plan["file_hash"], plan["source_kind"]))
+    if not record or (record["base_plan_digest"], record["base_content_digest"]) != (
+            section["base_plan_digest"], section["base_content_digest"]):
+        raise base_changed("The base publication of the advanced plan changed")
+
+
+def previous_publication(client, plan: dict) -> dict | None:
+    """The plan of the newest `published` receipt of the source before the claim of `plan`, or None."""
+    rows = client.query("SELECT output_identity FROM processing_output_receipts "
+        "WHERE collection_dataset = {cd:String} AND file_hash = {h:String} AND output_kind = 'automatic_ocr' "
+        "AND stage = 'published' AND receipt_version < {e:UInt64} AND output_identity != {p:String} "
+        "ORDER BY receipt_version DESC LIMIT 1",
+        parameters={"cd": plan["dataset"], "h": plan["file_hash"], "e": int(plan["claim_version"]),
+                    "p": plan["plan_digest"]}).result_rows
+    return load_plan(client, plan["dataset"], plan["file_hash"], rows[0][0]) if rows else None
+
+
+def kept_output(client, plan: dict) -> tuple[set, set]:
+    """`(labels, pairs)` of the live output that a publication of `plan` keeps beside its own.
+
+    An advanced plan keeps its base output: the labels and the pairs of its base pages. A
+    base plan keeps the live EasyOCR output of Advanced OCR that the previous publication
+    named (`advanced_ocr.live_advanced`), unless the base itself has a pass of that engine,
+    because a source has at most one label for each engine. The kept output is stored in
+    the plan as `kept_advanced`, outside its digest, so the next base publication keeps it
+    too. A kept pair keeps all its parts and its result row.
+    """
+    from tasks.advanced_ocr import base_pairs, is_advanced, live_advanced
+    from tasks.text_sources import ocr_extracted_by, pdf_ocr_extracted_by
+    extractor = ocr_extracted_by if plan["source_kind"] == "image" else pdf_ocr_extracted_by
+    if is_advanced(plan):
+        pairs = base_pairs(plan)
+        return {extractor(engine, languages) for engine, languages in pairs}, pairs
+    found = plan.get("kept_advanced")
+    if found is None:
+        previous = previous_publication(client, plan)
+        found = live_advanced(previous) if previous else None
+    if not found or any(engine == found["engine"] for engine, _ in base_pairs(plan)):
+        plan.pop("kept_advanced", None)
+        return set(), set()
+    plan["kept_advanced"] = found
+    return {extractor(found["engine"], found["languages"])}, {(found["engine"], found["languages"])}
 
 
 def write_parts(client, params, file, plan, groups):
@@ -1130,9 +1425,11 @@ def verify_coverage(plan, outputs):
     For each `(engine, languages)` of the plan: recognition outputs hold the pages of its
     `passes`, adoption outputs hold the pages of its `adopted` and `retained` entries, and a
     PDF with searchable output has one artifact for each source part. The error names the
-    missing, extra and duplicate pages.
+    missing, extra and duplicate pages. An advanced plan is checked against its EasyOCR pass.
     """
     from collections import Counter
+    from tasks.advanced_ocr import execution_view
+    plan = execution_view(plan)
     expected = {}
     for page in plan["pages"]:
         for name, entries in (("recognized", page.get("passes", [])), ("adopted", page.get("adopted", [])),
@@ -1255,14 +1552,15 @@ def verify_text_publication(client, params, h, sources):
             raise RuntimeError("Automatic OCR has incomplete durable replacement text")
 
 
-def retire_superseded(client, params, h, keep_sources, keep_parts):
+def retire_superseded(client, params, h, keep_sources, keep_parts, keep_pairs=()):
     """Remove obsolete normal output after replacement publication. Keep diagnostic rows.
 
-    `keep_sources` are the published text labels. `keep_parts` maps each published
-    `(engine, languages)` with a searchable PDF to its `(segmentation, part_index)` keys.
-    Every other OCR label is deleted. A result and its parts of another pair get tombstones,
-    and so do the live parts of a kept pair with another segmentation or part index. No
-    object is deleted.
+    `keep_sources` are the published and the kept text labels. `keep_parts` maps each
+    published `(engine, languages)` with a searchable PDF to its `(segmentation, part_index)`
+    keys. `keep_pairs` are the kept `(engine, languages)` whose result and parts stay as
+    they are (`kept_output`). Every other OCR label is deleted. A result and its parts of
+    another pair get tombstones, and so do the live parts of a published pair with another
+    segmentation or part index. No object is deleted.
     """
     from tasks.P_admin.ocr_languages import EXTRACTED_BY_TABLES
     values = {"cd": params.collection_dataset, "h": h, "keep": sorted(keep_sources)}
@@ -1274,7 +1572,7 @@ def retire_superseded(client, params, h, keep_sources, keep_parts):
     pairs = client.query("SELECT engine, languages FROM pdf_ocr_results FINAL "
         "WHERE collection_dataset = {cd:String} AND pdf_hash = {h:String} AND is_deleted = 0", parameters=values).result_rows
     for engine, languages in pairs:
-        if (engine, languages) not in keep_parts:
+        if (engine, languages) not in keep_parts and (engine, languages) not in set(keep_pairs):
             client.command("INSERT INTO pdf_ocr_parts SELECT * REPLACE (1 AS is_deleted, now64(6) AS updated_at) "
                 "FROM pdf_ocr_parts FINAL WHERE collection_dataset = {cd:String} AND hash = {h:String} "
                 "AND engine = {e:String} AND languages = {l:String}", parameters=values | {"e": engine, "l": languages})

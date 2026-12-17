@@ -29,6 +29,13 @@ Selector contracts, one for each step:
   Settlement: the generation has no `pending` row, no live file has more than one entry of
   one engine, except files with a `terminal` row, and no selected file keeps an open
   repair mark written before the generation.
+* `advanced_ocr` counts, when the collection switch `features.advanced_ocr` is on and EasyOCR
+  is configured, the `pending` rows of an advanced selection generation
+  (`P_admin/advanced_ocr.py`). Its rows are the sources whose desired EasyOCR output differs
+  from the output that their applied plan names, also an EasyOCR output without an eligible
+  page now. The target holds the gate, the loadable EasyOCR codes and the newest base
+  publication revision of the dataset, so a new base publication counts again. Settlement:
+  the generation has no `pending` row.
 * `entities` selects earlier provider completion, changed source identities, or missing verified search publication.
   Settlement verifies current completion, text attributes, and searchable terms.
 * `vectors` selects, when the collection uses vectors, live files with a current text
@@ -167,6 +174,11 @@ def target_key(step: UpdateStep, ctx: ScopeContext) -> Tuple[str, dict]:
     if step.step_id == "search_schema":
         target = schema_target()
         return json.dumps(target, sort_keys=True), {}
+    if step.step_id == "advanced_ocr":
+        from tasks.P_admin.advanced_ocr import target as advanced_target
+
+        target = advanced_target(ctx.collectionname, ctx.scope_id)
+        return json.dumps(target, sort_keys=True), target
     if step.step_id == "pdf_text":
         from tasks.P_admin.updates.pdf_text_layer import layer_target
 
@@ -342,6 +354,32 @@ def select_ocr(client, ctx: ScopeContext, target: Optional[dict] = None) -> Sele
     detail = dict(selected, generation_id=generation["generation_id"])
     if generation["built"]:
         detail.update(selection_rows=generation["rows"], selection_reasons=generation["reasons"],
+                      selection_read_bytes=generation["read_bytes"])
+    return Selection(files, size, files, sql if files else "", parameters, detail)
+
+
+def select_advanced_ocr(client, ctx: ScopeContext, target: Optional[dict] = None) -> Selection:
+    """Count the `pending` rows of the advanced generation of the target (`P_admin/advanced_ocr.py`).
+
+    The detail holds `pages`, the pages that the pending rows need, and the counts of the
+    build. Off, or waiting for the first EasyOCR answer, counts nothing.
+    """
+    from tasks.P_admin.advanced_ocr import pending_pages, select_generation
+    from tasks.P_admin.automatic_ocr import pending_sql
+    wanted = target
+    if wanted is None:
+        from tasks.P_admin.advanced_ocr import target as advanced_target
+        wanted = advanced_target(ctx.collectionname, ctx.scope_id)
+    if wanted.get("advanced_ocr") != "on" or "waits_for" in wanted:
+        return Selection(detail=dict(wanted))
+    generation = select_generation(client, ctx.collectionname, ctx.scope_id, wanted)
+    parameters = {"cd": ctx.scope_id, "g": generation["generation_id"]}
+    sql = pending_sql()
+    files, size = _count(client, sql, parameters, ctx.scope_id)
+    detail = dict(wanted, generation_id=generation["generation_id"],
+                  pages=pending_pages(client, ctx.scope_id, generation["generation_id"]))
+    if generation["built"]:
+        detail.update(selection_rows=generation["rows"], selection_counts=generation["counts"],
                       selection_read_bytes=generation["read_bytes"])
     return Selection(files, size, files, sql if files else "", parameters, detail)
 
@@ -828,6 +866,8 @@ def select(step: UpdateStep, ctx: ScopeContext, client=None, target: Optional[di
         return select_tables(client, ctx)
     if step.step_id == "pdf_text":
         return select_pdf_text(client, ctx, target)
+    if step.step_id == "advanced_ocr":
+        return select_advanced_ocr(client, ctx, target)
     if step.step_id == "search_terms":
         return select_search_terms(ctx)
     if step.step_id == "folder_counts":

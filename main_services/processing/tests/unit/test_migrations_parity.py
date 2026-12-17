@@ -178,6 +178,8 @@ EXPECTED_COLLECTION_TABLES = {
     "page_text_generations",
     "page_text_selection",
     "page_text_selection_ready",
+    "automatic_ocr_base_publications",
+    "automatic_ocr_base_publications_ready",
     "pdf_ocr_parts",
     "pdf_parts_ready",
 }

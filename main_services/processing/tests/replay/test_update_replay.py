@@ -15,7 +15,8 @@ which one file has a pattern scan size failure. The `termscan-`
 histories hold a `search_terms` step before the field comparison, and the `termfields-`
 histories the same step with one comparison activity for each field. The `pagescan-`
 histories hold a `page_text` step before the page text generation, and the `pagegen-`
-histories the same step that passes the generation id of its snapshot. A deployment
+histories the same step that passes the generation id of its snapshot. The `advanced-`
+histories hold an `advanced_ocr` step that starts a scoped `advanced` run. A deployment
 replays the legacy histories of running workflows on the current code, so each one must
 give the recorded commands.
 """
@@ -152,7 +153,8 @@ def test_a_terminal_history_asks_for_terminal_outcomes():
     assert ocr and any("automatic-ocr-terminal-errors-v1" in _patches(e) for e in ocr)
     inputs = [value for e in ocr for value in _activity_inputs(e, "run_automatic_ocr_files")]
     assert inputs and all(value["terminal"] is True and value["contract"] == 2 for value in inputs)
-    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("terminal-", "retry"))]:
+    # The `advanced-` histories come from later code, which holds the marker too.
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith(("terminal-", "retry", "advanced-"))]:
         assert "automatic-ocr-terminal-errors-v1" not in _patches(entry)
 
 
@@ -276,3 +278,18 @@ def test_a_legacy_coordinator_that_an_older_worker_signalled_keeps_its_loop():
         events = entry["history"]["events"]
         signalled = next(i for i, e in enumerate(events) if "workflowExecutionSignaledEventAttributes" in e)
         assert any("activityTaskScheduledEventAttributes" in e for e in events[signalled:])
+
+
+def test_an_advanced_ocr_step_starts_a_scoped_advanced_run():
+    """Behind the patch the step starts `RerunOcr` with the `advanced` selection, and only a published source is verified."""
+    advanced = {k: e for k, e in HISTORIES.items() if k.startswith("advanced-")}
+    runs = [e for e in advanced.values() if e["workflow_type"] == "RunProcessingUpdate"]
+    assert runs and all("advanced-ocr-step-v1" in _patches(e) for e in runs)
+    ocr = [e for e in advanced.values() if e["workflow_type"] == "RerunOcr"]
+    assert ocr and all(_input(e)["selection"] == {"generation_id": "g-advanced", "mode": "advanced", "origin_mode": ""}
+                       for e in ocr)
+    verified = [item for e in ocr for item in _activity_inputs(e, "verify_automatic_ocr_files")]
+    # `a2` was reused and `a3` got a new base during the run: neither is verified.
+    assert [item["hashes"] for item in verified] == [["a1", "a4"]]
+    for entry in [e for k, e in HISTORIES.items() if not k.startswith("advanced-")]:
+        assert "advanced-ocr-step-v1" not in _patches(entry)

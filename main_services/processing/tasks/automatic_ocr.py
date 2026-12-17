@@ -66,9 +66,12 @@ def _service_url(engine: str) -> str:
     return next((url for _, url in _endpoints_for(engine) if url), "")
 
 
-def read_health(engine: str, url: str) -> tuple[list[str], str]:
-    """Read the installed models and the `config_fingerprint` of one engine from its health answer.
+def read_health(engine: str, url: str) -> tuple[list[str], str, list[str]]:
+    """Read the installed models, the `config_fingerprint` and the loadable models of one engine.
 
+    The installed models of EasyOCR are `languages_supported`, which stay the capability
+    identity. Its loadable models are `languages_available`: the codes that a Reader can
+    load, which Advanced OCR plans with. For Tesseract both lists are `languages_available`.
     An unavailable service, an unhealthy answer and an empty model list raise.
     """
     import requests
@@ -81,7 +84,8 @@ def read_health(engine: str, url: str) -> tuple[list[str], str]:
     supported = sorted(set(health.get(field) or []))
     if not supported:
         raise RuntimeError(f"OCR capability service returned no supported models: {engine}")
-    return supported, str(health.get("config_fingerprint") or "")
+    available = sorted(set(health.get("languages_available") or [])) if engine == "easyocr" else supported
+    return supported, str(health.get("config_fingerprint") or ""), available
 
 
 # ---- capability observations ---------------------------------------------------------------
@@ -137,16 +141,18 @@ def stored_observation(engine: str, url: str) -> dict | None:
 
 
 def store_observation(engine: str, url: str, models: list[str], config_fingerprint: str,
-                      observed_at: datetime) -> dict:
+                      observed_at: datetime, available: list[str] | None = None) -> dict:
     """Store a healthy observation and return the newest observation of the service.
 
     An observation with an older time than the stored one does not replace it. An unchanged
     observation is stored again only after `OBSERVATION_REFRESH_SECONDS`. The value holds
-    no URL and no credential.
+    no URL and no credential. `available` holds the loadable models (`read_health`).
     """
     stored = stored_observation(engine, url)
     value = dict(engine=engine, service=digest(url)[:16], models=list(models), models_digest=digest(list(models)),
                  config_fingerprint=config_fingerprint, observed_at=observed_at.isoformat())
+    if available is not None:
+        value["available"] = list(available)
     if stored:
         try:
             age = (observed_at - datetime.fromisoformat(stored["observed_at"])).total_seconds()
@@ -154,7 +160,7 @@ def store_observation(engine: str, url: str, models: list[str], config_fingerpri
             age = float("inf")
         if age <= 0:
             return stored
-        unchanged = all(stored.get(name) == value[name] for name in ("models_digest", "config_fingerprint"))
+        unchanged = all(stored.get(name) == value.get(name) for name in ("models_digest", "config_fingerprint", "available"))
         if unchanged and age < OBSERVATION_REFRESH_SECONDS:
             return stored
     # `updated_at` is the version of the ReplacingMergeTree, so a concurrent older write
@@ -171,20 +177,24 @@ def observe_engine(engine: str, store: bool = True) -> dict:
     if not url:
         return dict(state=DISABLED, models=[])
     try:
-        models, fingerprint = read_health(engine, url)
+        answer = read_health(engine, url)
     except (requests.RequestException, ValueError, RuntimeError) as exc:
         stored = stored_observation(engine, url)
         if stored is None:
-            return dict(state=UNKNOWN, models=[], error=type(exc).__name__)
+            return dict(state=UNKNOWN, models=[], available=[], error=type(exc).__name__)
         return dict(state=UNAVAILABLE, models=sorted(stored["models"]), error=type(exc).__name__,
+                    available=sorted(stored.get("available", stored["models"])),
                     observed_at=stored.get("observed_at", ""), config_fingerprint=stored.get("config_fingerprint", ""))
+    models, fingerprint = answer[0], answer[1]
+    available = list(answer[2]) if len(answer) > 2 else list(models)
     observed_at = datetime.now(timezone.utc)
     if store:
         try:
-            store_observation(engine, url, models, fingerprint, observed_at)
+            store_observation(engine, url, models, fingerprint, observed_at, available)
         except Exception:  # noqa: BLE001 -- the live answer still gives the identity
             log.warning("could not store the %s capability observation", engine, exc_info=True)
-    return dict(state=READY, models=models, observed_at=observed_at.isoformat(), config_fingerprint=fingerprint)
+    return dict(state=READY, models=models, available=available, observed_at=observed_at.isoformat(),
+                config_fingerprint=fingerprint)
 
 
 @lru_cache(maxsize=1)
@@ -250,7 +260,8 @@ def limit_current(size_limit: str, limits: dict | None = None) -> bool:
 
 def ready_view(installed: dict) -> dict:
     """The view of engines that answer with the given model lists. An absent or empty list is a disabled engine."""
-    return {engine: dict(state=READY if installed.get(engine) else DISABLED, models=list(installed.get(engine) or []))
+    return {engine: dict(state=READY if installed.get(engine) else DISABLED, models=list(installed.get(engine) or []),
+                         available=list(installed.get(engine) or []))
             for engine in ENGINES}
 
 
@@ -261,7 +272,8 @@ def installed_models(view: dict) -> dict:
 
 def availability(view: dict) -> dict:
     """The availability of each engine, for the `diagnostics` of a plan. Outside every identity."""
-    return {engine: {key: value for key, value in item.items() if key != "models"} for engine, item in view.items()}
+    return {engine: {key: value for key, value in item.items() if key not in ("models", "available")}
+            for engine, item in view.items()}
 
 
 def waiting_engines(view: dict) -> list[str]:
@@ -543,8 +555,9 @@ def make_plan(dataset: str, file_hash: str, source_revision: str, kind: str,
     return plan
 
 
-#: The plan fields outside the plan digest.
-DIGEST_EXCLUDED = ("plan_digest", "source_parts", "reconciliation_diagnostics", "diagnostics")
+#: The plan fields outside the plan digest. `kept_advanced` names the EasyOCR output of
+#: Advanced OCR that a base publication keeps (`P3_parse_files/automatic_ocr.py`).
+DIGEST_EXCLUDED = ("plan_digest", "source_parts", "reconciliation_diagnostics", "diagnostics", "kept_advanced")
 
 
 def seal_plan(plan: dict) -> dict:

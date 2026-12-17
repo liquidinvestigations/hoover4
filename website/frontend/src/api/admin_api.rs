@@ -145,5 +145,7 @@ admin_server_fn!(admin_start_processing_update, backend::api::admin::processing_
 admin_server_fn!(admin_start_collection_update, backend::api::admin::processing_updates::admin_start_collection_update, (collectionname: String, steps: Vec<String>, fingerprints: Vec<String>) -> String);
 admin_server_fn!(admin_get_collection_vectors, backend::api::admin::dataset_ocr::admin_get_collection_vectors, (collectionname: String) -> (bool, bool, bool));
 admin_server_fn!(admin_set_collection_vectors, backend::api::admin::dataset_ocr::admin_set_collection_vectors, (collectionname: String, on: bool));
+admin_server_fn!(admin_get_collection_advanced_ocr, backend::api::admin::dataset_ocr::admin_get_collection_advanced_ocr, (collectionname: String) -> (bool, bool));
+admin_server_fn!(admin_set_collection_advanced_ocr, backend::api::admin::dataset_ocr::admin_set_collection_advanced_ocr, (collectionname: String, on: bool));
 admin_server_fn!(admin_get_automatic_updates, backend::api::admin::automatic_updates::admin_get_automatic_updates, (collectionname: String, collection_dataset: String) -> common::processing_updates::AutomaticUpdatesSwitch);
 admin_server_fn!(admin_set_automatic_updates, backend::api::admin::automatic_updates::admin_set_automatic_updates, (collectionname: String, collection_dataset: String, on: bool) -> common::processing_updates::AutomaticUpdatesSwitch);

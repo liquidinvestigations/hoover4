@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Şunun klasörü yazılabilir bir v
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Şu veri kümeleri zaten yükleme kabul ediyor: { $value }. Bir koleksiyonun tek bir yükleme veri kümesi olabilir. Biri dışında hepsinde Yükleme kabul et seçeneğini kapatın.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Veri kümesi bağlama noktası { $value } salt okunur, bu yüzden içindeki bir veri kümesi yükleme kabul edemez.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Bu kurulumda gömme hizmeti çalışmıyor, bu yüzden bir koleksiyon vektör kullanamaz.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Bu kurulumda EasyOCR hizmeti çalışmıyor, bu yüzden bir koleksiyon gelişmiş OCR kullanamaz.
 shared-groups-the-group-already-exists = “{ $groupname }” grubu zaten var.
 shared-llm-the-catalog-is-empty-click-refresh = Katalog boş. Yenile'ye tıklayın.
 shared-processing-updates-select-at-least-one-update-step = En az bir güncelleme adımı seçin.

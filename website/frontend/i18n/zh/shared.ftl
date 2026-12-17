@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = { $collection_dataset } 的文件�
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = 数据集 { $value } 已接受上传。一个文档集只能有一个上传数据集。请关闭其余数据集的“接受上传”，只保留一个。
 shared-dataset-ocr-the-dataset-mount-is-read-only = 数据集挂载点 { $value } 是只读的，因此其中的数据集无法接受上传。
 shared-dataset-ocr-this-installation-runs-no-embedding-service = 此安装未运行嵌入服务，因此文档集无法使用向量。
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = 此安装未运行 EasyOCR 服务，因此文档集无法使用高级 OCR。
 shared-groups-the-group-already-exists = 组“{ $groupname }”已存在。
 shared-llm-the-catalog-is-empty-click-refresh = 目录为空。请点击“刷新”。
 shared-processing-updates-select-at-least-one-update-step = 请至少选择一个更新步骤。

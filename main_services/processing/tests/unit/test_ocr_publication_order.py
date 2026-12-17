@@ -155,6 +155,9 @@ class Store:
                 "source_kind", "blob_key", "page_count", "size_bytes", "part_count", "text_complete"))]
         elif "FROM pdf_ocr_results" in sql:
             rows = [pair for pair, row in self.results.items() if not row["is_deleted"]]
+        elif "FROM processing_output_receipts" in sql:
+            # No earlier publication names an EasyOCR output of Advanced OCR.
+            rows = []
         else:
             raise AssertionError(sql)
         return SimpleNamespace(result_rows=rows)
@@ -275,3 +278,112 @@ def test_waived_pages_need_retained_text():
     assert automatic.part_waivers("original", list(outputs.values())) == {1: [2]}
     with pytest.raises(RuntimeError, match=r"waived pages \[1\] hold no retained text"):
         automatic.verify_coverage(plan, dict(outputs, a=dict(outputs["a"], waived=[1])))
+
+
+# ---- Advanced OCR beside the base publication ----------------------------------------------
+
+
+def easy(pages, part, key):
+    return dict(output(pages, part, key), engine="easyocr", languages="en")
+
+
+def advanced_plan(pages, digest="adv", claim=2):
+    plan = plan_of([dict(page_id=page, status="ready", passes=ENG) for page in (1, 2, 3)])
+    plan.update(plan_digest=digest, claim_version=claim, advanced=dict(
+        engine="easyocr", languages="en", pages=pages, base_plan_digest="p", base_epoch=1, base_content_digest="b",
+        previous_plan_digest="p", previous_epoch=1, coverage="c-" + digest if pages else ""))
+    return plan
+
+
+def publish_plan(store, plan, outputs):
+    from tasks.P3_parse_files.batch_runner import BatchFile, StageBatchParams
+    store.state = "planned"
+    params = StageBatchParams("c", "d", "", op_id="op")
+    automatic._publish_serialized(store, params, BatchFile("h", "", source_kind="original"), plan, outputs, {})
+    return params
+
+
+def live_parts(store):
+    return sorted(key for key, row in store.parts.items() if not row["is_deleted"])
+
+
+@pytest.mark.parametrize("store", [""], indirect=True)
+def test_an_advanced_publication_writes_only_its_easyocr_source(store, monkeypatch):
+    monkeypatch.setattr(automatic, "require_current_base", lambda client, plan: None)
+    monkeypatch.setattr(automatic, "plan_presence", lambda *args: 1)
+    previous = {}
+    monkeypatch.setattr(automatic, "previous_publication", lambda client, plan: previous.get("plan"))
+    publish(store)
+    base_text = list(store.text["pdfocr_tesseract_eng"])
+    inserted = []
+    original = store.insert_text
+    store.insert_text = lambda *args, **kwargs: inserted.append(sorted(args[3])) or original(*args, **kwargs)
+    monkeypatch.setattr("tasks.P3_parse_files.parse_common.insert_text_sources", store.insert_text)
+    plan = advanced_plan([1, 3])
+    outputs = {"e1": easy([(1, "one easy")], 1, "easy-1"), "e2": easy([(3, "three easy")], 2, "easy-2")}
+    publish_plan(store, plan, outputs)
+    # Only the EasyOCR source is written. The Tesseract text, parts and result row stay.
+    assert inserted == [["pdfocr_easyocr_en"]]
+    assert store.text["pdfocr_tesseract_eng"] == base_text
+    assert sorted(store.text) == ["pdfocr_easyocr_en", "pdfocr_tesseract_eng"]
+    assert live_parts(store) == [("easyocr", "en", 1, 1), ("easyocr", "en", 1, 2),
+                                 ("tesseract", "eng", 1, 1), ("tesseract", "eng", 1, 2)]
+    assert sorted(pair for pair, row in store.results.items() if not row["is_deleted"]) == [
+        ("easyocr", "en"), ("tesseract", "eng")]
+    # The publication resolves no repair mark of the base.
+    resolved = store.resolved
+    previous["plan"] = dict(plan, plan_digest="adv")
+    # A later base publication keeps the EasyOCR output and records it in the plan.
+    base = plan_of([dict(page_id=page, passes=ENG) for page in (1, 2, 3)])
+    base.update(plan_digest="p2", claim_version=3)
+    publish_plan(store, base, {"a": output([(1, "one"), (2, "two")], 1, "new-1"),
+                               "c": output([(3, "three")], 2, "new-2")})
+    assert store.resolved == resolved + 1
+    assert sorted(store.text) == ["pdfocr_easyocr_en", "pdfocr_tesseract_eng"]
+    assert ("easyocr", "en", 1, 1) in live_parts(store)
+    assert base["kept_advanced"]["coverage"] == "c-adv" and base["kept_advanced"]["plan_digest"] == "adv"
+    # A second base publication keeps it through the stored `kept_advanced`, without the earlier plan.
+    previous["plan"] = None
+    second = dict(base, plan_digest="p3", claim_version=4)
+    publish_plan(store, second, {"a": output([(1, "one"), (2, "two")], 1, "new-1"),
+                                 "c": output([(3, "three")], 2, "new-2")})
+    assert sorted(store.text) == ["pdfocr_easyocr_en", "pdfocr_tesseract_eng"]
+
+
+@pytest.mark.parametrize("store", [""], indirect=True)
+def test_an_advanced_plan_without_pages_removes_the_easyocr_output(store, monkeypatch):
+    monkeypatch.setattr(automatic, "require_current_base", lambda client, plan: None)
+    monkeypatch.setattr(automatic, "plan_presence", lambda *args: 1)
+    monkeypatch.setattr(automatic, "previous_publication", lambda client, plan: None)
+    publish(store)
+    publish_plan(store, advanced_plan([1]), {"e1": easy([(1, "one easy")], 1, "easy-1")})
+    assert "pdfocr_easyocr_en" in store.text
+    publish_plan(store, advanced_plan([], digest="adv2", claim=3), {})
+    assert sorted(store.text) == ["pdfocr_tesseract_eng"]
+    assert live_parts(store) == [("tesseract", "eng", 1, 1), ("tesseract", "eng", 1, 2)]
+
+
+@pytest.mark.parametrize("store", [""], indirect=True)
+def test_a_base_with_an_easyocr_pass_keeps_no_advanced_output(store, monkeypatch):
+    """A source has at most one label for each engine, so an EasyOCR base drops the kept output."""
+    previous = advanced_plan([1])
+    monkeypatch.setattr(automatic, "previous_publication", lambda client, plan: previous)
+    plan = plan_of([dict(page_id=1, passes=[dict(engine="easyocr", languages="ru")])])
+    keep = automatic.kept_output(store, plan)
+    assert keep == (set(), set()) and "kept_advanced" not in plan
+    plan = plan_of([dict(page_id=1, passes=ENG)])
+    assert automatic.kept_output(store, plan) == ({"pdfocr_easyocr_en"}, {("easyocr", "en")})
+
+
+def test_the_execution_view_of_an_advanced_plan_has_only_its_easyocr_pass():
+    plan = advanced_plan([1, 3])
+    plan["pages"][1]["adopted"] = [dict(engine="tesseract", languages="eng")]
+    outputs = {"e1": easy([(1, "one easy")], 1, "easy-1"), "e2": easy([(3, "three easy")], 2, "easy-2")}
+    automatic.verify_coverage(plan, outputs)
+    assert automatic.plan_sources(plan) == {"pdfocr_easyocr_en"}
+    assert [job[1:3] + (job[4],) for job in automatic.expected_outputs(plan, PARTS)] == [
+        ("easyocr", "en", [1]), ("easyocr", "en", [3])]
+    with pytest.raises(RuntimeError, match="missing pages \\[3\\]"):
+        automatic.verify_coverage(plan, {"e1": outputs["e1"]})
+    with pytest.raises(RuntimeError, match="extra pages \\[2\\]"):
+        automatic.verify_coverage(plan, dict(outputs, e3=easy([(2, "two")], 1, "easy-1")))

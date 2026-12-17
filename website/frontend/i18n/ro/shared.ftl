@@ -152,6 +152,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Folderul pentru { $collection_datas
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Seturile de date { $value } acceptă deja încărcări. O colecție poate avea un singur set de date pentru încărcări. Dezactivează opțiunea Acceptă încărcări la toate, cu excepția unuia.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Punctul de montare al setului de date { $value } este doar pentru citire, deci un set de date din el nu poate accepta încărcări.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Această instalare nu rulează niciun serviciu de embeddings, deci o colecție nu poate folosi vectori.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Această instalare nu rulează niciun serviciu EasyOCR, deci o colecție nu poate folosi OCR avansat.
 shared-groups-the-group-already-exists = Grupul „{ $groupname }” există deja.
 shared-llm-the-catalog-is-empty-click-refresh = Catalogul este gol. Fă clic pe Reîmprospătează.
 shared-processing-updates-select-at-least-one-update-step = Selectează cel puțin un pas de actualizare.

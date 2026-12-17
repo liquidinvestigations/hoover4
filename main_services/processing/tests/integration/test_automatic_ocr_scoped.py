@@ -77,11 +77,11 @@ def test_the_scoped_listing_reads_only_its_complete_generation(collection, monke
         assert {state for _h, _kind, state in selection_states(client, "g-retry")} == {"pending", "applied"}
 
 
-def test_a_base_and_an_advanced_run_of_one_operation_get_two_claims(collection, tmp_path, monkeypatch):
+def test_a_base_and_a_repair_run_of_one_operation_get_two_claims(collection, tmp_path, monkeypatch):
     calls = services(monkeypatch)
     scope, file = image_scope(collection, tmp_path)
     base = {"generation_id": "g-base", "mode": "base", "origin_mode": ""}
-    advanced = {"generation_id": "g-advanced", "mode": "advanced", "origin_mode": ""}
+    repair = {"generation_id": "g-repair", "mode": "repair", "origin_mode": ""}
     with clickhouse.get_collection_client(collection) as client:
         seed(client)
     first = automatic.execute_file(scope, file, base, 2)
@@ -89,28 +89,28 @@ def test_a_base_and_an_advanced_run_of_one_operation_get_two_claims(collection, 
     # A changed stage version rejects the published output, so the second plan needs its own OCR.
     from tasks import stage_versions
     monkeypatch.setitem(stage_versions.STAGE_VERSIONS, "ocr_image", stage_versions.STAGE_VERSIONS["ocr_image"] + 1)
-    second = automatic.execute_file(scope, file, advanced, 2)
+    second = automatic.execute_file(scope, file, repair, 2)
     assert calls == [("tesseract", "Latin"), ("tesseract", "Latin")]
     assert first["outcome"] == second["outcome"] == "published"
     assert first["digest"] != second["digest"] and (first["epoch"], second["epoch"]) == (1, 2)
-    # An activity retry of the advanced run keeps its own claim and makes no request.
-    assert automatic.execute_file(scope, file, advanced, 2) == second
+    # An activity retry of the repair run keeps its own claim and makes no request.
+    assert automatic.execute_file(scope, file, repair, 2) == second
     assert len(calls) == 2
-    base_claim, advanced_claim = "operation/ocr/base/image/g-base", "operation/advanced_ocr/advanced/image/g-advanced"
+    base_claim, repair_claim = "operation/ocr/base/image/g-base", "operation/ocr/repair/image/g-repair"
     with clickhouse.get_collection_client(collection) as client:
         assert client.query("SELECT fingerprint, output_identity, receipt_version, op_id FROM processing_output_receipts FINAL "
             "WHERE stage = 'planned' ORDER BY receipt_version").result_rows == [
-            (base_claim, first["digest"], 1, "operation"), (advanced_claim, second["digest"], 2, "operation")]
+            (base_claim, first["digest"], 1, "operation"), (repair_claim, second["digest"], 2, "operation")]
         assert client.query("SELECT fingerprint, output_identity FROM processing_output_receipts FINAL "
             "WHERE stage = 'prepared' ORDER BY fingerprint").result_rows == [
-            (advanced_claim, second["digest"]), (base_claim, first["digest"])]
+            (base_claim, first["digest"]), (repair_claim, second["digest"])]
         assert automatic.pinned_plan(client, "dataset", "image", "operation", base_claim)["plan_digest"] == first["digest"]
-        assert automatic.pinned_plan(client, "dataset", "image", "operation", advanced_claim)["plan_digest"] == second["digest"]
+        assert automatic.pinned_plan(client, "dataset", "image", "operation", repair_claim)["plan_digest"] == second["digest"]
         # The unscoped lookup of the operation is unchanged and finds no claim.
         assert automatic.pinned_plan(client, "dataset", "image", "operation") is None
         origins = {row[0]: json.loads(row[1])["diagnostics"]["origin"] for row in client.query(
             "SELECT plan_digest, plan_json FROM automatic_ocr_plans FINAL").result_rows}
-        assert origins == {first["digest"]: "base", second["digest"]: "advanced"}
+        assert origins == {first["digest"]: "base", second["digest"]: "repair"}
 
 
 def test_a_scoped_publication_reaches_verification_and_its_row(search_collection, monkeypatch):

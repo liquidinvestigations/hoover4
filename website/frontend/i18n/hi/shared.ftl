@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = { $collection_dataset } का फ�
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = डेटासेट { $value } पहले से अपलोड स्वीकार करते हैं। एक संग्रह में एक ही अपलोड डेटासेट हो सकता है। एक को छोड़कर बाकी सभी पर "अपलोड स्वीकार करें" बंद करें।
 shared-dataset-ocr-the-dataset-mount-is-read-only = डेटासेट माउंट { $value } केवल पढ़ने योग्य है, इसलिए उसमें का डेटासेट अपलोड स्वीकार नहीं कर सकता।
 shared-dataset-ocr-this-installation-runs-no-embedding-service = इस इंस्टॉलेशन में कोई एम्बेडिंग सेवा नहीं चलती, इसलिए कोई संग्रह वेक्टर का उपयोग नहीं कर सकता।
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = इस इंस्टॉलेशन में कोई EasyOCR सेवा नहीं चलती, इसलिए कोई संग्रह उन्नत OCR का उपयोग नहीं कर सकता।
 shared-groups-the-group-already-exists = समूह “{ $groupname }” पहले से मौजूद है।
 shared-llm-the-catalog-is-empty-click-refresh = कैटलॉग खाली है। रीफ़्रेश पर क्लिक करें।
 shared-processing-updates-select-at-least-one-update-step = कम से कम एक अपडेट चरण चुनें।

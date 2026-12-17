@@ -168,7 +168,8 @@ A source with a claim of the run continues its claimed plan and does not compare
 The publication is reused only when all of these match:
 
 - The newest plan row of the source is `applied`, with an accepted policy and capability digest, and the current source kind and source revision.
-- The mode and the advanced coverage. A base, repair or retry run requires no advanced coverage, and the plan must have none. An advanced run reuses nothing, because no code computes the advanced coverage yet (`wanted_advanced`).
+- The mode and the advanced coverage. A base, repair or retry run requires the coverage that the plan has, because its publication keeps the EasyOCR output of Advanced OCR (`wanted_advanced`). An advanced run reuses nothing here and compares its own coverage (`plan_advanced_file`).
+- For a plan that names EasyOCR output of Advanced OCR, the publication comparison below covers each component: the base output (for an advanced plan, its base plan) and the EasyOCR output with the outputs of the advanced plan that staged it (`publication_components`).
 - The repair state. No repair mark of the file is open, and no `OcrRecoveryUnresolved` error is newer than the applied plan.
 - The decision. The current detection rows cover the eligible pages, and a plan with `document_decision` has the current `decision_identity`. A change of the box counts alone changes the identity.
 - The passes and page sets. The pairs of the recognition passes and adopted entries of the plan equal the required passes of the current decision, and each pair has exactly the pages with text. A plan without `document_decision`, whose pages hold only adopted entries, gives its engines through these entries. Retained text is allowed only on pages without text.
@@ -177,6 +178,7 @@ The publication is reused only when all of these match:
 The `reuse_ocr_plan` command of the metadata coordinator then compares again only what a competing OCR publication changes: the newest plan row, the open marks and the publication epoch. It does not read the live output again, and it writes nothing.
 A publication between the comparison and the command changes the epoch, so the command refuses the reuse and the source is planned as before.
 A verified reuse returns the outcome `reused` with the publication epoch. It writes no plan, no claim, no staged output and no `prepared` receipt.
+The command of a reused base plan writes its base publication record when the newest record differs (see "Advanced OCR" below).
 The ingestion verification therefore does not apply the plan again, and a scoped run sends no `apply_ocr_plan` for it.
 In a scoped run the selection row becomes `reused`.
 The `origin` of a scoped plan is the selection mode.
@@ -185,6 +187,28 @@ Artifact verification and language inference run before publication enters the c
 Automatic PDF artifact ranges contain at most 32 pages, independently of legacy source ranges.
 The builder preserves source content and adds invisible OCR text.
 Image PDFs use stored OCR words and require at least five qualifying words.
+
+### Advanced OCR
+
+With the collection switch `features.advanced_ocr` on, each eligible page gets one EasyOCR pass beside its base pass.
+The `advanced_ocr` update step selects the files (`P_admin/advanced_ocr.py`), and a scoped run of mode `advanced` executes them.
+[advanced_ocr.py](../advanced_ocr.py) holds the shared rules: the page gate in a Python form and an SQL form, the map from an ISO language to a loadable EasyOCR code, and the plan views.
+
+An advanced run plans from the applied plan of the source and runs no detection (`plan_advanced_file`):
+
+1. The base is the applied plan, or for an applied advanced plan its base plan. The newest base publication record must name that base. Otherwise the outcome is `superseded`, and the next count selects the source again.
+2. The pass has the language of the base decision (`advanced_ocr.base_language`): the `winner`, the first voting language of a `script_model`, or the language of an image page. The base passes must be Tesseract, and the language needs a code in `languages_available` of the EasyOCR health answer and in the EasyOCR group of its script.
+3. The eligible pages are the pages whose Tesseract text passes the gate: `pdf_ocr_parts.page_texts` of the live base parts for a PDF, without the waived pages, and the image text row for an image. A page with retained text is not eligible.
+4. When the desired coverage (`advanced_ocr.coverage_identity`: pass, pages, base content digest and gate) equals the coverage of the applied plan, the outcome is `reused` without a request.
+
+An advanced plan is a copy of the base plan with an `advanced` section and `advanced_coverage`. Its pages keep the base passes, so the `ocr` step, the reuse and the admin summaries read it as the base plan.
+`advanced_ocr.execution_view` gives the pages that the run recognizes: the EasyOCR pass on the eligible pages and no adopted or retained entry. The expected outputs, the coverage check and the published sources use this view.
+The publication writes and indexes only the EasyOCR source, runs the dependent deletes only for it, and keeps the base labels, parts and result rows (`kept_output`). It resolves no repair mark.
+Under the metadata coordinator, `require_current_base` refuses the publication with `AdvancedBaseChanged` unless the newest `published` receipt is still the previous publication of the plan and the newest base record names the base content. A failed advanced plan writes the plan of the newest publication again as the newest plan row (`restore_live_plan`), so the base stays current for the other readers.
+An advanced plan without pages publishes no source and removes the EasyOCR label and its parts.
+
+A base publication keeps the EasyOCR output that the previous publication named, unless the base pass is EasyOCR itself. It stores that output as `kept_advanced` in its plan, outside the plan digest, so the next base publication keeps it too.
+The apply command of a base plan writes its record in `automatic_ocr_base_publications` (`base_publications.py`) with its base content (`advanced_ocr.base_content`), which `publish` stores in the publication metadata. Each record write takes the next `dataset_revision` of the dataset.
 
 ## Earlier OCR output is reconciled before new OCR
 

@@ -155,6 +155,7 @@ shared-dataset-ocr-the-folder-of-is-not-in = Folder zbioru { $collection_dataset
 shared-dataset-ocr-the-datasets-already-accept-uploads-a = Zbiory danych { $value } już przyjmują przesłane pliki. Kolekcja może mieć jeden zbiór danych do przesyłania. Wyłącz opcję Przyjmuj przesłane pliki we wszystkich oprócz jednego.
 shared-dataset-ocr-the-dataset-mount-is-read-only = Punkt montowania zbiorów danych { $value } jest tylko do odczytu, więc zbiór danych w nim nie może przyjmować przesłanych plików.
 shared-dataset-ocr-this-installation-runs-no-embedding-service = Ta instalacja nie uruchamia usługi embeddingów, więc kolekcja nie może używać wektorów.
+shared-dataset-ocr-this-installation-runs-no-easyocr-service = Ta instalacja nie uruchamia usługi EasyOCR, więc kolekcja nie może używać zaawansowanego OCR.
 shared-groups-the-group-already-exists = Grupa „{ $groupname }” już istnieje.
 shared-llm-the-catalog-is-empty-click-refresh = Katalog jest pusty. Kliknij Odśwież.
 shared-processing-updates-select-at-least-one-update-step = Wybierz co najmniej jeden krok aktualizacji.
